@@ -20,6 +20,41 @@ function isImageGenerationOnlyCaps(caps) {
   return caps.has("image") && !caps.has("vision") && !caps.has("completion");
 }
 
+function isDeepResearchEligible() {
+  const model = $("chat-model")?.value || "";
+  if (!model) return false;
+  const caps = modelCaps(model);
+  if (isImageGenerationOnlyCaps(caps) || !caps.has("tools")) return false;
+  const hasSession = typeof chatSessionId !== "undefined" && Boolean(chatSessionId);
+  const agentOn = Boolean($("chat-artifacts")?.checked);
+  const netOn = Boolean($("chat-web-tools")?.checked);
+  return hasSession && agentOn && netOn;
+}
+
+function updateDeepResearchChatUI() {
+  const wrap = $("chat-deep-research-wrap");
+  const depthWrap = $("chat-deep-research-depth-wrap");
+  const cb = $("chat-deep-research");
+  const view = $("chat-view");
+  const eligible = isDeepResearchEligible();
+  if (wrap) wrap.hidden = !eligible;
+  if (!eligible && cb && cb.checked) {
+    cb.checked = false;
+  }
+  const active = eligible && Boolean(cb?.checked);
+  if (depthWrap) depthWrap.hidden = !active;
+  if (view) view.classList.toggle("deep-research-active", active);
+  const inputEl = $("chat-input");
+  if (inputEl && !chatIsRecording) {
+    const caps = modelCaps($("chat-model")?.value || "");
+    if (!isImageGenerationOnlyCaps(caps)) {
+      inputEl.placeholder = active
+        ? (t("chat.deep_research_placeholder") || "Describe the Research Goal…")
+        : (t("chat.input_placeholder") || "Write your message…");
+    }
+  }
+}
+
 function formatCapabilityLabel(raw) {
   const k = String(raw || "").toLowerCase().trim();
   if (!k) return "";
@@ -138,6 +173,7 @@ function updateChatCapabilityUI() {
   $("chat-think-wrap").hidden = !canThink;
   $("chat-web-tools-wrap").hidden = !canTools;
   $("chat-artifacts-wrap").hidden = !canTools;
+  if (typeof updateDeepResearchChatUI === "function") updateDeepResearchChatUI();
   if ($("chat-skills-wrap")) $("chat-skills-wrap").hidden = !canTools;
   if (typeof updateSkillsChatUI === "function") updateSkillsChatUI();
   if ($("chat-mcp-wrap")) $("chat-mcp-wrap").hidden = !canTools;
@@ -170,9 +206,12 @@ function updateChatCapabilityUI() {
 
   const inputEl = $("chat-input");
   if (inputEl && !chatIsRecording) {
+    const deepOn = typeof isDeepResearchEligible === "function" && isDeepResearchEligible() && Boolean($("chat-deep-research")?.checked);
     inputEl.placeholder = isImageModel
       ? (t("chat.image_input_placeholder") || "Describe the image you want to generate…")
-      : (t("chat.input_placeholder") || "Write your message…");
+      : deepOn
+        ? (t("chat.deep_research_placeholder") || "Describe the Research Goal…")
+        : (t("chat.input_placeholder") || "Write your message…");
   }
 
   if (!canAudio && chatIsRecording) {

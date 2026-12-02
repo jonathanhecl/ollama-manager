@@ -67,6 +67,7 @@ async function unloadSessionArtifact() {
     cb.checked = false;
     saveChatOptionsForCurrentModel();
   }
+  if (typeof updateDeepResearchChatUI === "function") updateDeepResearchChatUI();
   hideArtifactPanel();
   updateArtifactResourceBtn();
   toast(t("chat.artifact.unloaded"), "success");
@@ -167,6 +168,7 @@ function loadExistingArtifact(id, label, name) {
   const cb = $("chat-artifacts");
   if (cb) cb.checked = true;
   saveChatOptionsForCurrentModel();
+  if (typeof updateDeepResearchChatUI === "function") updateDeepResearchChatUI();
   activeArtifactTimestamp = id;
   activeArtifactName = name || label || "Artifact";
   activeArtifactUrl = "/api/artifacts/" + id + "/";
@@ -1401,6 +1403,8 @@ function bindChatEvents() {
     "chat-think-level",
     "chat-web-tools",
     "chat-artifacts",
+    "chat-deep-research",
+    "chat-deep-research-depth",
     "chat-image-width",
     "chat-image-height",
     "chat-image-steps",
@@ -1412,6 +1416,25 @@ function bindChatEvents() {
       el.addEventListener("input", saveChatOptionsForCurrentModel);
       el.addEventListener("change", saveChatOptionsForCurrentModel);
     }
+  }
+  for (const id of ["chat-web-tools", "chat-artifacts", "chat-deep-research", "chat-deep-research-depth"]) {
+    const el = $(id);
+    if (!el) continue;
+    el.addEventListener("change", () => {
+      if (typeof updateDeepResearchChatUI === "function") updateDeepResearchChatUI();
+      if (typeof chatSessionId !== "undefined" && chatSessionId) {
+        const deepOn = typeof isDeepResearchEligible === "function" && isDeepResearchEligible() && Boolean($("chat-deep-research")?.checked);
+        void api(`/api/chat/sessions/${encodeURIComponent(chatSessionId)}/settings`, {
+          method: "PATCH",
+          body: {
+            web_tools: Boolean($("chat-web-tools")?.checked),
+            artifacts: Boolean($("chat-artifacts")?.checked),
+            deep_research: deepOn,
+            deep_research_depth: $("chat-deep-research-depth")?.value || "standard",
+          },
+        }).catch(() => {});
+      }
+    });
   }
   $("chat-options-reset-btn")?.addEventListener("click", resetModelChatOptionsToDefaults);
 

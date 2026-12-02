@@ -2575,9 +2575,11 @@ type chatRequestBody struct {
 	Messages    []ollama.ChatMessage `json:"messages"`
 	Think       *ollama.ThinkLevel   `json:"think,omitempty"`
 	Options     map[string]any       `json:"options,omitempty"`
-	WebTools    *bool                `json:"web_tools,omitempty"`
-	Artifacts   *bool                `json:"artifacts,omitempty"`
-	Skills         *bool                `json:"skills,omitempty"`
+	WebTools          *bool                `json:"web_tools,omitempty"`
+	Artifacts         *bool                `json:"artifacts,omitempty"`
+	DeepResearch      *bool                `json:"deep_research,omitempty"`
+	DeepResearchDepth string               `json:"deep_research_depth,omitempty"`
+	Skills            *bool                `json:"skills,omitempty"`
 	SelectedSkills *[]string            `json:"selected_skills"`
 	MCP            *bool                `json:"mcp,omitempty"`
 	MCPServers  []string             `json:"mcp_servers,omitempty"`

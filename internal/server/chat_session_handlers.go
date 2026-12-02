@@ -20,10 +20,12 @@ type sessionSettingsInput struct {
 	TopK        any `json:"top_k"`
 	TopP        any `json:"top_p"`
 	NumCtxPct   any `json:"num_ctx"`
-	ThinkLevel  any `json:"think_level"`
-	WebTools    any `json:"web_tools"`
-	Artifacts   any `json:"artifacts"`
-	Skills         any `json:"skills"`
+	ThinkLevel        any `json:"think_level"`
+	WebTools          any `json:"web_tools"`
+	Artifacts         any `json:"artifacts"`
+	DeepResearch      any `json:"deep_research"`
+	DeepResearchDepth any `json:"deep_research_depth"`
+	Skills            any `json:"skills"`
 	SelectedSkills any `json:"selected_skills"`
 	MCP            any `json:"mcp"`
 	MCPServers     any `json:"mcp_servers"`
@@ -87,6 +89,15 @@ func (in sessionSettingsInput) mergeInto(dst SessionSettings) SessionSettings {
 	}
 	if in.Artifacts != nil {
 		dst.Artifacts = sessionOptBool(in.Artifacts)
+	}
+	if in.DeepResearch != nil {
+		dst.DeepResearch = sessionOptBool(in.DeepResearch)
+	}
+	if in.DeepResearchDepth != nil {
+		dst.DeepResearchDepth = normalizeDeepResearchDepth(sessionOptString(in.DeepResearchDepth))
+	}
+	if !dst.Artifacts || !dst.WebTools {
+		dst.DeepResearch = false
 	}
 	if in.Skills != nil {
 		dst.Skills = sessionOptBool(in.Skills)

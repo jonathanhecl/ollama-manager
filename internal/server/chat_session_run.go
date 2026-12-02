@@ -261,6 +261,11 @@ func (s *Server) buildSessionBody(ctx context.Context, sess *ChatSession, caps s
 		body.Artifacts = &yes
 		body.ArtifactDir = latestSessionArtifactDir(sess)
 	}
+	if st.DeepResearch && st.Artifacts && st.WebTools && caps.CanTools && !caps.IsImage && sess.ID != "" {
+		yes := true
+		body.DeepResearch = &yes
+		body.DeepResearchDepth = normalizeDeepResearchDepth(st.DeepResearchDepth)
+	}
 	if st.Skills && caps.CanTools && !caps.IsImage {
 		yes := true
 		body.Skills = &yes
@@ -405,12 +410,12 @@ func (s *Server) runSessionTurn(ctx context.Context, id string) {
 		s.failSession(id, "session has no model")
 		return
 	}
-	log.Printf("[chat-sessions] session=%q model=%q turn_start requested_artifacts=%t requested_web_tools=%t requested_comfy=%t requested_skills=%t requested_mcp=%t (%d servers) requested_rag=%t external_model=%t",
+	log.Printf("[chat-sessions] session=%q model=%q turn_start requested_artifacts=%t requested_web_tools=%t requested_comfy=%t requested_skills=%t requested_mcp=%t (%d servers) requested_rag=%t external_model=%t requested_deep_research=%t",
 		id, model, sess.Settings.Artifacts, sess.Settings.WebTools, sess.Settings.Comfy, sess.Settings.Skills,
 		sess.Settings.MCP, len(sess.Settings.MCPServers), sess.Settings.RAGEnabled,
-		s.externalModels != nil && s.externalModels.IsExternal(model))
+		s.externalModels != nil && s.externalModels.IsExternal(model), sess.Settings.DeepResearch)
 	caps := s.sessionModelCaps(ctx, model)
-	if sess.Settings.Artifacts || sess.Settings.WebTools || sess.Settings.Comfy || sess.Settings.Skills || (sess.Settings.MCP && len(sess.Settings.MCPServers) > 0) {
+	if sess.Settings.Artifacts || sess.Settings.WebTools || sess.Settings.DeepResearch || sess.Settings.Comfy || sess.Settings.Skills || (sess.Settings.MCP && len(sess.Settings.MCPServers) > 0) {
 		if caps.LookupFailed {
 			log.Printf("[chat-sessions] session=%q model=%q runner=blocked reason=capability_lookup_failed", id, model)
 			s.failSession(id, "could not determine model capabilities; tools were not run")
@@ -438,12 +443,15 @@ func (s *Server) runSessionTurn(ctx context.Context, id string) {
 
 	body = s.augmentChatWithRAG(ctx, sink, body)
 
-	log.Printf("[chat-sessions] session=%q model=%q turn_config can_tools=%t can_think=%t has_vision=%t is_image=%t effective_artifacts=%t effective_web_tools=%t effective_comfy=%t effective_skills=%t effective_mcp=%t effective_rag=%t browser_tools_available=%t",
+	log.Printf("[chat-sessions] session=%q model=%q turn_config can_tools=%t can_think=%t has_vision=%t is_image=%t effective_artifacts=%t effective_web_tools=%t effective_comfy=%t effective_skills=%t effective_mcp=%t effective_rag=%t browser_tools_available=%t effective_deep_research=%t",
 		id, model, caps.CanTools, caps.CanThink, caps.HasVision, caps.IsImage,
 		body.Artifacts != nil && *body.Artifacts, body.WebTools != nil && *body.WebTools,
-		body.Comfy != nil && *body.Comfy, body.Skills != nil && *body.Skills, s.mcpEnabled(body), body.RAGEnabled, body.browserToolsAllowed())
+		body.Comfy != nil && *body.Comfy, body.Skills != nil && *body.Skills, s.mcpEnabled(body), body.RAGEnabled, body.browserToolsAllowed(), body.DeepResearch != nil && *body.DeepResearch)
 
 	switch {
+	case body.DeepResearch != nil && *body.DeepResearch && body.Artifacts != nil && *body.Artifacts && body.WebTools != nil && *body.WebTools && body.SessionID != "":
+		log.Printf("[chat-sessions] session=%q model=%q runner=deep_research", id, model)
+		s.runDeepResearchLoop(ctx, sink, body)
 	case body.Artifacts != nil && *body.Artifacts:
 		log.Printf("[chat-sessions] session=%q model=%q runner=artifact", id, model)
 		s.runArtifactAgentLoop(ctx, sink, body)
@@ -1153,6 +1161,10 @@ func (k *sessionSink) applyLocked(event string, payload any, msg *SessionMessage
 		k.applyToolLocked(payload, msg)
 	case "artifact":
 		k.applyArtifactLocked(payload, msg)
+	case "research_progress":
+		if rp := decodeResearchProgress(payload); rp != nil {
+			msg.ResearchProgress = rp
+		}
 	case "done":
 		k.closeThinkLocked()
 		k.applyDoneLocked(payload, msg)

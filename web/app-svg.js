@@ -3484,6 +3484,13 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
   const isScreenshot = e.name === "take_artifact_screenshot";
   const isEval = e.name === "eval_artifact_js";
   const isComfy = e.name === "run_comfy_workflow";
+  const researchToolKeys = {
+    research_plan: "chat.tool.research_plan",
+    research_publish_article: "chat.tool.research_publish_article",
+    research_status: "chat.tool.research_status",
+    finish_research: "chat.tool.finish_research",
+  };
+  const isResearchTool = Object.prototype.hasOwnProperty.call(researchToolKeys, e.name);
   const ragToolKeys = {
     rag_search: "chat.tool.rag_search",
     rag_list_bases: "chat.tool.rag_list_bases",
@@ -3523,7 +3530,8 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
                     : isScreenshot ? t("chat.tool.take_artifact_screenshot")
                       : isEval ? t("chat.tool.eval_artifact_js")
                         : isComfy ? t("chat.tool.run_comfy_workflow")
-                          : isRag ? t(ragToolKeys[e.name])
+                          : isResearchTool ? t(researchToolKeys[e.name])
+                            : isRag ? t(ragToolKeys[e.name])
                             : isSkill ? t(skillToolKeys[e.name])
                               : isMcp ? escapeHtml(t("chat.tool.mcp_call", { server: mcpServer || "mcp", tool: mcpTool || e.name }))
                                 : escapeHtml(e.name);
@@ -3549,6 +3557,12 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
     if (timestamp) {
       d += ` <span class="chat-tool-runes mono" style="margin-left: 8px;">[folder: ${timestamp}]</span>`;
     }
+    detailHtml = `<div class="chat-tool-detail">${d}</div>`;
+  } else if (isResearchTool && (e.artifact_name || e.path || e.description)) {
+    let d = "";
+    if (e.artifact_name) d += `<strong>${escapeHtml(e.artifact_name)}</strong>`;
+    if (e.path) d += `${d ? " · " : ""}<span class="mono">${escapeHtml(e.path)}</span>`;
+    if (e.description) d += `${d ? " · " : ""}<span class="muted">${escapeHtml(e.description)}</span>`;
     detailHtml = `<div class="chat-tool-detail">${d}</div>`;
   } else if (isRag && (e.query || e.path || e.description)) {
     const ragName = (typeof chatRagInfo === "function" && chatRagInfo(e.path)?.name) || e.path;
@@ -3683,6 +3697,49 @@ function bindMessageDetails(el, m) {
       }
     });
   });
+}
+
+function renderAssistantResearchCard(m) {
+  const rp = m?.researchProgress;
+  if (!rp || m.role !== "assistant") return "";
+  const phase = String(rp.phase || "planning");
+  const phaseKey = `chat.research.phase.${phase}`;
+  const phaseLabel = t(phaseKey) !== phaseKey ? t(phaseKey) : phase;
+  const total = Math.max(0, Number(rp.steps_total) || 0);
+  const done = Math.max(0, Number(rp.steps_done) || 0);
+  const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : (phase === "completed" ? 100 : 10);
+  const stats = [];
+  if (total > 0) stats.push(t("chat.research.steps", { done, total }));
+  if (Number(rp.sources_count) > 0) stats.push(t("chat.research.sources", { n: rp.sources_count }));
+  if (Number(rp.articles_count) > 0) stats.push(t("chat.research.articles", { n: rp.articles_count }));
+  if (Number(rp.experiments_count) > 0) stats.push(t("chat.research.experiments", { n: rp.experiments_count }));
+  const stepsList = Array.isArray(rp.steps) ? rp.steps : [];
+  const stepsHtml = stepsList.length
+    ? `<details class="chat-research-steps" ${phase !== "completed" ? "open" : ""}>
+        <summary>${escapeHtml(t("chat.research.steps", { done, total }))}</summary>
+        <ul>${stepsList.map((s) => {
+          const ic = s.status === "done" ? "✓" : s.status === "in_progress" ? "◌" : s.status === "blocked" ? "!" : "○";
+          return `<li class="chat-research-step--${escapeHtml(s.status || "pending")}"><span class="chat-research-step-ic">${ic}</span><span>${escapeHtml(s.title || s.id)}</span></li>`;
+        }).join("")}</ul>
+      </details>`
+    : "";
+  const auditHtml = rp.audit_note
+    ? `<div class="chat-research-audit muted">${escapeHtml(t("chat.research.audit_note", { note: rp.audit_note }))}</div>`
+    : "";
+  const depth = String(rp.depth || "").trim();
+  const depthKey = depth ? `chat.deep_research_depth.short.${depth}` : "";
+  const depthLabel = depth ? (t(depthKey) !== depthKey ? t(depthKey) : depth) : "";
+  const depthPill = depthLabel ? `<span class="chat-research-depth">${escapeHtml(depthLabel)}</span>` : "";
+  return `<div class="chat-research-card chat-research-card--${escapeHtml(phase)}">
+    <div class="chat-research-head">
+      <span class="chat-research-title">${escapeHtml(t("chat.research.title", { id: rp.goal_id || 1 }))}</span>
+      <span class="chat-research-head-badges">${depthPill}<span class="chat-research-phase">${escapeHtml(phaseLabel)}</span></span>
+    </div>
+    <div class="chat-research-bar"><div class="chat-research-bar-fill" style="width:${pct}%"></div></div>
+    ${stats.length ? `<div class="chat-research-stats mono">${stats.map((s) => `<span>${escapeHtml(s)}</span>`).join(" · ")}</div>` : ""}
+    ${auditHtml}
+    ${stepsHtml}
+  </div>`;
 }
 
 function renderSingleChatMessageHTML(m, i, lastUserMsgIdx) {
@@ -3926,17 +3983,18 @@ function renderSingleChatMessageHTML(m, i, lastUserMsgIdx) {
          ${m.artifactUrl ? `<button type="button" class="btn-icon chat-artifact-open-btn" data-artifact-url="${escapeHtml(m.artifactUrl)}" data-artifact-name="${escapeHtml(m.artifactName || "Artifact")}" title="${escapeHtml(t("chat.artifact.open"))}" aria-label="${escapeHtml(t("chat.artifact.open"))}">↗</button>` : ""}
        </div>`
     : "";
+  const researchCard = renderAssistantResearchCard(m);
   const streamCls = m.role === "assistant" && (m.streaming || m._awaitingServerTurn) ? " chat-streaming" : "";
   let contentBlock;
   if (hasTl) {
     // Timeline mode: all think/md/tool segments are in the timeline in order.
     // Add tail (streaming think + md) after the timeline.
-    contentBlock = `${timelineBlock}${tailThinkBlock}${tailMdBlock}`;
+    contentBlock = `${researchCard}${timelineBlock}${tailThinkBlock}${tailMdBlock}`;
   } else if (speechOnlyReply) {
     contentBlock = "";
   } else {
     // Simple mode: no timeline, render think + toolLog + body in order.
-    contentBlock = `${thinkBlock}${toolLogBlock}<div class="chat-md">${bodyHTML || "<p></p>"}</div>`;
+    contentBlock = `${researchCard}${thinkBlock}${toolLogBlock}<div class="chat-md">${bodyHTML || "<p></p>"}</div>`;
   }
   return `
     <article class="chat-msg ${m.role === "user" ? "chat-user" : "chat-assistant"}${streamCls}" data-id="${escapeHtml(m.id)}">
@@ -4806,6 +4864,8 @@ function getCurrentChatOptions() {
     think_level: $("chat-think-level")?.value ?? "auto",
     web_tools: $("chat-web-tools")?.checked ?? false,
     artifacts: $("chat-artifacts")?.checked ?? false,
+    deep_research: Boolean(typeof isDeepResearchEligible === "function" && isDeepResearchEligible() && $("chat-deep-research")?.checked),
+    deep_research_depth: $("chat-deep-research-depth")?.value || "standard",
     skills: $("chat-skills")?.checked ?? false,
     selected_skills: ($("chat-skills")?.checked && typeof getSelectedChatSkills === "function") ? getSelectedChatSkills() : [],
     mcp: $("chat-mcp")?.checked ?? false,
@@ -4941,6 +5001,8 @@ function saveChatOptionsForCurrentModel() {
   delete currentOpts.rag_enabled;
   delete currentOpts.rag_paths;
   delete currentOpts.rag_editable;
+  delete currentOpts.deep_research;
+  delete currentOpts.deep_research_depth;
   const all = getAllModelChatOptions();
 
   if (areChatOptionsDefault(modelName, currentOpts)) {
@@ -4980,6 +5042,9 @@ function resetModelChatOptionsToDefaults() {
   if (typeof chatRagSetEnabled === "function") chatRagSetEnabled(false, false);
   if (typeof chatSkillsSetEnabled === "function") chatSkillsSetEnabled(false, false);
   if (typeof chatMcpSetEnabled === "function") chatMcpSetEnabled(false, false);
+  if ($("chat-deep-research")) $("chat-deep-research").checked = false;
+  if ($("chat-deep-research-depth")) $("chat-deep-research-depth").value = "standard";
+  if (typeof updateDeepResearchChatUI === "function") updateDeepResearchChatUI();
   void applyChatDefaultsForModel(modelName, true);
   updateChatCustomOptionsBadge();
   toast(t("chat.reset_to_defaults_done"), "success");
@@ -4996,6 +5061,9 @@ function resetAllModelChatOptionsToDefaults() {
   if (typeof chatRagSetEnabled === "function") chatRagSetEnabled(false, false);
   if (typeof chatSkillsSetEnabled === "function") chatSkillsSetEnabled(false, false);
   if (typeof chatMcpSetEnabled === "function") chatMcpSetEnabled(false, false);
+  if ($("chat-deep-research")) $("chat-deep-research").checked = false;
+  if ($("chat-deep-research-depth")) $("chat-deep-research-depth").value = "standard";
+  if (typeof updateDeepResearchChatUI === "function") updateDeepResearchChatUI();
   if (activeChatModel) {
     void applyChatDefaultsForModel(activeChatModel, true);
   }
@@ -5030,6 +5098,15 @@ function setChatOptionsValues(opts) {
   }
   if (opts.artifacts !== undefined && $("chat-artifacts")) {
     $("chat-artifacts").checked = !!opts.artifacts;
+  }
+  if (opts.deep_research !== undefined && $("chat-deep-research")) {
+    $("chat-deep-research").checked = !!opts.deep_research;
+  }
+  if (opts.deep_research_depth !== undefined && $("chat-deep-research-depth")) {
+    $("chat-deep-research-depth").value = opts.deep_research_depth || "standard";
+  }
+  if (typeof updateDeepResearchChatUI === "function") {
+    updateDeepResearchChatUI();
   }
   if (typeof applyChatSkillsOptions === "function") {
     applyChatSkillsOptions(opts);
@@ -5671,6 +5748,11 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
     assistantMsg._accRaw = ctx.raw;
     updateStreamBar();
     scheduleRenderChatMessages();
+  } else if (event === "research_progress") {
+    if (data && typeof data === "object") {
+      assistantMsg.researchProgress = data;
+      scheduleRenderChatMessages();
+    }
   } else if (event === "warning") {
     toast(t("rag.chat_warning", { msg: data?.message || "" }), "error");
   } else if (event === "rag_updated") {

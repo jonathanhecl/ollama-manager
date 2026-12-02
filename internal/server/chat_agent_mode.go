@@ -1365,6 +1365,20 @@ func toolUsageGuide(name string) string {
 			"- Description: Fetch main text content of a URL.\n" +
 			"- Required Arguments:\n" +
 			"  * 'url': string (http/https URL)"
+	case "research_plan":
+		return "\n\nCorrect usage of 'research_plan':\n" +
+			"- Required Arguments:\n" +
+			"  * 'steps': array of {id, title, kind ('research'|'experiment'|'verify'|'write'), status ('pending'|'in_progress'|'done'|'blocked'), notes}"
+	case "research_publish_article":
+		return "\n\nCorrect usage of 'research_publish_article':\n" +
+			"- Required Arguments:\n" +
+			"  * 'slug': string (URL-safe id)\n" +
+			"  * 'title': string\n" +
+			"  * 'markdown': string (use [N] citations only for recorded Source Ledger IDs)"
+	case "finish_research":
+		return "\n\nCorrect usage of 'finish_research':\n" +
+			"- Required Arguments:\n" +
+			"  * 'summary': string (executive summary of verified findings)"
 	case comfyToolName:
 		return "\n\nCorrect usage of '" + comfyToolName + "':\n" +
 			"- Description: run a registered ComfyUI workflow and show the result in the chat.\n" +

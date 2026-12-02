@@ -146,21 +146,51 @@ type SessionMessage struct {
 	// Truncated marks a message whose body was cut for size, so the UI says the
 	// reply was trimmed instead of silently showing one that ends mid-sentence.
 	Truncated bool `json:"truncated,omitempty"`
+	// ResearchProgress stores the latest Deep Research phase/checklist snapshot
+	// so reopening a session mid-run or after completion restores the progress card.
+	ResearchProgress *ResearchProgress `json:"research_progress,omitempty"`
+}
+
+// ResearchProgressStep mirrors one step of a Deep Research goal checklist.
+type ResearchProgressStep struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Kind   string `json:"kind,omitempty"`
+	Status string `json:"status"`
+}
+
+// ResearchProgress is the live/persisted progress snapshot emitted during Deep Research.
+type ResearchProgress struct {
+	GoalID           int                    `json:"goal_id"`
+	Depth            string                 `json:"depth,omitempty"`
+	Phase            string                 `json:"phase"`
+	Round            int                    `json:"round,omitempty"`
+	MaxRounds        int                    `json:"max_rounds,omitempty"`
+	StepsDone        int                    `json:"steps_done"`
+	StepsTotal       int                    `json:"steps_total"`
+	Steps            []ResearchProgressStep `json:"steps,omitempty"`
+	SourcesCount     int                    `json:"sources_count"`
+	ArticlesCount    int                    `json:"articles_count"`
+	ExperimentsCount int                    `json:"experiments_count"`
+	AuditNote        string                 `json:"audit_note,omitempty"`
+	PortalTitle      string                 `json:"portal_title,omitempty"`
 }
 
 // SessionSettings is the snapshot of the chat options panel taken at the moment
 // the last message was sent. Restoring a session puts every control back where
 // the user left it, so a continued session behaves exactly like the original.
 type SessionSettings struct {
-	System      string  `json:"system,omitempty"`
-	Temperature float64 `json:"temperature"`
-	TopK        int     `json:"top_k"`
-	TopP        float64 `json:"top_p"`
-	NumCtxPct   int     `json:"num_ctx"`
-	ThinkLevel  string  `json:"think_level,omitempty"`
-	WebTools    bool     `json:"web_tools"`
-	Artifacts   bool     `json:"artifacts"`
-	Skills         bool      `json:"skills"`
+	System            string  `json:"system,omitempty"`
+	Temperature       float64 `json:"temperature"`
+	TopK              int     `json:"top_k"`
+	TopP              float64 `json:"top_p"`
+	NumCtxPct         int     `json:"num_ctx"`
+	ThinkLevel        string  `json:"think_level,omitempty"`
+	WebTools          bool    `json:"web_tools"`
+	Artifacts         bool    `json:"artifacts"`
+	DeepResearch      bool    `json:"deep_research,omitempty"`
+	DeepResearchDepth string  `json:"deep_research_depth,omitempty"`
+	Skills            bool    `json:"skills"`
 	SelectedSkills *[]string `json:"selected_skills"`
 	MCP            bool      `json:"mcp"`
 	MCPServers  []string `json:"mcp_servers,omitempty"`

@@ -120,6 +120,7 @@ function updateChatSessionChrome() {
   if (!view) return;
   const active = typeof chatSessionId !== "undefined" && !!chatSessionId;
   view.classList.toggle("has-session", active);
+  if (typeof updateDeepResearchChatUI === "function") updateDeepResearchChatUI();
 }
 
 // currentChatModelName is the model the chat view is on. A persistent session
@@ -311,6 +312,7 @@ function sessionMessageToChatMessage(m) {
   if (m.artifact_url) out.artifactUrl = m.artifact_url;
   if (m.artifact_desc) out.artifactDescription = m.artifact_desc;
   if (m.artifact_generating) out.artifactGenerating = true;
+  if (m.research_progress) out.researchProgress = m.research_progress;
   if (m.elapsed_ms) out.elapsedMs = m.elapsed_ms;
   // The server measured the thinking time, so a restored transcript shows the
   // same duration the live turn did instead of an empty "thinking (0ms)".
@@ -550,7 +552,7 @@ function openChatSessionStream(id, from) {
   closeChatSessionStream();
   const es = new EventSource(`/api/chat/sessions/${encodeURIComponent(id)}/events?from=${Number(from) || 0}`);
   chatSessionStream = es;
-  for (const name of ["snapshot", "chunk", "tool", "artifact", "artifact_screenshot_request", "artifact_eval_request", "queued_user", "reset", "warning", "rag_updated", "done", "error"]) {
+  for (const name of ["snapshot", "chunk", "tool", "artifact", "research_progress", "artifact_screenshot_request", "artifact_eval_request", "queued_user", "reset", "warning", "rag_updated", "done", "error"]) {
     es.addEventListener(name, (ev) => handleChatSessionStreamEvent(name, ev));
   }
   es.onerror = () => {

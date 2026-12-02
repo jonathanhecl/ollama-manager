@@ -3487,6 +3487,8 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
   const researchToolKeys = {
     research_plan: "chat.tool.research_plan",
     research_publish_article: "chat.tool.research_publish_article",
+    research_append_section: "chat.tool.research_append_section",
+    research_get_article: "chat.tool.research_get_article",
     research_status: "chat.tool.research_status",
     finish_research: "chat.tool.finish_research",
   };
@@ -3709,10 +3711,14 @@ function renderAssistantResearchCard(m) {
   const done = Math.max(0, Number(rp.steps_done) || 0);
   const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : (phase === "completed" ? 100 : 10);
   const stats = [];
+  if (Number(rp.round) > 0) stats.push(t("chat.research.round", { n: rp.round }));
   if (total > 0) stats.push(t("chat.research.steps", { done, total }));
   if (Number(rp.sources_count) > 0) stats.push(t("chat.research.sources", { n: rp.sources_count }));
   if (Number(rp.articles_count) > 0) stats.push(t("chat.research.articles", { n: rp.articles_count }));
   if (Number(rp.experiments_count) > 0) stats.push(t("chat.research.experiments", { n: rp.experiments_count }));
+  const currentStepHtml = rp.current_step && phase !== "completed"
+    ? `<div class="chat-research-current-step">▸ ${escapeHtml(rp.current_step)}</div>`
+    : "";
   const stepsList = Array.isArray(rp.steps) ? rp.steps : [];
   const stepsHtml = stepsList.length
     ? `<details class="chat-research-steps" ${phase !== "completed" ? "open" : ""}>
@@ -3737,6 +3743,7 @@ function renderAssistantResearchCard(m) {
     </div>
     <div class="chat-research-bar"><div class="chat-research-bar-fill" style="width:${pct}%"></div></div>
     ${stats.length ? `<div class="chat-research-stats mono">${stats.map((s) => `<span>${escapeHtml(s)}</span>`).join(" · ")}</div>` : ""}
+    ${currentStepHtml}
     ${auditHtml}
     ${stepsHtml}
   </div>`;

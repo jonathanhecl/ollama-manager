@@ -543,9 +543,10 @@ a:hover { text-decoration: underline; }
         "</div>"
       : "";
 
+    const wordCount = String(art.markdown || "").trim().split(/\s+/).filter(Boolean).length;
     main.innerHTML =
       '<header class="article-header">' +
-        '<div class="article-meta"><span class="badge">' + esc(art.category || "Research") + '</span><span class="badge badge-muted">Goal #' + (art.goal_id || 1) + "</span></div>" +
+        '<div class="article-meta"><span class="badge">' + esc(art.category || "Research") + '</span><span class="badge badge-muted">Goal #' + (art.goal_id || 1) + '</span><span class="badge badge-muted">~' + wordCount + " words</span></div>" +
         '<h1 class="article-title">' + esc(art.title) + "</h1>" +
         (art.summary ? '<div class="article-summary">' + renderInline(art.summary) + "</div>" : "") +
       "</header>" +

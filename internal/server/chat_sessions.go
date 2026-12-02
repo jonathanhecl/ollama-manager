@@ -164,6 +164,7 @@ type ResearchProgress struct {
 	GoalID           int                    `json:"goal_id"`
 	Depth            string                 `json:"depth,omitempty"`
 	Phase            string                 `json:"phase"`
+	CurrentStep      string                 `json:"current_step,omitempty"`
 	Round            int                    `json:"round,omitempty"`
 	MaxRounds        int                    `json:"max_rounds,omitempty"`
 	StepsDone        int                    `json:"steps_done"`

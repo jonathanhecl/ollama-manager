@@ -3984,6 +3984,11 @@ button.chat-edit-attach-thumb-wrap:hover {
   font-size: 11px;
   margin-top: 4px;
 }
+.chat-research-current-step {
+  font-size: 11.5px;
+  color: #9ec0ff;
+  margin: 4px 0 2px;
+}
 .chat-research-steps {
   margin-top: 6px;
 }

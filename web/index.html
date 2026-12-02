@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ollama Manager</title>
   <link rel="stylesheet" href="/static/katex/katex.min.css">
-  <link rel="stylesheet" href="/static/style.css?v=20261202_02">
+  <link rel="stylesheet" href="/static/style.css?v=20261202_03">
 </head>
 <body>
   <header class="topbar">
@@ -417,9 +417,9 @@
         <div id="chat-deep-research-depth-wrap" class="field chat-deep-research-depth-wrap" hidden data-i18n-attr="title" data-i18n="chat.deep_research_depth_hint" title="Controls how thorough the researcher and internal auditor must be before finishing.">
           <label class="field-label" for="chat-deep-research-depth" data-i18n="chat.deep_research_depth">Research Depth</label>
           <select id="chat-deep-research-depth" autocomplete="off">
-            <option value="standard" data-i18n="chat.deep_research_depth.standard">Standard (up to 100 rounds · balanced)</option>
-            <option value="deep" data-i18n="chat.deep_research_depth.deep">Deep (up to 180 rounds · 3+ articles &amp; sources)</option>
-            <option value="exhaustive" data-i18n="chat.deep_research_depth.exhaustive">Exhaustive (up to 320 rounds · 5+ articles &amp; 6+ proofs)</option>
+            <option value="standard" data-i18n="chat.deep_research_depth.standard">Standard (balanced · no round cap)</option>
+            <option value="deep" data-i18n="chat.deep_research_depth.deep">Deep (3+ articles &amp; sources · no round cap)</option>
+            <option value="exhaustive" data-i18n="chat.deep_research_depth.exhaustive">Exhaustive (5+ deep articles · 6+ proofs · no round cap)</option>
           </select>
         </div>
         <div id="chat-skills-wrap" class="field switch-field" hidden data-i18n-attr="title" data-i18n="chat.skills_hint" title="Give the model access to selected Agent Skills (read-only unless Agent Mode is enabled).">
@@ -3381,7 +3381,7 @@
   <div id="toast"></div>
 
   <script src="/static/katex/katex.min.js"></script>
-  <script src="/static/i18n.js?v=20261202_02"></script>
+  <script src="/static/i18n.js?v=20261202_03"></script>
   <script src="/static/app-helpers.js?v=20261121_01"></script>
   <script src="/static/app-state.js?v=20261008_08"></script>
   <script src="/static/app-api.js?v=20261004_01"></script>
@@ -3395,7 +3395,7 @@
   <script src="/static/app-tests.js?v=20260908_02"></script>
   <script src="/static/app-analytics.js?v=20261023_03"></script>
   <script src="/static/app-rag.js?v=20261008_14"></script>
-  <script src="/static/app-svg.js?v=20261202_02"></script>
+  <script src="/static/app-svg.js?v=20261202_03"></script>
   <script src="/static/app-agent_mode.js?v=20261202_02"></script>
   <script src="/static/app-comfy.js?v=20261008_11"></script>
   <script src="/static/app-delete.js?v=20260820"></script>

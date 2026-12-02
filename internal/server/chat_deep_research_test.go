@@ -14,6 +14,26 @@ import (
 	"github.com/gense/ollama-manager/internal/ollama"
 )
 
+func testSubstantiveMarkdown(minWords int, cite string) string {
+	para := "Detailed technical analysis explains the underlying mechanism, trade-offs across workloads, memory overhead, and practical edge cases observed during evaluation " + cite + ". " +
+		"When applying this approach in production pipelines, careful parameter calibration prevents instability while preserving fidelity and predictable latency under load " + cite + ". "
+	var sb strings.Builder
+	sb.WriteString("## Core Architecture & Mechanism\n\n")
+	sb.WriteString(para + "\n\n")
+	sb.WriteString("## Practical Examples & Calibration\n\n")
+	sb.WriteString(para + "\n\n")
+	sb.WriteString("```text\nExample configuration: subject + action + lighting + camera + detail\n```\n\n")
+	sb.WriteString("## Edge Cases & Failure Modes\n\n")
+	for countReadableWords(sb.String()) < minWords {
+		sb.WriteString(para + "\n\n")
+	}
+	return sb.String()
+}
+
+func isAuditorRequest(req ollama.ChatRequest) bool {
+	return len(req.Messages) > 0 && strings.Contains(req.Messages[0].Content, "Research Auditor")
+}
+
 func TestDeepResearchPreconditions(t *testing.T) {
 	// 1. SessionSettings merge clears DeepResearch unless both Artifacts and WebTools are true.
 	s := sessionSettingsInput{
@@ -108,7 +128,7 @@ func TestDeepResearchFullLifecycleAndAudit(t *testing.T) {
 	stepIdx := 0
 	fake.mu.Lock()
 	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
-		if len(req.Messages) > 0 && strings.Contains(req.Messages[0].Content, "strict Research Auditor") {
+		if isAuditorRequest(req) {
 			auditCount++
 			if auditCount == 1 {
 				return ragAgentChatStep{
@@ -121,7 +141,6 @@ func TestDeepResearchFullLifecycleAndAudit(t *testing.T) {
 		}
 
 		steps := []ragAgentChatStep{
-			// 1. Plan
 			{toolName: "research_plan", toolArgs: map[string]any{
 				"portal_title":    "Algorithm X Investigation",
 				"portal_subtitle": "Web verification + Python benchmark",
@@ -131,11 +150,9 @@ func TestDeepResearchFullLifecycleAndAudit(t *testing.T) {
 					{"id": "s3", "title": "Publish portal article", "kind": "write", "status": "pending"},
 				},
 			}},
-			// 2. Premature text-only stop MUST be intercepted and nudged to continue!
+			// Premature text-only stop MUST trigger checkpoint recovery and continue!
 			{content: "I am thinking of stopping early."},
-			// 3. Fetch web source (records Source [1])
 			{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}},
-			// 4. Mark all steps done & publish initial article
 			{toolName: "research_plan", toolArgs: map[string]any{
 				"steps": []map[string]any{
 					{"id": "s1", "title": "Fetch primary reference", "kind": "research", "status": "done", "notes": "Fetched primary page"},
@@ -148,12 +165,12 @@ func TestDeepResearchFullLifecycleAndAudit(t *testing.T) {
 				"order":    1,
 				"category": "Overview",
 				"title":    "Algorithm X Analysis",
-				"summary":  "Initial overview with citation.",
-				"markdown": "## Findings\n\nConfirmed complexity difference in [1].",
+				"summary":  "Detailed overview with citation.",
+				"markdown": testSubstantiveMarkdown(230, "[1]"),
 			}},
-			// 5. First finish_research -> Auditor rejects!
+			// First finish_research -> Auditor rejects!
 			{toolName: "finish_research", toolArgs: map[string]any{"summary": "Initial summary"}},
-			// 6. Address audit gap: write a script, exec it, publish benchmark article
+			// Address audit gap: write a script, exec it, publish substantive benchmark article
 			{toolName: "write_file", toolArgs: map[string]any{
 				"path":    "scripts/bench.py",
 				"content": "print('baseline=12.4ms optimized=1.8ms')\n",
@@ -165,7 +182,7 @@ func TestDeepResearchFullLifecycleAndAudit(t *testing.T) {
 				"category": "Benchmarks",
 				"title":    "Python Benchmark Results",
 				"summary":  "Measured execution speedups.",
-				"markdown": "## Benchmark\n\nOptimized implementation is 6.8x faster than baseline [1].",
+				"markdown": testSubstantiveMarkdown(230, "[1]"),
 				"benchmarks": []map[string]any{
 					{
 						"title":  "Execution Time",
@@ -179,9 +196,8 @@ func TestDeepResearchFullLifecycleAndAudit(t *testing.T) {
 					},
 				},
 			}},
-			// 7. Second finish_research -> Auditor approves!
+			// Second finish_research -> Auditor approves!
 			{toolName: "finish_research", toolArgs: map[string]any{"summary": "Verified sources and Python benchmark complete."}},
-			// 8. Final user-facing executive report
 			{content: "Research complete. Published 2 articles in the web portal."},
 		}
 		if stepIdx >= len(steps) {
@@ -237,7 +253,6 @@ func TestDeepResearchFullLifecycleAndAudit(t *testing.T) {
 		}
 	}
 
-	// Ensure state.json persisted cleanly
 	st := loadResearchState(artifactDir)
 	if len(st.Goals) != 1 || st.Goals[0].Status != "completed" {
 		t.Fatalf("unexpected goals state: %+v", st.Goals)
@@ -258,7 +273,7 @@ func TestDeepResearchMultiGoalContinuation(t *testing.T) {
 		idx := 0
 		fake.mu.Lock()
 		fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
-			if len(req.Messages) > 0 && strings.Contains(req.Messages[0].Content, "strict Research Auditor") {
+			if isAuditorRequest(req) {
 				return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
 			}
 			if idx >= len(steps) {
@@ -281,11 +296,14 @@ func TestDeepResearchMultiGoalContinuation(t *testing.T) {
 	runScript([]ragAgentChatStep{
 		{toolName: "research_plan", toolArgs: map[string]any{
 			"portal_title": "Multi-Goal Portal",
-			"steps":        []map[string]any{{"id": "g1", "title": "Fetch source", "kind": "research", "status": "done"}},
+			"steps": []map[string]any{
+				{"id": "g1a", "title": "Fetch source", "kind": "research", "status": "done"},
+				{"id": "g1b", "title": "Publish goal 1", "kind": "write", "status": "done"},
+			},
 		}},
 		{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}},
 		{toolName: "research_publish_article", toolArgs: map[string]any{
-			"slug": "goal-one", "order": 1, "title": "Goal One Findings", "markdown": "Details from [1].",
+			"slug": "goal-one", "order": 1, "title": "Goal One Findings", "markdown": testSubstantiveMarkdown(230, "[1]"),
 		}},
 		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Goal 1 done"}},
 		{content: "Goal 1 complete."},
@@ -293,14 +311,17 @@ func TestDeepResearchMultiGoalContinuation(t *testing.T) {
 	srv.chatSessions.AppendUser(sess.ID, "Research part 1", nil)
 	srv.runSessionTurn(context.Background(), sess.ID)
 
-	// Goal 2 in the SAME persistent session
+	// Goal 2 in the SAME persistent session (after Goal 1 was completed)
 	runScript([]ragAgentChatStep{
 		{toolName: "research_plan", toolArgs: map[string]any{
-			"steps": []map[string]any{{"id": "g2", "title": "Run local test", "kind": "experiment", "status": "done"}},
+			"steps": []map[string]any{
+				{"id": "g2a", "title": "Run local test", "kind": "experiment", "status": "done"},
+				{"id": "g2b", "title": "Publish goal 2", "kind": "write", "status": "done"},
+			},
 		}},
 		{toolName: "exec", toolArgs: map[string]any{"command": "echo mem_ok"}},
 		{toolName: "research_publish_article", toolArgs: map[string]any{
-			"slug": "goal-two", "order": 2, "title": "Goal Two Memory", "markdown": "Memory details verified [1].",
+			"slug": "goal-two", "order": 2, "title": "Goal Two Memory", "markdown": testSubstantiveMarkdown(230, "[1]"),
 		}},
 		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Goal 2 done"}},
 		{content: "Goal 2 complete."},
@@ -340,15 +361,27 @@ func TestDeepResearchGateAndCompactionAndXSS(t *testing.T) {
 		t.Fatalf("expected invalid citation [99], got %v", bad)
 	}
 
-	// 2. Context compaction truncates old huge tool output while preserving system, goal, and recent tail
+	// 2. Context compaction truncates old huge tool output AND huge ToolCalls arguments while preserving system, goal, and recent tail
 	longBody := strings.Repeat("x", 15000)
+	bigArgs, _ := json.Marshal(map[string]string{"markdown": strings.Repeat("w", 3000)})
 	msgs := []ollama.ChatMessage{
 		{Role: "system", Content: "sys"},
 		{Role: "user", Content: "goal prompt"},
 	}
 	for i := 0; i < 12; i++ {
 		msgs = append(msgs,
-			ollama.ChatMessage{Role: "assistant", Thinking: "long thought", Content: "step"},
+			ollama.ChatMessage{
+				Role:     "assistant",
+				Thinking: "long thought",
+				Content:  "step",
+				ToolCalls: []ollama.ToolCall{
+					{Type: "function", Function: struct {
+						Index     int             `json:"index,omitempty"`
+						Name      string          `json:"name"`
+						Arguments json.RawMessage `json:"arguments"`
+					}{Name: "research_publish_article", Arguments: bigArgs}},
+				},
+			},
 			ollama.ChatMessage{Role: "tool", ToolName: "web_fetch", Content: longBody},
 		)
 	}
@@ -358,6 +391,9 @@ func TestDeepResearchGateAndCompactionAndXSS(t *testing.T) {
 	}
 	if compacted[2].Thinking != "" {
 		t.Fatalf("expected older assistant thinking cleared")
+	}
+	if !strings.Contains(string(compacted[2].ToolCalls[0].Function.Arguments), "_compacted") {
+		t.Fatalf("expected older huge ToolCalls arguments compacted, got %s", string(compacted[2].ToolCalls[0].Function.Arguments))
 	}
 	if compacted[len(compacted)-1].Content != longBody {
 		t.Fatalf("expected recent tail tool output preserved in full")
@@ -377,7 +413,6 @@ func TestDeepResearchGateAndCompactionAndXSS(t *testing.T) {
 }
 
 func TestDeepResearchDepthProfiles(t *testing.T) {
-	// 1. Normalization
 	if got := normalizeDeepResearchDepth(""); got != "standard" {
 		t.Fatalf("empty depth = %q, want standard", got)
 	}
@@ -388,7 +423,6 @@ func TestDeepResearchDepthProfiles(t *testing.T) {
 		t.Fatalf("invalid = %q, want standard", got)
 	}
 
-	// 2. Settings merge & buildSessionBody carry depth
 	fake := newFakeOllamaRAGAgent()
 	defer fake.Close()
 	srv := newTestServer(t, fake.srv.URL)
@@ -409,16 +443,18 @@ func TestDeepResearchDepthProfiles(t *testing.T) {
 		t.Fatalf("body.DeepResearchDepth = %q, want deep", body.DeepResearchDepth)
 	}
 
-	// 3. Gate checks enforce depth floors for deep and exhaustive
 	st := &researchState{
 		Sources: []researchSource{{ID: 1, URL: "https://example.com", Title: "Ex", Domain: "example.com"}},
 		Articles: []researchArticle{
-			{Slug: "a1", GoalID: 1, Order: 1, Title: "A1", Markdown: "hi", Citations: []int{1}},
+			{Slug: "a1", GoalID: 1, Order: 1, Title: "A1", Markdown: testSubstantiveMarkdown(230, "[1]"), Citations: []int{1}},
 		},
 	}
 	goal := &researchGoal{
-		ID:    1,
-		Steps: []researchStep{{ID: "s1", Title: "One", Status: "done"}},
+		ID: 1,
+		Steps: []researchStep{
+			{ID: "s1", Title: "One", Status: "done"},
+			{ID: "s2", Title: "Two", Status: "done"},
+		},
 	}
 	if msg := validateDeepResearchGate(st, goal, deepResearchProfileFor("standard")); msg != "" {
 		t.Fatalf("standard profile unexpectedly rejected valid minimal goal: %s", msg)
@@ -426,22 +462,24 @@ func TestDeepResearchDepthProfiles(t *testing.T) {
 	deepMsg := validateDeepResearchGate(st, goal, deepResearchProfileFor("deep"))
 	if !strings.Contains(deepMsg, "at least 4 plan step") ||
 		!strings.Contains(deepMsg, "at least 3 published article") ||
-		!strings.Contains(deepMsg, "at least 3 primary evidence") {
+		!strings.Contains(deepMsg, "at least 3 primary evidence") ||
+		!strings.Contains(deepMsg, "too shallow") {
 		t.Fatalf("deep profile gate missing expected checks: %s", deepMsg)
 	}
 	exhMsg := validateDeepResearchGate(st, goal, deepResearchProfileFor("exhaustive"))
 	if !strings.Contains(exhMsg, "at least 6 plan step") ||
 		!strings.Contains(exhMsg, "at least 5 published article") ||
-		!strings.Contains(exhMsg, "at least 6 primary evidence") {
+		!strings.Contains(exhMsg, "at least 6 primary evidence") ||
+		!strings.Contains(exhMsg, "too shallow") {
 		t.Fatalf("exhaustive profile gate missing expected checks: %s", exhMsg)
 	}
 
-	// 4. Full session run with depth=deep records Depth & MaxRounds=180
 	const u1 = "http://93.184.216.34/deep-1"
 	const u2 = "http://93.184.216.34/deep-2"
 	p1 := "Source one content."
 	stubbedWebTransport(t, fake.srv.URL, u1, &p1)
 
+	deepBody := testSubstantiveMarkdown(480, "[1]")
 	steps := []ragAgentChatStep{
 		{toolName: "research_plan", toolArgs: map[string]any{
 			"portal_title": "Deep Mode Portal",
@@ -455,16 +493,16 @@ func TestDeepResearchDepthProfiles(t *testing.T) {
 		{toolName: "web_fetch", toolArgs: map[string]any{"url": u1}},
 		{toolName: "web_fetch", toolArgs: map[string]any{"url": u2}},
 		{toolName: "exec", toolArgs: map[string]any{"command": "echo deep_ok"}},
-		{toolName: "research_publish_article", toolArgs: map[string]any{"slug": "art-1", "order": 1, "title": "Art 1", "markdown": "Ref [1]."}},
-		{toolName: "research_publish_article", toolArgs: map[string]any{"slug": "art-2", "order": 2, "title": "Art 2", "markdown": "Ref [1]."}},
-		{toolName: "research_publish_article", toolArgs: map[string]any{"slug": "art-3", "order": 3, "title": "Art 3", "markdown": "Ref [1]."}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{"slug": "art-1", "order": 1, "title": "Art 1", "markdown": deepBody}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{"slug": "art-2", "order": 2, "title": "Art 2", "markdown": deepBody}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{"slug": "art-3", "order": 3, "title": "Art 3", "markdown": deepBody}},
 		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Deep research complete."}},
 		{content: "Done with deep mode."},
 	}
 	idx := 0
 	fake.mu.Lock()
 	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
-		if len(req.Messages) > 0 && strings.Contains(req.Messages[0].Content, "strict Research Auditor") {
+		if isAuditorRequest(req) {
 			if !strings.Contains(req.Messages[0].Content, "DEPTH=DEEP") {
 				t.Errorf("auditor prompt missing DEPTH=DEEP instruction")
 			}
@@ -487,11 +525,369 @@ func TestDeepResearchDepthProfiles(t *testing.T) {
 		t.Fatalf("status = %q (err=%q), want idle", got.Status, got.Error)
 	}
 	asst := got.Messages[len(got.Messages)-1]
-	if asst.ResearchProgress == nil || asst.ResearchProgress.Depth != "deep" || asst.ResearchProgress.MaxRounds != 180 {
+	if asst.ResearchProgress == nil || asst.ResearchProgress.Depth != "deep" || asst.ResearchProgress.MaxRounds != 0 {
 		t.Fatalf("unexpected ResearchProgress: %+v", asst.ResearchProgress)
 	}
 	rState := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
 	if len(rState.Goals) != 1 || rState.Goals[0].Depth != "deep" {
 		t.Fatalf("unexpected persisted goal depth: %+v", rState.Goals)
+	}
+}
+
+func TestDeepResearchArticleQualityAndAppendSection(t *testing.T) {
+	// Title-only skeleton must have low ProseWords and fail gate even if TotalWords were padded by headings.
+	skeleton := "## Title One\n\n## Title Two\n\n### Title Three\n\n### Title Four\n\nhttps://example.com\n"
+	q := analyzeArticleQuality(skeleton)
+	if q.HeadingCount != 4 {
+		t.Fatalf("HeadingCount = %d, want 4", q.HeadingCount)
+	}
+	if q.ProseWords != 0 {
+		t.Fatalf("ProseWords = %d, want 0 for title-only skeleton", q.ProseWords)
+	}
+
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	const fetchURL = "http://93.184.216.34/flux-guide"
+	pageText := "Flux prompt structure relies on natural prose descriptions."
+	stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
+
+	var appendRespPreview string
+	var getRespPreview string
+	steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"portal_title": "Flux Prompt Guide",
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Fetch Flux docs", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Author guide", "kind": "write", "status": "done"},
+			},
+		}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}},
+		// Publish an initial thin draft -> expect DRAFT WARNING, gate rejects finish_research
+		{toolName: "research_publish_article", toolArgs: map[string]any{
+			"slug": "flux-guide", "order": 1, "title": "Flux Guide", "markdown": "## Intro\n\nShort intro [1].",
+		}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Trying too early"}},
+		// Expand incrementally with research_append_section and read back with research_get_article
+		{toolName: "research_append_section", toolArgs: map[string]any{
+			"slug":     "flux-guide",
+			"heading":  "Annotated Examples & Anti-Patterns",
+			"markdown": testSubstantiveMarkdown(240, "[1]"),
+		}},
+		{toolName: "research_get_article", toolArgs: map[string]any{"slug": "flux-guide"}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Expanded guide complete."}},
+		{content: "Complete guide published."},
+	}
+	idx := 0
+	var firstFinishResult string
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if isAuditorRequest(req) {
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"substantive guide"}`}
+		}
+		if s := lastToolContent(req, "finish_research"); s != "" && firstFinishResult == "" {
+			firstFinishResult = s
+		}
+		if s := lastToolContent(req, "research_append_section"); s != "" && appendRespPreview == "" {
+			appendRespPreview = s
+		}
+		if s := lastToolContent(req, "research_get_article"); s != "" && getRespPreview == "" {
+			getRespPreview = s
+		}
+		if idx >= len(steps) {
+			return ragAgentChatStep{content: "done"}
+		}
+		s := steps[idx]
+		idx++
+		return s
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Write a Flux prompting guide", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got := srv.chatSessions.Get(sess.ID)
+	if got.Status != chatSessionIdle {
+		t.Fatalf("status = %q (err=%q), want idle", got.Status, got.Error)
+	}
+	if !strings.Contains(firstFinishResult, "too shallow") {
+		t.Fatalf("expected thin draft to fail finish gate, got: %q", firstFinishResult)
+	}
+	if !strings.Contains(appendRespPreview, "Appended section") {
+		t.Fatalf("expected append_section confirmation, got: %q", appendRespPreview)
+	}
+	if !strings.Contains(getRespPreview, "Annotated Examples & Anti-Patterns") {
+		t.Fatalf("expected research_get_article to include appended section, got: %q", getRespPreview)
+	}
+}
+
+func TestDeepResearchKVCacheAndCheckpointRecovery(t *testing.T) {
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	const fetchURL = "http://93.184.216.34/kv"
+	pageText := "Reference note."
+	stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
+
+	// Part A: Premature stops trigger 3-message checkpoint recovery and msgs[0] stays byte-for-byte identical.
+	steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Fetch KV reference", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Write KV article", "kind": "write", "status": "pending"},
+			},
+		}},
+		{content: "Premature stop 1"},
+		{content: "Premature stop 2"},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}},
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Fetch KV reference", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Write KV article", "kind": "write", "status": "done"},
+			},
+		}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{
+			"slug": "kv-art", "order": 1, "title": "KV Article", "markdown": testSubstantiveMarkdown(230, "[1]"),
+		}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Recovered and finished."}},
+		{content: "Final summary."},
+	}
+	idx := 0
+	var sysPrompts []string
+	var postStopCheckpoint string
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if isAuditorRequest(req) {
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
+		}
+		if len(req.Messages) > 0 && req.Messages[0].Role == "system" {
+			sysPrompts = append(sysPrompts, req.Messages[0].Content)
+		}
+		if len(req.Messages) == 3 && strings.Contains(req.Messages[2].Content, "WORKING MEMORY CHECKPOINT") {
+			postStopCheckpoint = req.Messages[2].Content
+		}
+		if idx >= len(steps) {
+			return ragAgentChatStep{content: "done"}
+		}
+		s := steps[idx]
+		idx++
+		return s
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Investigate KV cache stability", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got := srv.chatSessions.Get(sess.ID)
+	if got.Status != chatSessionIdle {
+		t.Fatalf("Part A status = %q (err=%q), want idle", got.Status, got.Error)
+	}
+	if len(sysPrompts) < 4 {
+		t.Fatalf("expected >=4 rounds, got %d", len(sysPrompts))
+	}
+	for i := 1; i < len(sysPrompts); i++ {
+		if sysPrompts[i] != sysPrompts[0] {
+			t.Fatalf("msgs[0] mutated on round %d (breaks KV cache!)", i)
+		}
+	}
+	if !strings.Contains(postStopCheckpoint, "NEXT STEP TO EXECUTE NOW: [pending] Write KV article") {
+		t.Fatalf("checkpoint did not highlight next pending step: %s", postStopCheckpoint)
+	}
+
+	// Part B: 12 consecutive no-tool rounds MUST emit explicit error rather than silently settling as idle!
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		return ragAgentChatStep{content: "Refusing to call tools."}
+	}
+	fake.mu.Unlock()
+
+	sessDead := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+	})
+	srv.chatSessions.AppendUser(sessDead.ID, "Dead model test", nil)
+	srv.runSessionTurn(context.Background(), sessDead.ID)
+
+	gotDead := srv.chatSessions.Get(sessDead.ID)
+	if gotDead.Status != chatSessionIdle {
+		t.Fatalf("Part B status = %q, want idle with message error when model refuses tools 12 times", gotDead.Status)
+	}
+	deadMsg := gotDead.Messages[len(gotDead.Messages)-1]
+	if !strings.Contains(deadMsg.Error, "unfinished") {
+		t.Fatalf("expected explicit unfinished message error, got %q", deadMsg.Error)
+	}
+}
+
+func TestDeepResearchResumeInterruptedGoal(t *testing.T) {
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	const fetchURL = "http://93.184.216.34/resume"
+	pageText := "Resumed research source."
+	stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
+
+	// Turn 1: fails after planning and fetching (simulates an interrupted active Goal #1)
+	turn1Steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"portal_title": "Resumable Portal",
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Fetch ref", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Publish report", "kind": "write", "status": "pending"},
+			},
+		}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}},
+		// Repeated no-tool stops to abort turn 1 while Goal #1 remains active.
+	}
+	t1Idx := 0
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if t1Idx < len(turn1Steps) {
+			s := turn1Steps[t1Idx]
+			t1Idx++
+			return s
+		}
+		return ragAgentChatStep{content: "interrupted"}
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Original Goal", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got1 := srv.chatSessions.Get(sess.ID)
+	if got1.Status != chatSessionIdle {
+		t.Fatalf("turn 1 status = %q, want idle with message error so session remains resumable", got1.Status)
+	}
+	msg1 := got1.Messages[len(got1.Messages)-1]
+	if msg1.Error == "" {
+		t.Fatalf("expected turn 1 assistant message to record error, got empty")
+	}
+
+	// Turn 2: user sends "continue" -> MUST resume Goal #1 instead of creating Goal #2!
+	var sawResumeCheckpoint bool
+	turn2Steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Fetch ref", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Publish report", "kind": "write", "status": "done"},
+			},
+		}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{
+			"slug": "resumed-article", "order": 1, "title": "Resumed Report", "markdown": testSubstantiveMarkdown(230, "[1]"),
+		}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Resumed Goal 1 complete."}},
+		{content: "Finished Goal 1 after resume."},
+	}
+	t2Idx := 0
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if isAuditorRequest(req) {
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
+		}
+		if len(req.Messages) >= 3 && strings.Contains(req.Messages[2].Content, "reason=resume") {
+			sawResumeCheckpoint = true
+		}
+		if t2Idx >= len(turn2Steps) {
+			return ragAgentChatStep{content: "done"}
+		}
+		s := turn2Steps[t2Idx]
+		t2Idx++
+		return s
+	}
+	fake.mu.Unlock()
+
+	srv.chatSessions.AppendUser(sess.ID, "continue", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got2 := srv.chatSessions.Get(sess.ID)
+	if got2.Status != chatSessionIdle {
+		t.Fatalf("turn 2 status = %q (err=%q), want idle", got2.Status, got2.Error)
+	}
+	if !sawResumeCheckpoint {
+		t.Fatalf("expected resume checkpoint on turn 2")
+	}
+	asst := got2.Messages[len(got2.Messages)-1]
+	rState := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
+	if len(rState.Goals) != 1 || rState.Goals[0].Status != "completed" {
+		t.Fatalf("expected Goal #1 resumed and completed (count=%d), got %+v", len(rState.Goals), rState.Goals)
+	}
+}
+
+func TestDeepResearchDomainAwareAuditorPrompt(t *testing.T) {
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	const fetchURL = "http://93.184.216.34/prompting"
+	pageText := "Flux vs Krea2 prompt engineering guide."
+	stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
+
+	var auditSysPrompt, auditDossier string
+	steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Fetch docs", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Write guide", "kind": "write", "status": "done"},
+			},
+		}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{
+			"slug": "flux-krea2", "order": 1, "title": "Flux vs Krea2", "markdown": testSubstantiveMarkdown(230, "[1]"),
+		}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Prompting guide done."}},
+		{content: "Done."},
+	}
+	idx := 0
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if isAuditorRequest(req) {
+			auditSysPrompt = req.Messages[0].Content
+			auditDossier = req.Messages[1].Content
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
+		}
+		if idx >= len(steps) {
+			return ragAgentChatStep{content: "done"}
+		}
+		s := steps[idx]
+		idx++
+		return s
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Research prompt engineering differences between Flux and Krea2", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	if !strings.Contains(auditSysPrompt, "DO NOT require 'exec' runs, software benchmarks") {
+		t.Fatalf("auditor prompt missing domain-aware non-coding rule: %s", auditSysPrompt)
+	}
+	if !strings.Contains(auditDossier, "prose_words=") || !strings.Contains(auditDossier, "example_blocks=") {
+		t.Fatalf("auditor dossier missing article quality metrics: %s", auditDossier)
 	}
 }

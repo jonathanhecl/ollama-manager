@@ -1375,6 +1375,16 @@ func toolUsageGuide(name string) string {
 			"  * 'slug': string (URL-safe id)\n" +
 			"  * 'title': string\n" +
 			"  * 'markdown': string (use [N] citations only for recorded Source Ledger IDs)"
+	case "research_append_section":
+		return "\n\nCorrect usage of 'research_append_section':\n" +
+			"- Required Arguments:\n" +
+			"  * 'slug': string (existing article slug)\n" +
+			"  * 'heading': string (subsection heading)\n" +
+			"  * 'markdown': string (detailed prose, examples, and [N] citations)"
+	case "research_get_article":
+		return "\n\nCorrect usage of 'research_get_article':\n" +
+			"- Required Arguments:\n" +
+			"  * 'slug': string (existing article slug)"
 	case "finish_research":
 		return "\n\nCorrect usage of 'finish_research':\n" +
 			"- Required Arguments:\n" +

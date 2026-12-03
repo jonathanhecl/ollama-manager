@@ -1540,3 +1540,316 @@ func TestDeepResearchTimingPersistenceAndToolDurations(t *testing.T) {
 		t.Fatalf("expected ResearchProgress.ElapsedMs > %d, got %+v", turn1Elapsed, asst2.ResearchProgress)
 	}
 }
+
+func TestArtifactPartialEditTools(t *testing.T) {
+	srv := &Server{}
+	dir := t.TempDir()
+	ctx := context.Background()
+
+	mustArgs := func(v any) json.RawMessage {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	// 1. write_file + append_to_file
+	out, err := srv.runArtifactTool(ctx, dir, "write_file", mustArgs(map[string]any{
+		"path":    "app.html",
+		"content": "<main>\n  <p>oldToken</p>\n  <p>oldToken</p>\n",
+	}))
+	if err != nil || !strings.Contains(out, "wrote app.html") {
+		t.Fatalf("write_file failed: out=%q err=%v", out, err)
+	}
+	out, err = srv.runArtifactTool(ctx, dir, "append_to_file", mustArgs(map[string]any{
+		"path":    "app.html",
+		"content": "  <footer>end</footer>\n</main>\n",
+	}))
+	if err != nil || !strings.Contains(out, "appended") {
+		t.Fatalf("append_to_file failed: out=%q err=%v", out, err)
+	}
+
+	// 2. read_file with start_line / end_line
+	out, err = srv.runArtifactTool(ctx, dir, "read_file", mustArgs(map[string]any{
+		"path":       "app.html",
+		"start_line": 2,
+		"end_line":   4,
+	}))
+	if err != nil {
+		t.Fatalf("sliced read_file error: %v", err)
+	}
+	if !strings.Contains(out, "Lines 2-4 of 5") || !strings.Contains(out, "2:   <p>oldToken</p>") || !strings.Contains(out, "4:   <footer>end</footer>") {
+		t.Fatalf("unexpected sliced read_file output:\n%s", out)
+	}
+
+	// 3. replace_in_file via start_line / end_line
+	out, err = srv.runArtifactTool(ctx, dir, "replace_in_file", mustArgs(map[string]any{
+		"path":       "app.html",
+		"start_line": 4,
+		"end_line":   4,
+		"new_string": "  <footer>updated</footer>",
+	}))
+	if err != nil || !strings.Contains(out, "replaced lines 4-4") {
+		t.Fatalf("line-range replace_in_file failed: out=%q err=%v", out, err)
+	}
+
+	// 4. replace_in_file via replace_all: true
+	out, err = srv.runArtifactTool(ctx, dir, "replace_in_file", mustArgs(map[string]any{
+		"path":        "app.html",
+		"old_string":  "oldToken",
+		"new_string":  "newToken",
+		"replace_all": true,
+	}))
+	if err != nil || !strings.Contains(out, "2 occurrence(s)") {
+		t.Fatalf("replace_all failed: out=%q err=%v", out, err)
+	}
+
+	fullOut, err := srv.runArtifactTool(ctx, dir, "read_file", mustArgs(map[string]any{"path": "app.html"}))
+	if err != nil {
+		t.Fatalf("full read_file error: %v", err)
+	}
+	want := "<main>\n  <p>newToken</p>\n  <p>newToken</p>\n  <footer>updated</footer>\n</main>\n"
+	if fullOut != want {
+		t.Fatalf("final file content mismatch:\ngot:\n%s\nwant:\n%s", fullOut, want)
+	}
+}
+
+func TestDeepResearchEditSectionTool(t *testing.T) {
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	const fetchURL = "http://93.184.216.34/edit-section"
+	pageText := "Primary source verification text."
+	stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
+
+	initialMD := "## Overview\n\nOverview stays intact [1].\n\n## Examples\n\n```bash\n# Examples inside code block must be ignored\necho hello\n```\n\nOld brief example.\n\n## Conclusion\n\nConclusion stays intact."
+	updatedSectionBody := "Updated worked example with Flux + Krea2 prompt templates and verified citations [1].\n\n" + testSubstantiveMarkdown(200, "[1]")
+
+	steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Fetch docs", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Publish and refine guide", "kind": "write", "status": "done"},
+			},
+		}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{
+			"slug": "prompt-guide", "order": 1, "title": "Prompt Guide", "markdown": initialMD,
+		}},
+		{toolName: "research_edit_section", toolArgs: map[string]any{
+			"slug": "prompt-guide", "heading": "## Examples", "markdown": updatedSectionBody,
+		}},
+		{toolName: "research_edit_section", toolArgs: map[string]any{
+			"slug": "prompt-guide", "heading": "Edge Cases", "markdown": "Missing-heading fallback appended cleanly [1].",
+		}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Edited sections surgically."}},
+		{content: "Done with surgical section editing."},
+	}
+	idx := 0
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if isAuditorRequest(req) {
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
+		}
+		if idx >= len(steps) {
+			return ragAgentChatStep{content: "done"}
+		}
+		s := steps[idx]
+		idx++
+		return s
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+		NumCtxPct:    25,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Edit article section test", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got := srv.chatSessions.Get(sess.ID)
+	asst := got.Messages[len(got.Messages)-1]
+	if asst.Error != "" {
+		t.Fatalf("unexpected error: %q", asst.Error)
+	}
+
+	artDir := filepath.Join("artifacts", asst.ArtifactTS)
+	st := loadResearchState(artDir)
+	if len(st.Articles) != 1 {
+		t.Fatalf("expected 1 article, got %d", len(st.Articles))
+	}
+	md := st.Articles[0].Markdown
+	if !strings.Contains(md, "Overview stays intact [1].") {
+		t.Fatalf("Overview section was corrupted: %s", md)
+	}
+	if !strings.Contains(md, "Conclusion stays intact.") {
+		t.Fatalf("Conclusion section was corrupted: %s", md)
+	}
+	if strings.Contains(md, "Old brief example.") {
+		t.Fatalf("old Examples body should have been replaced: %s", md)
+	}
+	if !strings.Contains(md, "Updated worked example with Flux + Krea2 prompt templates") {
+		t.Fatalf("updated Examples body missing: %s", md)
+	}
+	if strings.Count(md, "## Examples") != 1 {
+		t.Fatalf("expected exactly 1 '## Examples' heading, got %d in:\n%s", strings.Count(md, "## Examples"), md)
+	}
+	if !strings.Contains(md, "## Edge Cases") || !strings.Contains(md, "Missing-heading fallback appended cleanly") {
+		t.Fatalf("expected missing heading fallback section appended: %s", md)
+	}
+	indexBytes, err := os.ReadFile(filepath.Join(artDir, "index.html"))
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	if !strings.Contains(string(indexBytes), "Updated worked example") {
+		t.Fatal("recompiled index.html missing updated section content")
+	}
+}
+
+func TestArtifactSurgicalPatchFileAndLargeFileGuards(t *testing.T) {
+	srv := &Server{}
+	dir := t.TempDir()
+	ctx := context.Background()
+
+	mustArgs := func(v map[string]any) json.RawMessage {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	// 1. Multi-hunk surgical patch_file: replace + insert_after + insert_before + delete in one call
+	initial := strings.Join([]string{
+		"line 1: header",
+		"line 2: keep",
+		"line 3: old alpha",
+		"line 4: old beta",
+		"line 5: anchor_target",
+		"line 6: drop_me_1",
+		"line 7: drop_me_2",
+		"line 8: footer",
+	}, "\n") + "\n"
+
+	out, err := srv.runArtifactTool(ctx, dir, "write_file", mustArgs(map[string]any{
+		"path":    "app.html",
+		"content": initial,
+	}))
+	if err != nil || strings.HasPrefix(out, "Error:") {
+		t.Fatalf("write_file failed: out=%q err=%v", out, err)
+	}
+
+	out, err = srv.runArtifactTool(ctx, dir, "patch_file", mustArgs(map[string]any{
+		"path": "app.html",
+		"edits": []map[string]any{
+			{"action": "replace", "start_line": 3, "end_line": 4, "content": "line 3: new alpha\nline 4: new beta"},
+			{"action": "insert_after", "line": 4, "content": "line 4b: inserted after line 4"},
+			{"action": "insert_before", "anchor": "line 5: anchor_target", "content": "line 4c: inserted before anchor"},
+			{"action": "delete", "start_line": 6, "end_line": 7},
+		},
+	}))
+	if err != nil || !strings.Contains(out, "applied 4 surgical edit(s)") {
+		t.Fatalf("patch_file failed: out=%q err=%v", out, err)
+	}
+
+	gotBytes, err := os.ReadFile(filepath.Join(dir, "app.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{
+		"line 1: header",
+		"line 2: keep",
+		"line 3: new alpha",
+		"line 4: new beta",
+		"line 4b: inserted after line 4",
+		"line 4c: inserted before anchor",
+		"line 5: anchor_target",
+		"line 8: footer",
+	}, "\n") + "\n"
+	if string(gotBytes) != want {
+		t.Fatalf("patch_file result mismatch:\ngot:\n%s\nwant:\n%s", string(gotBytes), want)
+	}
+
+	// 2. Overlapping edits fail atomically without modifying the file
+	out, err = srv.runArtifactTool(ctx, dir, "patch_file", mustArgs(map[string]any{
+		"path": "app.html",
+		"edits": []map[string]any{
+			{"action": "replace", "start_line": 2, "end_line": 4, "content": "x"},
+			{"action": "delete", "start_line": 3, "end_line": 5},
+		},
+	}))
+	if err != nil || !strings.Contains(out, "overlap") {
+		t.Fatalf("expected overlap error, got out=%q err=%v", out, err)
+	}
+	afterOverlap, _ := os.ReadFile(filepath.Join(dir, "app.html"))
+	if string(afterOverlap) != want {
+		t.Fatalf("overlapping patch_file modified file unexpectedly")
+	}
+
+	// 3. Large file guardrails on replace_in_file and write_file (while patch_file succeeds!)
+	var bigBuilder strings.Builder
+	for i := 1; i <= 200; i++ {
+		fmt.Fprintf(&bigBuilder, "<section id=\"sec-%d\">Item content number %d with padding for large file check.</section>\n", i, i)
+	}
+	bigContent := bigBuilder.String()
+	out, err = srv.runArtifactTool(ctx, dir, "write_file", mustArgs(map[string]any{
+		"path":    "large.html",
+		"content": bigContent,
+	}))
+	if err != nil || strings.HasPrefix(out, "Error:") {
+		t.Fatalf("initial large write_file failed: out=%q err=%v", out, err)
+	}
+
+	out, err = srv.runArtifactTool(ctx, dir, "replace_in_file", mustArgs(map[string]any{
+		"path":       "large.html",
+		"old_string": "<section id=\"sec-100\">Item content number 100 with padding for large file check.</section>",
+		"new_string": "<section id=\"sec-100\">Updated 100</section>",
+	}))
+	if err != nil || !strings.Contains(out, "do NOT use replace_in_file on large files") || !strings.Contains(out, "patch_file") {
+		t.Fatalf("expected replace_in_file large-file guard error, got out=%q err=%v", out, err)
+	}
+
+	// write_file full overwrite on existing >8KB file refused unless overwrite: true
+	out, err = srv.runArtifactTool(ctx, dir, "write_file", mustArgs(map[string]any{
+		"path":    "large.html",
+		"content": "rewritten",
+	}))
+	if err != nil || !strings.Contains(out, "refusing full overwrite of large existing file") || !strings.Contains(out, "patch_file") {
+		t.Fatalf("expected write_file large-file guard error, got out=%q err=%v", out, err)
+	}
+
+	// patch_file succeeds cleanly on that same large file!
+	out, err = srv.runArtifactTool(ctx, dir, "patch_file", mustArgs(map[string]any{
+		"path": "large.html",
+		"edits": []map[string]any{
+			{"action": "replace", "line": 100, "content": "<section id=\"sec-100\">Surgically patched 100</section>"},
+		},
+	}))
+	if err != nil || !strings.Contains(out, "applied 1 surgical edit(s)") {
+		t.Fatalf("patch_file on large file failed: out=%q err=%v", out, err)
+	}
+	bigUpdated, _ := os.ReadFile(filepath.Join(dir, "large.html"))
+	if !strings.Contains(string(bigUpdated), "Surgically patched 100") || strings.Contains(string(bigUpdated), "Item content number 100 ") {
+		t.Fatal("large.html did not contain surgical edit result")
+	}
+
+	// write_file with overwrite: true works when explicitly requested
+	out, err = srv.runArtifactTool(ctx, dir, "write_file", mustArgs(map[string]any{
+		"path":      "large.html",
+		"content":   "explicitly overwritten\n",
+		"overwrite": true,
+	}))
+	if err != nil || strings.HasPrefix(out, "Error:") {
+		t.Fatalf("write_file with overwrite=true failed: out=%q err=%v", out, err)
+	}
+
+	// 4. Deep Research guard also blocks patch_file on index.html
+	if guard := checkDeepResearchIndexWriteGuard("patch_file", mustArgs(map[string]any{"path": "./index.html"})); guard == "" {
+		t.Fatal("expected checkDeepResearchIndexWriteGuard to block patch_file on index.html")
+	}
+}

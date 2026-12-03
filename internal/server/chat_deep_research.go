@@ -356,7 +356,7 @@ func saveResearchState(artifactDir string, st *researchState) error {
 
 func isDeepResearchTool(name string) bool {
 	switch name {
-	case "research_plan", "research_publish_article", "research_append_section", "research_get_article", "research_status", "finish_research":
+	case "research_plan", "research_publish_article", "research_append_section", "research_edit_section", "research_get_article", "research_status", "finish_research":
 		return true
 	default:
 		return false
@@ -481,6 +481,27 @@ func deepResearchToolDefinitions() []any {
 		map[string]any{
 			"type": "function",
 			"function": map[string]any{
+				"name":        "research_edit_section",
+				"description": "Replace or update ONE specific Markdown section (## or ### heading) inside an existing published article without rewriting the rest of the article. Fast and surgical—use this to expand, refine, or add examples to a single section.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"slug", "heading", "markdown"},
+					"properties": map[string]any{
+						"slug":     map[string]any{"type": "string", "description": "Slug of the existing article to edit"},
+						"heading":  map[string]any{"type": "string", "description": "Heading title of the section to replace (e.g. Examples, Architecture). If absent, appends a new ## section."},
+						"markdown": map[string]any{"type": "string", "description": "Updated Markdown body for that section (omit the heading line itself; keep deep prose, examples, and [N] citations)"},
+						"citations": map[string]any{
+							"type":  "array",
+							"items": map[string]any{"type": "integer"},
+						},
+						"benchmarks": benchmarkSchema,
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
 				"name":        "research_get_article",
 				"description": "Read the full current Markdown content and word/section quality metrics of an existing published article by slug.",
 				"parameters": map[string]any{
@@ -541,7 +562,7 @@ func deepResearchToolStartPayload(name string, args json.RawMessage) map[string]
 		if title, _ := m["title"].(string); strings.TrimSpace(title) != "" {
 			p["artifact_name"] = truncateToolPreview(title, 80)
 		}
-	case "research_append_section":
+	case "research_append_section", "research_edit_section":
 		if slug, _ := m["slug"].(string); strings.TrimSpace(slug) != "" {
 			p["path"] = slug
 		}
@@ -623,23 +644,24 @@ MANDATORY RESEARCH PROTOCOL:
    - If the Goal asks to compare code performance, algorithms, or software behavior, write reproducible scripts in 'scripts/' or 'benchmarks/' using 'write_file', run them via 'exec', verify output correctness before timings, and include measured 'benchmarks' arrays in articles.
    - If the Goal is conceptual, documentation, design, or prompt-engineering research, focus on primary documentation, comparative matrices, concrete annotated examples/templates, and failure modes—do NOT invent unnecessary dummy code benchmarks.
 
-4. **Substantive Incremental Authoring ('research_publish_article' + 'research_append_section')**:
+4. **Substantive Incremental Authoring ('research_publish_article' + 'research_append_section' + 'research_edit_section')**:
    - NEVER publish empty outlines or lists of bare headings. Every article MUST contain deep technical explanations, step-by-step reasoning, concrete annotated examples (code blocks, prompt templates, or worked scenarios), comparison tables, pitfalls/anti-patterns, and [N] citations.
-   - Build rich articles incrementally without overflowing a single tool call:
+   - Build and edit articles incrementally without overflowing or rewriting whole files:
      1) Create the article foundation with 'research_publish_article'.
-     2) Expand each deep subsection one by one with 'research_append_section' (use 'research_get_article' if you need to review what is already written).
-   - Keep working notes in 'notes/*.md' so your working memory stays clean.
-   - DO NOT hand-write 'index.html' with 'write_file'—the server compiles 'index.html' automatically whenever you publish or append sections.
+     2) Add new sections incrementally with 'research_append_section'.
+     3) Edit or expand one existing section quickly with 'research_edit_section' (use 'research_get_article' if you need to check exact section headings).
+   - Keep working notes in 'notes/*.md' (using 'write_file', 'append_to_file', or 'patch_file') so your working memory stays clean. Do NOT use 'replace_in_file' on large files — use 'patch_file' or 'research_edit_section' / 'research_append_section' instead.
+   - DO NOT hand-write 'index.html' with 'write_file'—the server compiles 'index.html' automatically whenever you publish, append, or edit sections.
 
 5. **100%% Completion Gate ('finish_research')**:
    - Do NOT stop early or reply in chat without calling 'finish_research'. Any text-only turn before 'finish_research' passes will be rejected and sent back to you.
-   - When you call 'finish_research', deterministic quality gates (step completion, article word/prose/section depth, citations, primary evidence) and a strict Domain-Aware Auditor verify 100%% coverage. If gaps remain, address every gap (using 'research_append_section', 'web_fetch', etc.) and call 'finish_research' again.
+   - When you call 'finish_research', deterministic quality gates (step completion, article word/prose/section depth, citations, primary evidence) and a strict Domain-Aware Auditor verify 100%% coverage. If gaps remain, address every gap (using 'research_edit_section', 'research_append_section', 'web_fetch', etc.) and call 'finish_research' again.
    - Only AFTER 'finish_research' succeeds, write a crisp executive summary in chat pointing to the published portal articles and key findings.
 
 AVAILABLE TOOLS:
-- Research lifecycle: 'research_plan', 'research_publish_article', 'research_append_section', 'research_get_article', 'research_status', 'finish_research'
+- Research lifecycle: 'research_plan', 'research_publish_article', 'research_append_section', 'research_edit_section', 'research_get_article', 'research_status', 'finish_research'
 - Internet: 'web_search', 'web_fetch'
-- Workspace: 'write_file', 'replace_in_file', 'read_file', 'list_dir', 'exec' (never use cd to host paths; all paths relative to '.')%s
+- Workspace: 'write_file', 'patch_file', 'replace_in_file' (small files only), 'append_to_file', 'read_file', 'list_dir', 'exec' (never use cd to host paths; all paths relative to '.')%s
 %s`, goalID, goalPrompt, depthGuide, visionLine, priorSummary.String())
 }
 
@@ -959,7 +981,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 					var path, cmd, code, artName, skill string
 					if partial != nil {
 						path, _ = partial["path"].(string)
-						if path == "" && (name == "research_publish_article" || name == "research_append_section" || name == "research_get_article") {
+						if path == "" && (name == "research_publish_article" || name == "research_append_section" || name == "research_edit_section" || name == "research_get_article") {
 							path, _ = partial["slug"].(string)
 						}
 						if rawCmd, _ := partial["command"].(string); rawCmd != "" {
@@ -972,7 +994,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 							artName, _ = partial["name"].(string)
 						} else if name == "research_publish_article" {
 							artName, _ = partial["title"].(string)
-						} else if name == "research_append_section" {
+						} else if name == "research_append_section" || name == "research_edit_section" {
 							artName, _ = partial["heading"].(string)
 						} else if name == "research_plan" {
 							artName, _ = partial["portal_title"].(string)
@@ -1137,7 +1159,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				continue
 			}
 			switch n {
-			case "research_plan", "research_publish_article", "research_append_section", "finish_research", "write_file", "replace_in_file", "exec":
+			case "research_plan", "research_publish_article", "research_append_section", "research_edit_section", "finish_research", "write_file", "patch_file", "replace_in_file", "append_to_file", "exec":
 				hadNonWebAction = true
 			}
 			if isWebTool(n) {
@@ -1289,7 +1311,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 						if recordDeepResearchExperiment(artifactDir, state, activeGoal(), cmdArg) {
 							roundProgress = true
 						}
-					} else if toolErr == nil && (n == "write_file" || n == "replace_in_file") && !strings.HasPrefix(out, "Error:") {
+					} else if toolErr == nil && (n == "write_file" || n == "patch_file" || n == "replace_in_file" || n == "append_to_file") && !strings.HasPrefix(out, "Error:") {
 						roundProgress = true
 					}
 				}
@@ -1641,13 +1663,13 @@ func (s *Server) waitArtifactEval(ctx context.Context, send func(string, any), t
 }
 
 func checkDeepResearchIndexWriteGuard(name string, rawArgs json.RawMessage) string {
-	if name != "write_file" && name != "replace_in_file" {
+	if name != "write_file" && name != "patch_file" && name != "replace_in_file" && name != "append_to_file" {
 		return ""
 	}
 	p, _ := parseToolArgs(rawArgs)["path"].(string)
 	norm := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(p)), "./")
 	if norm == "index.html" {
-		return "Error: In Deep Research mode, 'index.html' is automatically compiled by 'research_publish_article' and 'research_append_section'. Do NOT write 'index.html' directly."
+		return "Error: In Deep Research mode, 'index.html' is automatically compiled by 'research_publish_article', 'research_append_section', and 'research_edit_section'. Do NOT write 'index.html' directly."
 	}
 	return ""
 }
@@ -2041,6 +2063,70 @@ func (s *Server) runDeepResearchTool(
 			heading, art.Title, art.Slug, q.TotalWords, profile.MinWordsPerArticle, q.ProseWords, q.HeadingCount, profile.MinHeadingsPerArticle, q.ExampleBlocks, len(art.Citations))
 		return resp, false, true, false, nil
 
+	case "research_edit_section":
+		if activeGoal == nil {
+			return "Error: no active research goal", false, false, false, nil
+		}
+		slug, _ := m["slug"].(string)
+		slug = sanitizeResearchSlug(slug)
+		heading, _ := m["heading"].(string)
+		heading = strings.TrimSpace(strings.TrimLeft(heading, "# "))
+		markdown, _ := m["markdown"].(string)
+		markdown = strings.TrimSpace(markdown)
+		if slug == "" || heading == "" || markdown == "" {
+			return "Error: 'slug', 'heading', and 'markdown' are required for research_edit_section", false, false, false, nil
+		}
+		idx := -1
+		for i := range state.Articles {
+			if state.Articles[i].Slug == slug {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			var slugs []string
+			for _, a := range state.Articles {
+				slugs = append(slugs, a.Slug)
+			}
+			return fmt.Sprintf("Error: article %q not found. Existing slugs: %v", slug, slugs), false, false, false, nil
+		}
+
+		newCites := mergeResearchCitations(parseIntSliceAny(m["citations"]), extractInlineCitationIDs(markdown))
+		if invalid := findInvalidCitations(newCites, state.Sources); len(invalid) > 0 {
+			return fmt.Sprintf("Error: section cites non-existent Source Ledger ID(s) %v. Valid source IDs: %s.",
+				invalid, formatValidSourceRange(state.Sources)), false, false, false, nil
+		}
+
+		art := &state.Articles[idx]
+		updatedMD, replaced := replaceMarkdownSection(art.Markdown, heading, markdown)
+		art.Markdown = updatedMD
+		art.Citations = mergeResearchCitations(art.Citations, newCites)
+		if extraBench := parseResearchBenchmarks(m["benchmarks"]); len(extraBench) > 0 {
+			art.Benchmarks = append(art.Benchmarks, extraBench...)
+		}
+		art.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+
+		if err := saveResearchState(artifactDir, state); err != nil {
+			return "", false, false, false, err
+		}
+		if err := writeResearchPortalAndMeta(artifactDir, state); err != nil {
+			return "", false, false, false, err
+		}
+
+		emitArtifactPreviewUpdate(sink, ts, state, artifactLoaded)
+		q := analyzeArticleQuality(art.Markdown)
+		action := "Appended new section"
+		if replaced {
+			action = "Replaced section"
+		}
+		resp := fmt.Sprintf("%s %q in %q (%s). Totals: words=%d/%d, prose_words=%d, sections=%d/%d, examples=%d, citations=%d.",
+			action, heading, art.Title, art.Slug, q.TotalWords, profile.MinWordsPerArticle, q.ProseWords, q.HeadingCount, profile.MinHeadingsPerArticle, q.ExampleBlocks, len(art.Citations))
+		if q.TotalWords < profile.MinWordsPerArticle || q.HeadingCount < profile.MinHeadingsPerArticle {
+			resp += fmt.Sprintf("\n\nDRAFT WARNING: Depth %q requires >= %d words and >= %d subsections per article (currently %d words, %d sections). Expand remaining sections with 'research_append_section' or 'research_edit_section'.",
+				profile.Level, profile.MinWordsPerArticle, profile.MinHeadingsPerArticle, q.TotalWords, q.HeadingCount)
+		}
+		return resp, false, true, false, nil
+
 	case "research_get_article":
 		slug, _ := m["slug"].(string)
 		slug = sanitizeResearchSlug(slug)
@@ -2232,10 +2318,25 @@ func describeDeepResearchToolActivity(name string, rawArgs json.RawMessage) stri
 			return "Appending section to " + strings.TrimSpace(slug)
 		}
 		return "Appending article section..."
+	case "research_edit_section":
+		slug, _ := m["slug"].(string)
+		heading, _ := m["heading"].(string)
+		if strings.TrimSpace(slug) != "" && strings.TrimSpace(heading) != "" {
+			return fmt.Sprintf("Editing section in %s: %s", strings.TrimSpace(slug), truncateToolPreview(strings.TrimSpace(heading), 40))
+		}
+		if strings.TrimSpace(slug) != "" {
+			return "Editing section in " + strings.TrimSpace(slug)
+		}
+		return "Editing article section..."
 	case "research_plan":
 		return "Updating research plan..."
 	case "finish_research":
 		return "Auditing 100% goal coverage..."
+	case "patch_file":
+		if path, _ := m["path"].(string); strings.TrimSpace(path) != "" {
+			return "Patching " + strings.TrimSpace(path) + "..."
+		}
+		return "Patching file..."
 	case "exec":
 		if cmd, _ := m["command"].(string); strings.TrimSpace(cmd) != "" {
 			return "Running command: " + truncateToolPreview(strings.TrimSpace(cmd), 40)
@@ -2668,6 +2769,82 @@ func shouldCheckpointDeepResearch(msgs []ollama.ChatMessage, maxWorkingChars int
 		}
 	}
 	return false
+}
+
+func replaceMarkdownSection(doc, heading, newBody string) (string, bool) {
+	cleanHeading := strings.TrimSpace(strings.TrimLeft(heading, "# \t"))
+	cleanHeading = strings.TrimSpace(strings.TrimRight(cleanHeading, "# "))
+	body := strings.TrimSpace(newBody)
+	if cleanHeading == "" {
+		return doc, false
+	}
+
+	lines := strings.Split(strings.ReplaceAll(doc, "\r\n", "\n"), "\n")
+	inFence := false
+	fenceChar := byte(0)
+	found := false
+	startIdx := 0
+	endIdx := len(lines)
+	matchedLevel := 2
+	matchedHeading := cleanHeading
+
+	for i, line := range lines {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "```") || strings.HasPrefix(trim, "~~~") {
+			if !inFence {
+				inFence = true
+				fenceChar = trim[0]
+			} else if trim[0] == fenceChar {
+				inFence = false
+				fenceChar = 0
+			}
+			continue
+		}
+		if inFence || !strings.HasPrefix(trim, "#") {
+			continue
+		}
+		lvl := 0
+		for lvl < len(trim) && trim[lvl] == '#' {
+			lvl++
+		}
+		if lvl < 1 || lvl > 6 || (lvl < len(trim) && trim[lvl] != ' ' && trim[lvl] != '\t') {
+			continue
+		}
+		hdrText := strings.TrimSpace(strings.TrimRight(trim[lvl:], "# "))
+		if !found {
+			if strings.EqualFold(hdrText, cleanHeading) {
+				found = true
+				startIdx = i
+				matchedLevel = lvl
+				matchedHeading = hdrText
+			}
+		} else if lvl <= matchedLevel {
+			endIdx = i
+			break
+		}
+	}
+
+	if !found {
+		trimmedDoc := strings.TrimRight(doc, "\n")
+		if trimmedDoc == "" {
+			return "## " + cleanHeading + "\n\n" + body, false
+		}
+		return trimmedDoc + "\n\n## " + cleanHeading + "\n\n" + body, false
+	}
+
+	before := strings.TrimRight(strings.Join(lines[:startIdx], "\n"), "\n")
+	after := strings.TrimLeft(strings.Join(lines[endIdx:], "\n"), "\n")
+	repBlock := strings.Repeat("#", matchedLevel) + " " + matchedHeading + "\n\n" + body
+
+	var parts []string
+	if before != "" {
+		parts = append(parts, before)
+	}
+	parts = append(parts, repBlock)
+	if after != "" {
+		parts = append(parts, after)
+	}
+	return strings.Join(parts, "\n\n"), true
 }
 
 func compactDeepResearchMessages(msgs []ollama.ChatMessage, numCtx int) []ollama.ChatMessage {

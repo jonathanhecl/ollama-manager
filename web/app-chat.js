@@ -20,15 +20,23 @@ function isImageGenerationOnlyCaps(caps) {
   return caps.has("image") && !caps.has("vision") && !caps.has("completion");
 }
 
-function isDeepResearchEligible() {
-  const model = $("chat-model")?.value || "";
-  if (!model) return false;
-  const caps = modelCaps(model);
-  if (isImageGenerationOnlyCaps(caps) || !caps.has("tools")) return false;
+function deepResearchEligibilityState() {
   const hasSession = typeof chatSessionId !== "undefined" && Boolean(chatSessionId);
   const agentOn = Boolean($("chat-artifacts")?.checked);
   const netOn = Boolean($("chat-web-tools")?.checked);
-  return hasSession && agentOn && netOn;
+  if (!hasSession || !agentOn || !netOn) {
+    return { eligible: false, known: true };
+  }
+  const model = $("chat-model")?.value || "";
+  if (!model || !modelByName(model)) {
+    return { eligible: false, known: false };
+  }
+  const caps = modelCaps(model);
+  return { eligible: !isImageGenerationOnlyCaps(caps) && caps.has("tools"), known: true };
+}
+
+function isDeepResearchEligible() {
+  return deepResearchEligibilityState().eligible;
 }
 
 function updateDeepResearchChatUI() {
@@ -36,12 +44,12 @@ function updateDeepResearchChatUI() {
   const depthWrap = $("chat-deep-research-depth-wrap");
   const cb = $("chat-deep-research");
   const view = $("chat-view");
-  const eligible = isDeepResearchEligible();
-  if (wrap) wrap.hidden = !eligible;
-  if (!eligible && cb && cb.checked) {
+  const st = deepResearchEligibilityState();
+  if (!st.eligible && st.known && cb && cb.checked) {
     cb.checked = false;
   }
-  const active = eligible && Boolean(cb?.checked);
+  const active = Boolean(cb?.checked) && (st.eligible || !st.known);
+  if (wrap) wrap.hidden = !st.eligible && !(cb?.checked && !st.known);
   if (depthWrap) depthWrap.hidden = !active;
   if (view) view.classList.toggle("deep-research-active", active);
   const inputEl = $("chat-input");

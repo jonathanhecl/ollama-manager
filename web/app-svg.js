@@ -3475,7 +3475,9 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
   const isSearch = e.name === "web_search";
   const isFetch = e.name === "web_fetch";
   const isWrite = e.name === "write_file";
+  const isPatch = e.name === "patch_file";
   const isReplace = e.name === "replace_in_file";
+  const isAppend = e.name === "append_to_file";
   const isRead = e.name === "read_file";
   const isList = e.name === "list_dir";
   const isExec = e.name === "exec";
@@ -3488,6 +3490,7 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
     research_plan: "chat.tool.research_plan",
     research_publish_article: "chat.tool.research_publish_article",
     research_append_section: "chat.tool.research_append_section",
+    research_edit_section: "chat.tool.research_edit_section",
     research_get_article: "chat.tool.research_get_article",
     research_status: "chat.tool.research_status",
     finish_research: "chat.tool.finish_research",
@@ -3523,8 +3526,10 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
   const title = isSearch ? t("chat.tool.web_search")
     : isFetch ? t("chat.tool.web_fetch")
       : isWrite ? t("chat.tool.write_file")
-        : isReplace ? t("chat.tool.replace_in_file")
-          : isRead ? t("chat.tool.read_file")
+        : isPatch ? t("chat.tool.patch_file")
+          : isReplace ? t("chat.tool.replace_in_file")
+          : isAppend ? t("chat.tool.append_to_file")
+            : isRead ? t("chat.tool.read_file")
             : isList ? t("chat.tool.list_dir")
               : isExec ? t("chat.tool.exec")
                 : isCreateArt ? t("chat.tool.create_artifact")
@@ -3545,7 +3550,11 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
   } else if (isFetch && e.url) {
     const u = escapeHtml(e.url);
     detailHtml = `<div class="chat-tool-detail"><a href="${u}" target="_blank" rel="noopener noreferrer" class="chat-tool-link mono">${u}</a></div>`;
-  } else if ((isWrite || isReplace || isRead || isList) && e.path) {
+  } else if (isPatch && e.path) {
+    let d = `<span class="mono">${escapeHtml(e.path)}</span>`;
+    if (e.description) d += ` · <span class="muted">${escapeHtml(e.description)}</span>`;
+    detailHtml = `<div class="chat-tool-detail">${d}</div>`;
+  } else if ((isWrite || isReplace || isAppend || isRead || isList) && e.path) {
     detailHtml = `<div class="chat-tool-detail mono">${escapeHtml(e.path)}</div>`;
   } else if (isExec && e.command) {
     detailHtml = `<div class="chat-tool-detail mono">${escapeHtml(e.command)}</div>`;
@@ -4964,7 +4973,15 @@ function getCurrentChatOptions() {
     think_level: $("chat-think-level")?.value ?? "auto",
     web_tools: $("chat-web-tools")?.checked ?? false,
     artifacts: $("chat-artifacts")?.checked ?? false,
-    deep_research: Boolean(typeof isDeepResearchEligible === "function" && isDeepResearchEligible() && $("chat-deep-research")?.checked),
+    deep_research: (() => {
+      if (!$("chat-deep-research")?.checked) return false;
+      if (typeof deepResearchEligibilityState === "function") {
+        const st = deepResearchEligibilityState();
+        if (st.eligible) return true;
+        return !st.known && typeof chatSessionId !== "undefined" && Boolean(chatSessionId) && Boolean($("chat-artifacts")?.checked) && Boolean($("chat-web-tools")?.checked);
+      }
+      return typeof isDeepResearchEligible === "function" && isDeepResearchEligible();
+    })(),
     deep_research_depth: $("chat-deep-research-depth")?.value || "standard",
     skills: $("chat-skills")?.checked ?? false,
     selected_skills: ($("chat-skills")?.checked && typeof getSelectedChatSkills === "function") ? getSelectedChatSkills() : [],

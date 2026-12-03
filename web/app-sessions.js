@@ -389,10 +389,8 @@ function applySessionTranscript(detail) {
   chatMessages = (detail.messages || []).map(sessionMessageToChatMessage);
   setSessionQueueFromDetail(detail.queue);
 
-  // Re-apply the options exactly as they were when the last message was sent,
-  // so a continued session keeps its system prompt, tools and artifacts.
-  if (detail.settings) setChatOptionsValues(detail.settings);
-
+  // Set the session model BEFORE applying saved settings so controls like Deep Research
+  // eligibility see the session's model immediately.
   const modelSel = $("chat-model");
   if (modelSel && detail.model) {
     const wanted = detail.model;
@@ -408,6 +406,10 @@ function applySessionTranscript(detail) {
     }
   }
   activeName = detail.model || null;
+
+  // Re-apply the options exactly as they were when the last message was sent,
+  // so a continued session keeps its system prompt, tools and artifacts.
+  if (detail.settings) setChatOptionsValues(detail.settings);
 
   chatLastUsedTokens = chatMessages.reduce((acc, m) => acc + (m.promptTokens || 0) + (m.completionTokens || 0), 0);
 

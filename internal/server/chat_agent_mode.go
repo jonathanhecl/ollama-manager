@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +22,17 @@ import (
 	"github.com/gense/ollama-manager/internal/ollama"
 )
 
-const maxArtifactRounds = 30
+const (
+	maxArtifactRounds = 30
+
+	largeFileReplaceGuardBytes      = 6000
+	largeFileReplaceGuardLines      = 150
+	largeFileWriteGuardBytes        = 8000
+	largeFileWriteGuardLines        = 180
+	patchFileMaxAnchorBytes         = 3000
+	patchFileMaxContentBytes        = 4500
+	patchFileMaxTotalContentBytes   = 12000
+)
 
 // artifactBrowserToolNames are the tools that cannot do any work on the server:
 // they register a request channel and wait for the artifact preview panel in a
@@ -54,7 +65,7 @@ func artifactWorkspaceToolDefinitions() []any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "write_file",
-				"description": "Create or overwrite a file in the agent workspace directory. Use this for scripts, code, data files, markdown, or HTML/CSS/JS web artifact files.",
+				"description": "Create a new file or replace a small file in the agent workspace directory. Do NOT use write_file to rewrite large existing files — inspect slices with 'read_file' (start_line/end_line) and edit them strictly by small parts with 'patch_file' or 'append_to_file'.",
 				"parameters": map[string]any{
 					"type":     "object",
 					"required": []string{"path", "content"},
@@ -67,6 +78,61 @@ func artifactWorkspaceToolDefinitions() []any {
 							"type":        "string",
 							"description": "Full file content",
 						},
+						"overwrite": map[string]any{
+							"type":        "boolean",
+							"description": "Set true only if intentionally replacing an existing large file from scratch",
+						},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "patch_file",
+				"description": "Apply one or more small, surgical edits to an existing file (replace, insert_after, insert_before, or delete) by 1-based line numbers or short unique anchors. ALWAYS use this (along with read_file start_line/end_line) when editing medium or large files — never rewrite whole files or send huge blocks.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"path", "edits"},
+					"properties": map[string]any{
+						"path": map[string]any{
+							"type":        "string",
+							"description": "Relative path inside the workspace (e.g. index.html, styles.css, app.js)",
+						},
+						"edits": map[string]any{
+							"type":        "array",
+							"description": "Ordered or independent non-overlapping surgical hunks to apply atomically to the file",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"action": map[string]any{
+										"type":        "string",
+										"enum":        []string{"replace", "insert_after", "insert_before", "delete"},
+										"description": "Surgical operation to perform (default: 'replace')",
+									},
+									"line": map[string]any{
+										"type":        "integer",
+										"description": "1-based single line number shorthand",
+									},
+									"start_line": map[string]any{
+										"type":        "integer",
+										"description": "1-based inclusive start line (alternative to anchor)",
+									},
+									"end_line": map[string]any{
+										"type":        "integer",
+										"description": "1-based inclusive end line (defaults to start_line)",
+									},
+									"anchor": map[string]any{
+										"type":        "string",
+										"description": "Short unique text anchor in the file (alternative to line/start_line)",
+									},
+									"content": map[string]any{
+										"type":        "string",
+										"description": "Small replacement or inserted text/code snippet (not needed for 'delete')",
+									},
+								},
+							},
+						},
 					},
 				},
 			},
@@ -75,10 +141,10 @@ func artifactWorkspaceToolDefinitions() []any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "replace_in_file",
-				"description": "Replace a specific text snippet or code block in an existing file. Use this for targeted edits instead of overwriting the whole file.",
+				"description": "Make a small targeted replacement in a SMALL existing file (<= 150 lines / 6 KB). Do NOT use replace_in_file on large files or with large blocks — for large files, read the relevant slice with read_file(start_line, end_line) and apply small surgical edits by parts using 'patch_file'.",
 				"parameters": map[string]any{
 					"type":     "object",
-					"required": []string{"path", "old_string", "new_string"},
+					"required": []string{"path", "new_string"},
 					"properties": map[string]any{
 						"path": map[string]any{
 							"type":        "string",
@@ -86,11 +152,44 @@ func artifactWorkspaceToolDefinitions() []any {
 						},
 						"old_string": map[string]any{
 							"type":        "string",
-							"description": "Exact text or code block to search for and replace",
+							"description": "Short exact text or code block to replace (optional when start_line is provided)",
 						},
 						"new_string": map[string]any{
 							"type":        "string",
-							"description": "New text or code block to insert in place of old_string",
+							"description": "Small new text or code block to insert",
+						},
+						"replace_all": map[string]any{
+							"type":        "boolean",
+							"description": "If true with old_string, replace all matching occurrences",
+						},
+						"start_line": map[string]any{
+							"type":        "integer",
+							"description": "1-based inclusive start line for line-range replacement (alternative to old_string)",
+						},
+						"end_line": map[string]any{
+							"type":        "integer",
+							"description": "1-based inclusive end line for line-range replacement (defaults to start_line)",
+						},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "append_to_file",
+				"description": "Append text, code, or a new section to the end of an existing file (creating the file if needed) without rewriting previous content. Fast for incrementally building large HTML, CSS, JS, Markdown, or code files.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"path", "content"},
+					"properties": map[string]any{
+						"path": map[string]any{
+							"type":        "string",
+							"description": "Relative path inside the workspace (e.g. index.html, notes.md, app.js)",
+						},
+						"content": map[string]any{
+							"type":        "string",
+							"description": "Text or code fragment to append to the end of the file",
 						},
 					},
 				},
@@ -100,7 +199,7 @@ func artifactWorkspaceToolDefinitions() []any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "read_file",
-				"description": "Read the contents of a file in the agent workspace directory.",
+				"description": "Read the contents of a file in the agent workspace directory, or a numbered line slice using optional start_line/end_line.",
 				"parameters": map[string]any{
 					"type":     "object",
 					"required": []string{"path"},
@@ -108,6 +207,14 @@ func artifactWorkspaceToolDefinitions() []any {
 						"path": map[string]any{
 							"type":        "string",
 							"description": "Relative path inside the workspace",
+						},
+						"start_line": map[string]any{
+							"type":        "integer",
+							"description": "Optional 1-based line number to start reading from (returns numbered lines)",
+						},
+						"end_line": map[string]any{
+							"type":        "integer",
+							"description": "Optional 1-based inclusive end line number",
 						},
 					},
 				},
@@ -238,16 +345,18 @@ func artifactSystemPrompt(hasVision bool) string {
 	}
 	return `You are an autonomous Agent Mode assistant operating inside an isolated per-session workspace directory ('.').
 You already have direct access to workspace agent tools:
-- 'write_file': Create or overwrite a file in the workspace (relative path, e.g. 'script.py', 'notes.md', 'index.html').
-- 'replace_in_file': Replace a specific snippet or block in an existing file.
-- 'read_file': Read the contents of an existing file.
+- 'write_file': Create a new file (or replace a small file). Do NOT use 'write_file' to rewrite large existing files.
+- 'patch_file': Surgical multi-hunk edit tool ('replace', 'insert_after', 'insert_before', 'delete') by 1-based line numbers or short unique anchors. ALWAYS use this for editing existing files by small parts.
+- 'replace_in_file': Quick single-hunk edit for SMALL files ONLY (<= 150 lines / 6 KB). NEVER use 'replace_in_file' on large files or with large blocks — use 'patch_file' instead.
+- 'append_to_file': Append code/HTML/text to the end of a file incrementally without rewriting earlier sections.
+- 'read_file': Read an existing file (ALWAYS use 'start_line'/'end_line' for numbered slices on medium/large files).
 - 'list_dir': List files and subdirectories inside the workspace (default '.').
 - 'exec': Run shell commands directly inside the workspace root directory (CWD is already '.'). Never use 'cd' with absolute host paths.
 - 'create_artifact': Optionally initialize and name a live web preview panel when building an HTML/CSS/JS web artifact.
 
 HOW TO CHOOSE YOUR WORKFLOW:
-1. **General Agent Tasks (scripts, CLI commands, coding, analysis, file editing)**: Use 'write_file', 'replace_in_file', 'read_file', 'list_dir', and 'exec' directly in the workspace. Do NOT call 'create_artifact' unless building a web UI/page that should open a browser preview panel.
-2. **Live Web Artifacts (web apps, dashboards, games, animations, HTML visualizations)**: Call 'create_artifact' with 'name' and 'description' to open the preview panel, then write 'index.html' (or write 'index.html' directly with 'write_file'). Once a web artifact preview is active, preview inspection tools ('get_artifact_console', 'eval_artifact_js'` + visionNote + `) become available. Keep web artifacts self-contained (inline CSS/JS or CDN libraries).
+1. **General Agent Tasks & Surgical Incremental Editing**: For existing files, NEVER use 'replace_in_file' on large files or with large blocks, and NEVER rewrite large existing files with 'write_file'. Always inspect only the needed lines with 'read_file(start_line, end_line)' and edit strictly by small parts using 'patch_file' (or 'append_to_file' to add new sections). Do NOT call 'create_artifact' unless building a web UI/page that should open a browser preview panel.
+2. **Live Web Artifacts (web apps, dashboards, games, animations, HTML visualizations)**: Call 'create_artifact' with 'name' and 'description' to open the preview panel, then write 'index.html' (or build large pages modularly with 'write_file' + 'append_to_file' / 'patch_file'). Once a web artifact preview is active, preview inspection tools ('get_artifact_console', 'eval_artifact_js'` + visionNote + `) become available. Keep web artifacts self-contained (inline CSS/JS or CDN libraries).
 3. **Ordinary Conversation (greetings, simple questions, explanations, planning before editing)**: Respond directly in chat without calling tools unless they add clear value. Never create workspace files unnecessarily when the user is just asking a question.
 
 ISOLATED WORKSPACE ENVIRONMENT:
@@ -275,9 +384,11 @@ func artifactExistingSystemPrompt(hasVision bool, hasPreview bool) string {
 	}
 	return `You are an autonomous Agent Mode assistant continuing in an ACTIVE isolated workspace directory ('.').
 All workspace tools are ALREADY AVAILABLE for you to use:
-- 'write_file': Create or overwrite a file in the workspace. Required arguments: 'path' (relative), 'content' (full file content).
-- 'replace_in_file': Replace a specific text snippet or code block in an existing file. Required arguments: 'path', 'old_string', 'new_string'.
-- 'read_file': Read the contents of an existing file. Required arguments: 'path'.
+- 'write_file': Create a new file or replace a small file. Do NOT use 'write_file' to rewrite large existing files.
+- 'patch_file': Surgical multi-hunk edit tool ('replace', 'insert_after', 'insert_before', 'delete') by 1-based line numbers or short unique anchors. ALWAYS use this to modify existing files strictly by small parts. Required arguments: 'path', 'edits'.
+- 'replace_in_file': Quick single-hunk edit for SMALL files ONLY (<= 150 lines / 6 KB). NEVER use 'replace_in_file' on large files or with large blocks — use 'patch_file' instead.
+- 'append_to_file': Append content incrementally to the end of a file. Required arguments: 'path', 'content'.
+- 'read_file': Read a file (ALWAYS use 'start_line'/'end_line' for numbered line slices on medium/large files). Required argument: 'path'.
 - 'list_dir': List files and folders in a directory. Optional argument: 'path' (default '.').
 - 'exec': Run a shell command in the workspace directory. The CWD is already the workspace root. Do not use cd or absolute host paths. Required argument: 'command'.` + previewTools + `
 
@@ -288,7 +399,7 @@ ISOLATED WORKSPACE ENVIRONMENT:
 4. All file paths MUST be relative to the workspace root.
 
 WORKFLOW:
-1. When asked to inspect, modify, run commands, or fix files, directly use 'read_file', 'list_dir', 'write_file', 'replace_in_file', or 'exec'.
+1. NEVER use 'replace_in_file' on large files or with large blocks, and NEVER rewrite large existing files with 'write_file'. Always inspect only the needed lines with 'read_file(start_line, end_line)' and apply small surgical edits by parts with 'patch_file' (or 'append_to_file' to add new sections).
 2. ` + previewNote + `
 3. Not every message requires a tool call. If the user is just chatting or asking a question that needs no workspace action, answer directly in chat.`
 }
@@ -320,7 +431,7 @@ func buildArtifactSystemPrompt(artifactDir string, hasVision bool) string {
 	}
 	return artifactExistingSystemPrompt(hasVision, hasPreview) + "\n\n" + fmt.Sprintf(
 		"The following files are already present in the active workspace:\n  %s\n"+
-			"Use read_file to inspect current files before making changes, or write_file / replace_in_file / exec to work with them.",
+			"Use read_file (with start_line/end_line for large files) to inspect relevant lines before editing, and apply small surgical edits with patch_file (do NOT use replace_in_file or write_file to rewrite large files).",
 		strings.Join(files, "\n  "))
 }
 
@@ -390,7 +501,14 @@ func artifactToolStartPayload(name string, args json.RawMessage) map[string]any 
 	p := map[string]any{"phase": "start", "name": name}
 	m := parseToolArgs(args)
 	switch name {
-	case "write_file", "replace_in_file":
+	case "patch_file":
+		if path, _ := m["path"].(string); strings.TrimSpace(path) != "" {
+			p["path"] = path
+		}
+		if edits, ok := m["edits"].([]any); ok && len(edits) > 0 {
+			p["description"] = fmt.Sprintf("%d edit(s)", len(edits))
+		}
+	case "write_file", "replace_in_file", "append_to_file":
 		if path, _ := m["path"].(string); strings.TrimSpace(path) != "" {
 			p["path"] = path
 		}
@@ -440,6 +558,230 @@ func resolveArtifactSafePath(artifactDir, userPath string) (string, error) {
 	return full, nil
 }
 
+func countContentLines(content string) int {
+	if content == "" {
+		return 0
+	}
+	trimmed := strings.TrimSuffix(content, "\n")
+	if trimmed == "" {
+		return 1
+	}
+	return len(strings.Split(trimmed, "\n"))
+}
+
+type patchLineSpan struct {
+	start     int
+	end       int
+	endWithNL int
+}
+
+type surgicalPatchSpan struct {
+	startByte int
+	endByte   int
+	rep       string
+	origIdx   int
+}
+
+func computePatchLineSpans(content string) []patchLineSpan {
+	if content == "" {
+		return nil
+	}
+	var spans []patchLineSpan
+	lineStart := 0
+	for i := 0; i < len(content); i++ {
+		if content[i] == '\n' {
+			spans = append(spans, patchLineSpan{
+				start:     lineStart,
+				end:       i,
+				endWithNL: i + 1,
+			})
+			lineStart = i + 1
+		}
+	}
+	if lineStart < len(content) {
+		spans = append(spans, patchLineSpan{
+			start:     lineStart,
+			end:       len(content),
+			endWithNL: len(content),
+		})
+	}
+	return spans
+}
+
+func applySurgicalPatch(path, content string, rawEdits []any) (string, int, error) {
+	if len(rawEdits) == 0 {
+		return "", 0, errors.New("patch_file requires a non-empty 'edits' array")
+	}
+	lineSpans := computePatchLineSpans(content)
+	spans := make([]surgicalPatchSpan, 0, len(rawEdits))
+	totalNewBytes := 0
+
+	for idx, raw := range rawEdits {
+		em, ok := raw.(map[string]any)
+		if !ok {
+			return "", 0, fmt.Errorf("edit #%d must be an object", idx+1)
+		}
+		action, _ := em["action"].(string)
+		action = strings.ToLower(strings.TrimSpace(action))
+		if action == "" {
+			action = "replace"
+		}
+		switch action {
+		case "replace", "insert_after", "insert_before", "delete":
+		default:
+			return "", 0, fmt.Errorf("edit #%d has invalid action %q (allowed: replace, insert_after, insert_before, delete)", idx+1, action)
+		}
+
+		line := int(numFromAny(em["line"]))
+		startLine := int(numFromAny(em["start_line"]))
+		endLine := int(numFromAny(em["end_line"]))
+		if startLine <= 0 && line > 0 {
+			startLine = line
+		}
+		if startLine > 0 && endLine <= 0 {
+			endLine = startLine
+		}
+
+		anchor, _ := em["anchor"].(string)
+		if anchor == "" {
+			anchor, _ = em["old_string"].(string)
+		}
+		newContent, _ := em["content"].(string)
+		if newContent == "" {
+			newContent, _ = em["new_string"].(string)
+		}
+
+		if len(anchor) > patchFileMaxAnchorBytes {
+			return "", 0, fmt.Errorf("edit #%d anchor is too large (%d bytes > %d); keep anchors short and unique", idx+1, len(anchor), patchFileMaxAnchorBytes)
+		}
+		if len(newContent) > patchFileMaxContentBytes {
+			return "", 0, fmt.Errorf("edit #%d content is too large (%d bytes > %d); split into smaller surgical edits or use append_to_file", idx+1, len(newContent), patchFileMaxContentBytes)
+		}
+		totalNewBytes += len(newContent)
+		if totalNewBytes > patchFileMaxTotalContentBytes {
+			return "", 0, fmt.Errorf("patch_file total edit payload is too large (%d bytes > %d); apply edits in smaller calls by parts", totalNewBytes, patchFileMaxTotalContentBytes)
+		}
+		if (action == "insert_after" || action == "insert_before") && newContent == "" {
+			return "", 0, fmt.Errorf("edit #%d (%s) requires non-empty 'content'", idx+1, action)
+		}
+
+		var sp surgicalPatchSpan
+		sp.origIdx = idx
+
+		if startLine > 0 {
+			if len(lineSpans) == 0 {
+				return "", 0, fmt.Errorf("edit #%d: %s is empty", idx+1, path)
+			}
+			if startLine > len(lineSpans) || endLine < startLine || endLine > len(lineSpans) {
+				return "", 0, fmt.Errorf("edit #%d: invalid line range %d-%d for %s (%d lines)", idx+1, startLine, endLine, path, len(lineSpans))
+			}
+			switch action {
+			case "replace":
+				sp.startByte = lineSpans[startLine-1].start
+				sp.endByte = lineSpans[endLine-1].end
+				sp.rep = strings.TrimSuffix(newContent, "\n")
+			case "delete":
+				sp.startByte = lineSpans[startLine-1].start
+				sp.endByte = lineSpans[endLine-1].endWithNL
+				sp.rep = ""
+			case "insert_after":
+				ins := strings.TrimSuffix(newContent, "\n")
+				ls := lineSpans[endLine-1]
+				if ls.endWithNL > ls.end {
+					sp.startByte = ls.endWithNL
+					sp.endByte = ls.endWithNL
+					sp.rep = ins + "\n"
+				} else {
+					sp.startByte = ls.end
+					sp.endByte = ls.end
+					sp.rep = "\n" + ins
+				}
+			case "insert_before":
+				ins := strings.TrimSuffix(newContent, "\n")
+				ls := lineSpans[startLine-1]
+				sp.startByte = ls.start
+				sp.endByte = ls.start
+				sp.rep = ins + "\n"
+			}
+		} else {
+			if anchor == "" {
+				return "", 0, fmt.Errorf("edit #%d requires either line/start_line or a short unique 'anchor'", idx+1)
+			}
+			matches := strings.Count(content, anchor)
+			if matches == 0 {
+				return "", 0, fmt.Errorf("edit #%d anchor not found in %s (use read_file with start_line/end_line to verify exact text or line numbers)", idx+1, path)
+			}
+			if matches > 1 {
+				return "", 0, fmt.Errorf("edit #%d anchor matches %d occurrences in %s; use line/start_line or a slightly more specific anchor", idx+1, matches, path)
+			}
+			aStart := strings.Index(content, anchor)
+			aEnd := aStart + len(anchor)
+			switch action {
+			case "replace":
+				sp.startByte = aStart
+				sp.endByte = aEnd
+				sp.rep = newContent
+			case "delete":
+				delEnd := aEnd
+				if (aStart == 0 || content[aStart-1] == '\n') && delEnd < len(content) && content[delEnd] == '\n' && !strings.HasSuffix(anchor, "\n") {
+					delEnd++
+				}
+				sp.startByte = aStart
+				sp.endByte = delEnd
+				sp.rep = ""
+			case "insert_after":
+				if aEnd < len(content) && content[aEnd] == '\n' {
+					sp.startByte = aEnd + 1
+					sp.endByte = aEnd + 1
+					sp.rep = strings.TrimSuffix(newContent, "\n") + "\n"
+				} else if aEnd == len(content) && !strings.HasSuffix(content, "\n") && !strings.HasPrefix(newContent, "\n") {
+					sp.startByte = aEnd
+					sp.endByte = aEnd
+					sp.rep = "\n" + newContent
+				} else {
+					sp.startByte = aEnd
+					sp.endByte = aEnd
+					sp.rep = newContent
+				}
+			case "insert_before":
+				if aStart == 0 || content[aStart-1] == '\n' {
+					sp.startByte = aStart
+					sp.endByte = aStart
+					sp.rep = strings.TrimSuffix(newContent, "\n") + "\n"
+				} else {
+					sp.startByte = aStart
+					sp.endByte = aStart
+					sp.rep = newContent
+				}
+			}
+		}
+		spans = append(spans, sp)
+	}
+
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].startByte != spans[j].startByte {
+			return spans[i].startByte < spans[j].startByte
+		}
+		if spans[i].endByte != spans[j].endByte {
+			return spans[i].endByte < spans[j].endByte
+		}
+		return spans[i].origIdx < spans[j].origIdx
+	})
+
+	for i := 1; i < len(spans); i++ {
+		if spans[i-1].endByte > spans[i].startByte {
+			return "", 0, fmt.Errorf("edits #%d and #%d overlap; adjust line ranges or anchors so edits do not overlap", spans[i-1].origIdx+1, spans[i].origIdx+1)
+		}
+	}
+
+	updated := content
+	for i := len(spans) - 1; i >= 0; i-- {
+		sp := spans[i]
+		updated = updated[:sp.startByte] + sp.rep + updated[sp.endByte:]
+	}
+	return updated, len(spans), nil
+}
+
 // runArtifactTool executes a single tool against the artifact directory.
 func (s *Server) runArtifactTool(ctx context.Context, artifactDir, name string, args json.RawMessage) (string, error) {
 	m := parseToolArgs(args)
@@ -447,9 +789,18 @@ func (s *Server) runArtifactTool(ctx context.Context, artifactDir, name string, 
 	case "write_file":
 		path, _ := m["path"].(string)
 		content, _ := m["content"].(string)
+		overwrite, _ := m["overwrite"].(bool)
 		full, err := resolveArtifactSafePath(artifactDir, path)
 		if err != nil {
 			return "Error: " + err.Error(), nil
+		}
+		if !overwrite {
+			if existing, readErr := os.ReadFile(full); readErr == nil {
+				lineCount := countContentLines(string(existing))
+				if len(existing) > largeFileWriteGuardBytes || lineCount > largeFileWriteGuardLines {
+					return fmt.Sprintf("Error: refusing full overwrite of large existing file %s (%d bytes, %d lines) with write_file. Edit it strictly by small parts using read_file(start_line, end_line) + 'patch_file' (or 'append_to_file'). Only pass overwrite=true if a full rewrite is strictly unavoidable.", path, len(existing), lineCount), nil
+				}
+			}
 		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return "", err
@@ -459,13 +810,37 @@ func (s *Server) runArtifactTool(ctx context.Context, artifactDir, name string, 
 		}
 		return fmt.Sprintf("wrote %s (%d bytes)", path, len(content)), nil
 
+	case "patch_file":
+		path, _ := m["path"].(string)
+		rawEdits, _ := m["edits"].([]any)
+		full, err := resolveArtifactSafePath(artifactDir, path)
+		if err != nil {
+			return "Error: " + err.Error(), nil
+		}
+		b, err := os.ReadFile(full)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return fmt.Sprintf("Error: file %s does not exist (use write_file for new files)", path), nil
+			}
+			return "", err
+		}
+		updated, applied, patchErr := applySurgicalPatch(path, string(b), rawEdits)
+		if patchErr != nil {
+			return "Error: " + patchErr.Error(), nil
+		}
+		if err := os.WriteFile(full, []byte(updated), 0o644); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("patched %s: applied %d surgical edit(s) (%d bytes)", path, applied, len(updated)), nil
+
 	case "replace_in_file":
 		path, _ := m["path"].(string)
 		oldStr, _ := m["old_string"].(string)
 		newStr, _ := m["new_string"].(string)
-		if oldStr == "" {
-			return "Error: missing old_string for replace_in_file", nil
-		}
+		replaceAll, _ := m["replace_all"].(bool)
+		startLine := int(numFromAny(m["start_line"]))
+		endLine := int(numFromAny(m["end_line"]))
+
 		full, err := resolveArtifactSafePath(artifactDir, path)
 		if err != nil {
 			return "Error: " + err.Error(), nil
@@ -475,18 +850,91 @@ func (s *Server) runArtifactTool(ctx context.Context, artifactDir, name string, 
 			return "", err
 		}
 		content := string(b)
-		if !strings.Contains(content, oldStr) {
-			return fmt.Sprintf("Error: old_string not found in %s", path), nil
+		lineCount := countContentLines(content)
+		if len(content) > largeFileReplaceGuardBytes || lineCount > largeFileReplaceGuardLines {
+			return fmt.Sprintf("Error: do NOT use replace_in_file on large files (%s is %d bytes, %d lines). Inspect only the needed lines with read_file(start_line, end_line) and apply small surgical edits by parts using 'patch_file' (or 'append_to_file' to add new sections).", path, len(content), lineCount), nil
 		}
-		count := strings.Count(content, oldStr)
-		if count > 1 {
-			return fmt.Sprintf("Error: old_string matches %d occurrences in %s. Provide more surrounding context to uniquely identify the block.", count, path), nil
+		if len(oldStr) > patchFileMaxAnchorBytes || len(newStr) > patchFileMaxContentBytes || (startLine > 0 && endLine >= startLine && (endLine-startLine) > 60) {
+			return fmt.Sprintf("Error: replacement block is too large for replace_in_file on %s. Split the change into small surgical hunks using 'patch_file'.", path), nil
 		}
-		updated := strings.Replace(content, oldStr, newStr, 1)
+
+		if oldStr != "" {
+			if !strings.Contains(content, oldStr) {
+				return fmt.Sprintf("Error: old_string not found in %s (use read_file with start_line/end_line or pass start_line/end_line to replace_in_file)", path), nil
+			}
+			var updated string
+			var replacedCount int
+			if replaceAll {
+				replacedCount = strings.Count(content, oldStr)
+				updated = strings.ReplaceAll(content, oldStr, newStr)
+			} else {
+				count := strings.Count(content, oldStr)
+				if count > 1 {
+					return fmt.Sprintf("Error: old_string matches %d occurrences in %s. Provide more surrounding context, set replace_all=true, or pass start_line/end_line.", count, path), nil
+				}
+				replacedCount = 1
+				updated = strings.Replace(content, oldStr, newStr, 1)
+			}
+			if err := os.WriteFile(full, []byte(updated), 0o644); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("replaced text in %s (%d occurrence(s), %d bytes)", path, replacedCount, len(updated)), nil
+		}
+
+		if startLine <= 0 {
+			return "Error: replace_in_file requires either 'old_string' or 1-based 'start_line'", nil
+		}
+		hasTrailingNL := strings.HasSuffix(content, "\n")
+		trimmed := strings.TrimSuffix(content, "\n")
+		var lines []string
+		if trimmed != "" || len(content) > 0 {
+			lines = strings.Split(trimmed, "\n")
+		}
+		if startLine > len(lines) {
+			return fmt.Sprintf("Error: start_line %d exceeds file length (%d lines) in %s", startLine, len(lines), path), nil
+		}
+		if endLine <= 0 {
+			endLine = startLine
+		}
+		if endLine < startLine || endLine > len(lines) {
+			return fmt.Sprintf("Error: invalid line range %d-%d for %s (%d lines)", startLine, endLine, path, len(lines)), nil
+		}
+		var newLines []string
+		if newStr != "" {
+			newLines = strings.Split(strings.TrimSuffix(newStr, "\n"), "\n")
+		}
+		outLines := make([]string, 0, len(lines)-(endLine-startLine+1)+len(newLines))
+		outLines = append(outLines, lines[:startLine-1]...)
+		outLines = append(outLines, newLines...)
+		outLines = append(outLines, lines[endLine:]...)
+		updated := strings.Join(outLines, "\n")
+		if hasTrailingNL && updated != "" {
+			updated += "\n"
+		}
 		if err := os.WriteFile(full, []byte(updated), 0o644); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("replaced text in %s (%d bytes)", path, len(updated)), nil
+		return fmt.Sprintf("replaced lines %d-%d in %s (%d bytes)", startLine, endLine, path, len(updated)), nil
+
+	case "append_to_file":
+		path, _ := m["path"].(string)
+		content, _ := m["content"].(string)
+		full, err := resolveArtifactSafePath(artifactDir, path)
+		if err != nil {
+			return "Error: " + err.Error(), nil
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return "", err
+		}
+		existing, err := os.ReadFile(full)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		combined := string(existing) + content
+		if err := os.WriteFile(full, []byte(combined), 0o644); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("appended %d bytes to %s (total %d bytes)", len(content), path, len(combined)), nil
 
 	case "read_file":
 		path, _ := m["path"].(string)
@@ -506,6 +954,40 @@ func (s *Server) runArtifactTool(ctx context.Context, artifactDir, name string, 
 		b, err := os.ReadFile(full)
 		if err != nil {
 			return "", err
+		}
+		startLine := int(numFromAny(m["start_line"]))
+		endLine := int(numFromAny(m["end_line"]))
+		if startLine > 0 || endLine > 0 {
+			content := string(b)
+			trimmed := strings.TrimSuffix(content, "\n")
+			var lines []string
+			if trimmed != "" || len(content) > 0 {
+				lines = strings.Split(trimmed, "\n")
+			}
+			if len(lines) == 0 {
+				return "(empty file)", nil
+			}
+			if startLine <= 0 {
+				startLine = 1
+			}
+			if startLine > len(lines) {
+				return fmt.Sprintf("Error: start_line %d exceeds file length (%d lines)", startLine, len(lines)), nil
+			}
+			if endLine <= 0 {
+				endLine = startLine + 199
+			}
+			if endLine > len(lines) {
+				endLine = len(lines)
+			}
+			if endLine < startLine {
+				endLine = startLine
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "Lines %d-%d of %d (%s):\n", startLine, endLine, len(lines), path)
+			for ln := startLine; ln <= endLine; ln++ {
+				fmt.Fprintf(&sb, "%d: %s\n", ln, lines[ln-1])
+			}
+			return sb.String(), nil
 		}
 		return string(b), nil
 
@@ -557,7 +1039,7 @@ func (s *Server) runArtifactTool(ctx context.Context, artifactDir, name string, 
 
 	case "create_artifact":
 		if hasArtifactPreview(artifactDir) {
-			return "Error: an artifact preview is already active in this session. Do NOT call create_artifact again. You already have full access to write_file, replace_in_file, read_file, list_dir, exec, eval_artifact_js, and get_artifact_console.", nil
+			return "Error: an artifact preview is already active in this session. Do NOT call create_artifact again. You already have full access to patch_file, write_file, replace_in_file, append_to_file, read_file, list_dir, exec, eval_artifact_js, and get_artifact_console.", nil
 		}
 		// No I/O — the loop handles sending the SSE artifact event.
 		return "Artifact preview workspace initialized. You can write index.html and other project files inside the workspace root directory ('.').", nil
@@ -1166,7 +1648,7 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 			} else {
 				// Only create the artifacts directory when the agent is actually
 				// about to write or run a command in the project.
-				if n == "write_file" || n == "replace_in_file" || n == "exec" {
+				if n == "write_file" || n == "patch_file" || n == "replace_in_file" || n == "append_to_file" || n == "exec" {
 					if err := ensureArtifactDir(); err != nil {
 						toolErr = err
 					}
@@ -1239,7 +1721,7 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 			// - loaded: first time index.html is written (transition from loading screen, or direct index.html write)
 			// - reload: subsequent writes once preview is loaded (refresh the live preview)
 			// - workspace_only: first workspace file/command action without an HTML preview, so the session records ArtifactTS
-			if (n == "write_file" || n == "replace_in_file") && toolErr == nil && !strings.HasPrefix(out, "Error:") {
+			if (n == "write_file" || n == "patch_file" || n == "replace_in_file" || n == "append_to_file") && toolErr == nil && !strings.HasPrefix(out, "Error:") {
 				writePath, _ := parseToolArgs(tc.Function.Arguments)["path"].(string)
 				normalizedPath := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(writePath)), "./")
 				previewURL := fmt.Sprintf("/api/artifacts/%s/", ts)
@@ -1262,7 +1744,7 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 					})
 				}
 			}
-			if (n == "write_file" || n == "replace_in_file" || n == "read_file" || n == "list_dir" || n == "exec") && toolErr == nil && !artifactPreviewActive && !workspaceEventSent && ts != "" {
+			if (n == "write_file" || n == "patch_file" || n == "replace_in_file" || n == "append_to_file" || n == "read_file" || n == "list_dir" || n == "exec") && toolErr == nil && !artifactPreviewActive && !workspaceEventSent && ts != "" {
 				workspaceEventSent = true
 				send("artifact", map[string]any{
 					"timestamp":      ts,
@@ -1290,7 +1772,7 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 				"tool_index":  tcIdx,
 				"duration_ms": time.Since(toolStartedAt).Milliseconds(),
 			}
-			for _, field := range []string{"path", "command", "code", "artifact_name"} {
+			for _, field := range []string{"path", "command", "code", "artifact_name", "description"} {
 				if v, ok := startPayload[field]; ok && v != "" {
 					done[field] = v
 				}
@@ -1339,18 +1821,32 @@ func toolUsageGuide(name string) string {
 			"- Required Arguments:\n" +
 			"  * 'path': string (relative path inside the project, e.g. 'index.html', 'js/app.js')\n" +
 			"  * 'content': string (complete file content)"
-	case "replace_in_file":
-		return "\n\nCorrect usage of 'replace_in_file':\n" +
-			"- Description: Replace a specific text snippet or code block in a file.\n" +
+	case "patch_file":
+		return "\n\nCorrect usage of 'patch_file':\n" +
+			"- Description: Apply one or more small, surgical edits ('replace', 'insert_after', 'insert_before', 'delete') by 1-based line numbers or short unique anchors without rewriting the file.\n" +
 			"- Required Arguments:\n" +
 			"  * 'path': string (relative path, e.g. 'index.html')\n" +
-			"  * 'old_string': string (exact text/code block to find)\n" +
-			"  * 'new_string': string (replacement text/code block)"
+			"  * 'edits': array of {action ('replace'|'insert_after'|'insert_before'|'delete'), line OR start_line/end_line OR short unique anchor, content (for replace/insert)}"
+	case "replace_in_file":
+		return "\n\nCorrect usage of 'replace_in_file':\n" +
+			"- Description: Replace a small snippet or line range in SMALL files ONLY (<= 150 lines / 6 KB). Do NOT use on large files — use 'patch_file' + 'read_file(start_line, end_line)' instead.\n" +
+			"- Arguments:\n" +
+			"  * 'path': string (relative path, e.g. 'app.js')\n" +
+			"  * 'old_string': string (short exact block to find) OR 'start_line'/'end_line' (integers)\n" +
+			"  * 'new_string': string (small replacement text/code block)"
+	case "append_to_file":
+		return "\n\nCorrect usage of 'append_to_file':\n" +
+			"- Description: Append text/code to the end of a file.\n" +
+			"- Required Arguments:\n" +
+			"  * 'path': string (relative path, e.g. 'index.html')\n" +
+			"  * 'content': string (content to append)"
 	case "read_file":
 		return "\n\nCorrect usage of 'read_file':\n" +
-			"- Description: Read the contents of a file.\n" +
+			"- Description: Read the contents of a file (or a numbered slice with start_line/end_line).\n" +
 			"- Required Arguments:\n" +
-			"  * 'path': string (relative path of the file, e.g. 'index.html')"
+			"  * 'path': string (relative path of the file, e.g. 'index.html')\n" +
+			"- Optional Arguments:\n" +
+			"  * 'start_line', 'end_line': integers (1-based line numbers)"
 	case "list_dir":
 		return "\n\nCorrect usage of 'list_dir':\n" +
 			"- Description: List files and folders in a directory.\n" +
@@ -1396,6 +1892,13 @@ func toolUsageGuide(name string) string {
 			"  * 'slug': string (existing article slug)\n" +
 			"  * 'heading': string (subsection heading)\n" +
 			"  * 'markdown': string (detailed prose, examples, and [N] citations)"
+	case "research_edit_section":
+		return "\n\nCorrect usage of 'research_edit_section':\n" +
+			"- Description: Replace one specific section of an existing article cleanly.\n" +
+			"- Required Arguments:\n" +
+			"  * 'slug': string (existing article slug)\n" +
+			"  * 'heading': string (heading title of the section to replace)\n" +
+			"  * 'markdown': string (updated body content for that section)"
 	case "research_get_article":
 		return "\n\nCorrect usage of 'research_get_article':\n" +
 			"- Required Arguments:\n" +

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -20,6 +21,13 @@ import (
 // Browser-like UA: DuckDuckGo Lite and many sites return empty or challenge pages to generic/“bot” UAs.
 const webClientUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 (ollama-manager)"
 const maxFetchBody = 2 << 20 // 2 MiB
+
+var (
+	webDNSTimeout           = 4 * time.Second
+	webFetchTimeout         = 12 * time.Second
+	webSearchTimeout        = 12 * time.Second
+	webSearchInstantTimeout = 6 * time.Second
+)
 
 var reSpace = regexp.MustCompile(`\s+`)
 
@@ -60,8 +68,10 @@ func assertPublicURL(ctx context.Context, u *url.URL) error {
 		}
 		return nil
 	}
+	dnsCtx, cancel := context.WithTimeout(ctx, webDNSTimeout)
+	defer cancel()
 	r := net.Resolver{}
-	addrs, err := r.LookupIPAddr(ctx, host)
+	addrs, err := r.LookupIPAddr(dnsCtx, host)
 	if err != nil {
 		return fmt.Errorf("dns: %w", err)
 	}
@@ -76,9 +86,12 @@ func assertPublicURL(ctx context.Context, u *url.URL) error {
 	return nil
 }
 
-func newWebHTTPClient() *http.Client {
+func newWebHTTPClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = webFetchTimeout
+	}
 	return &http.Client{
-		Timeout: 25 * time.Second,
+		Timeout: timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 8 {
 				return fmt.Errorf("too many redirects")
@@ -225,19 +238,25 @@ func (s *Server) localWebFetch(ctx context.Context, pageURL string) (string, err
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return "", fmt.Errorf("only http/https URLs are allowed")
 	}
-	if err := assertPublicURL(ctx, u); err != nil {
+	fetchCtx, cancel := context.WithTimeout(ctx, webFetchTimeout)
+	defer cancel()
+
+	if err := assertPublicURL(fetchCtx, u); err != nil {
 		return "", err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("User-Agent", webClientUA)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-	client := newWebHTTPClient()
+	client := newWebHTTPClient(webFetchTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("site did not respond within %s (timed out) — skip and try the next source", webFetchTimeout)
+		}
 		return "", err
 	}
 	defer resp.Body.Close()
@@ -252,8 +271,19 @@ func (s *Server) localWebFetch(ctx context.Context, pageURL string) (string, err
 		}
 		return "", fmt.Errorf("http %d: %s", resp.StatusCode, msg)
 	}
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+		ct = strings.TrimSpace(ct[:semi])
+	}
+	if strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "video/") || strings.HasPrefix(ct, "audio/") ||
+		ct == "application/pdf" || ct == "application/zip" || ct == "application/gzip" || ct == "application/octet-stream" {
+		return "", fmt.Errorf("unsupported non-text content-type %q — skip this URL and try another source", ct)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBody))
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("site did not respond within %s (timed out) — skip and try the next source", webFetchTimeout)
+		}
 		return "", err
 	}
 	title, text := extractVisibleText(raw)
@@ -346,10 +376,12 @@ func flattenDDGTopics(t []ddgRelTopic, out *[]ddgJSONEntry) {
 }
 
 func (s *Server) ddgInstantSearch(ctx context.Context, query string) string {
+	instCtx, cancel := context.WithTimeout(ctx, webSearchInstantTimeout)
+	defer cancel()
 	u := "https://api.duckduckgo.com/?q=" + url.QueryEscape(query) + "&format=json&no_html=1&skip_disambig=1"
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, _ := http.NewRequestWithContext(instCtx, http.MethodGet, u, nil)
 	req.Header.Set("User-Agent", webClientUA)
-	client := newWebHTTPClient()
+	client := newWebHTTPClient(webSearchInstantTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return ""
@@ -401,15 +433,17 @@ func (s *Server) ddgLiteScrape(ctx context.Context, query string, max int) (stri
 	if max > 10 {
 		max = 10
 	}
+	searchCtx, cancel := context.WithTimeout(ctx, webSearchTimeout)
+	defer cancel()
 	u := "https://lite.duckduckgo.com/lite/?q=" + url.QueryEscape(query)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(searchCtx, http.MethodGet, u, nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("User-Agent", webClientUA)
 	req.Header.Set("Accept", "text/html")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9,es;q=0.8")
-	client := newWebHTTPClient()
+	client := newWebHTTPClient(webSearchTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -483,12 +517,12 @@ func (s *Server) localWebSearch(ctx context.Context, query string, maxResults in
 	if maxResults > 10 {
 		maxResults = 10
 	}
-	inst := s.ddgInstantSearch(ctx, query)
-	liteN := maxResults
-	if inst != "" {
-		liteN = max(1, maxResults-2)
-	}
-	lite, errLite := s.ddgLiteScrape(ctx, query, liteN)
+	instCh := make(chan string, 1)
+	go func() {
+		instCh <- s.ddgInstantSearch(ctx, query)
+	}()
+	lite, errLite := s.ddgLiteScrape(ctx, query, maxResults)
+	inst := <-instCh
 
 	var parts []string
 	if inst != "" {

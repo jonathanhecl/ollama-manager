@@ -884,11 +884,24 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 				acc.Content += m.Content
 			}
 			if len(m.ToolCalls) > 0 {
-				acc.ToolCalls = m.ToolCalls
+				acc.ToolCalls = mergeStreamedToolCalls(acc.ToolCalls, m.ToolCalls)
+				allZero := len(m.ToolCalls) > 1
+				if allZero {
+					for _, x := range m.ToolCalls {
+						if x.Function.Index != 0 {
+							allZero = false
+							break
+						}
+					}
+				}
 				for i, tc := range m.ToolCalls {
 					name := tc.Function.Name
 					if name == "" {
 						continue
+					}
+					slot := tc.Function.Index
+					if allZero {
+						slot = i
 					}
 					partial := parseToolArgs(tc.Function.Arguments)
 					var path, cmd, code, artName, skill string
@@ -910,11 +923,11 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 						}
 					}
 
-					state, exists := sentTools[i]
+					state, exists := sentTools[slot]
 					if !exists {
 						state = &toolSentState{name: name}
-						sentTools[i] = state
-						p := map[string]any{"phase": "generating", "name": name, "tool_index": i}
+						sentTools[slot] = state
+						p := map[string]any{"phase": "generating", "name": name, "tool_index": slot}
 						if mcpSrv, mcpTool, ok := mcpTurn.LookupTool(name); ok {
 							p["mcp_server"] = mcpSrv
 							p["mcp_tool"] = mcpTool
@@ -941,7 +954,7 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 						send("tool", p)
 					} else {
 						updated := false
-						p := map[string]any{"phase": "generating", "name": name, "tool_index": i}
+						p := map[string]any{"phase": "generating", "name": name, "tool_index": slot}
 						if path != "" && path != state.path {
 							p["path"] = path
 							state.path = path

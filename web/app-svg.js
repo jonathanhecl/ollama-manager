@@ -3701,9 +3701,20 @@ function bindMessageDetails(el, m) {
   });
 }
 
-function renderAssistantResearchCard(m) {
-  const rp = m?.researchProgress;
-  if (!rp || m.role !== "assistant") return "";
+let chatResearchStepsOpen = null;
+
+function latestChatResearchProgress() {
+  for (let k = chatMessages.length - 1; k >= 0; k--) {
+    const m = chatMessages[k];
+    if (m && m.role === "assistant" && m.researchProgress) {
+      return m.researchProgress;
+    }
+  }
+  return null;
+}
+
+function renderResearchProgressCard(rp) {
+  if (!rp) return "";
   const phase = String(rp.phase || "planning");
   const phaseKey = `chat.research.phase.${phase}`;
   const phaseLabel = t(phaseKey) !== phaseKey ? t(phaseKey) : phase;
@@ -3720,8 +3731,9 @@ function renderAssistantResearchCard(m) {
     ? `<div class="chat-research-current-step">▸ ${escapeHtml(rp.current_step)}</div>`
     : "";
   const stepsList = Array.isArray(rp.steps) ? rp.steps : [];
+  const detailsOpen = chatResearchStepsOpen !== null ? chatResearchStepsOpen : phase !== "completed";
   const stepsHtml = stepsList.length
-    ? `<details class="chat-research-steps" ${phase !== "completed" ? "open" : ""}>
+    ? `<details class="chat-research-steps" ${detailsOpen ? "open" : ""}>
         <summary>${escapeHtml(t("chat.research.steps", { done, total }))}</summary>
         <ul>${stepsList.map((s) => {
           const ic = s.status === "done" ? "✓" : s.status === "in_progress" ? "◌" : s.status === "blocked" ? "!" : "○";
@@ -3747,6 +3759,35 @@ function renderAssistantResearchCard(m) {
     ${auditHtml}
     ${stepsHtml}
   </div>`;
+}
+
+function renderChatResearchDock(host) {
+  if (!host) return;
+  let dock = host.querySelector(":scope > #chat-research-dock");
+  const rp = latestChatResearchProgress();
+  if (!rp) {
+    if (dock) dock.remove();
+    return;
+  }
+  const html = renderResearchProgressCard(rp);
+  if (!dock) {
+    dock = document.createElement("div");
+    dock.id = "chat-research-dock";
+    dock.className = "chat-research-dock";
+  }
+  if (dock.dataset.renderedHtml !== html) {
+    dock.innerHTML = html;
+    dock.dataset.renderedHtml = html;
+    const dt = dock.querySelector("details.chat-research-steps");
+    if (dt) {
+      dt.addEventListener("toggle", () => {
+        chatResearchStepsOpen = dt.open;
+      });
+    }
+  }
+  if (host.lastElementChild !== dock) {
+    host.appendChild(dock);
+  }
 }
 
 function renderSingleChatMessageHTML(m, i, lastUserMsgIdx) {
@@ -3990,18 +4031,17 @@ function renderSingleChatMessageHTML(m, i, lastUserMsgIdx) {
          ${m.artifactUrl ? `<button type="button" class="btn-icon chat-artifact-open-btn" data-artifact-url="${escapeHtml(m.artifactUrl)}" data-artifact-name="${escapeHtml(m.artifactName || "Artifact")}" title="${escapeHtml(t("chat.artifact.open"))}" aria-label="${escapeHtml(t("chat.artifact.open"))}">↗</button>` : ""}
        </div>`
     : "";
-  const researchCard = renderAssistantResearchCard(m);
   const streamCls = m.role === "assistant" && (m.streaming || m._awaitingServerTurn) ? " chat-streaming" : "";
   let contentBlock;
   if (hasTl) {
     // Timeline mode: all think/md/tool segments are in the timeline in order.
     // Add tail (streaming think + md) after the timeline.
-    contentBlock = `${researchCard}${timelineBlock}${tailThinkBlock}${tailMdBlock}`;
+    contentBlock = `${timelineBlock}${tailThinkBlock}${tailMdBlock}`;
   } else if (speechOnlyReply) {
     contentBlock = "";
   } else {
     // Simple mode: no timeline, render think + toolLog + body in order.
-    contentBlock = `${researchCard}${thinkBlock}${toolLogBlock}<div class="chat-md">${bodyHTML || "<p></p>"}</div>`;
+    contentBlock = `${thinkBlock}${toolLogBlock}<div class="chat-md">${bodyHTML || "<p></p>"}</div>`;
   }
   return `
     <article class="chat-msg ${m.role === "user" ? "chat-user" : "chat-assistant"}${streamCls}" data-id="${escapeHtml(m.id)}">
@@ -4067,6 +4107,7 @@ function renderChatMessages() {
   });
 
   const tempContainer = document.createElement("div");
+  const dockEl = host.querySelector(":scope > #chat-research-dock");
 
   chatMessages.forEach((m, i) => {
     const newHtml = renderSingleChatMessageHTML(m, i, lastUserMsgIdx).trim();
@@ -4077,7 +4118,8 @@ function renderChatMessages() {
       const newEl = tempContainer.firstElementChild;
       if (newEl) {
         newEl.dataset.renderedHtml = newHtml;
-        const nextSibling = host.children[i] || null;
+        const msgNodes = host.querySelectorAll(":scope > article.chat-msg");
+        const nextSibling = msgNodes[i] || dockEl || null;
         host.insertBefore(newEl, nextSibling);
         existingElements.set(m.id, newEl);
         bindMessageDetails(newEl, m);
@@ -4099,12 +4141,14 @@ function renderChatMessages() {
         }
       }
 
-      if (host.children[i] !== existingElements.get(m.id)) {
-        host.insertBefore(existingElements.get(m.id), host.children[i] || null);
+      const msgNodes = host.querySelectorAll(":scope > article.chat-msg");
+      if (msgNodes[i] !== existingElements.get(m.id)) {
+        host.insertBefore(existingElements.get(m.id), msgNodes[i] || dockEl || null);
       }
     }
   });
 
+  renderChatResearchDock(host);
   host.querySelectorAll(".chat-edit-textarea").forEach((ta) => autoResizeEditTextarea(ta));
 
   if (typeof saveActiveChatSession === "function") {
@@ -5392,7 +5436,15 @@ function updateStreamBar() {
   if (bar) bar.hidden = !chatStreamLock;
   if (label) {
     const metrics = activeStreamMessage ? assistantMetricText(activeStreamMessage, { showZero: true }) : "";
-    label.textContent = metrics ? `${t("chat.generating")} ${metrics}` : t("chat.generating");
+    const rp = (typeof latestChatResearchProgress === "function" ? latestChatResearchProgress() : null) || activeStreamMessage?.researchProgress;
+    let researchPrefix = "";
+    if (rp) {
+      const bits = [];
+      if (Number(rp.round) > 0) bits.push(`R${rp.round}`);
+      if (Number(rp.steps_total) > 0) bits.push(`${Math.max(0, Number(rp.steps_done) || 0)}/${rp.steps_total}`);
+      if (bits.length) researchPrefix = `[${bits.join(" · ")}] `;
+    }
+    label.textContent = metrics ? `${t("chat.generating")} ${researchPrefix}${metrics}` : `${t("chat.generating")}${researchPrefix ? ` ${researchPrefix.trim()}` : ""}`;
     if (activeStreamMessage && activeStreamMessage.elapsedMs != null) {
       const timeTitle = formatMetaElapsedSecondsTitle(activeStreamMessage.elapsedMs || 0);
       label.title = timeTitle;
@@ -5758,6 +5810,7 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
   } else if (event === "research_progress") {
     if (data && typeof data === "object") {
       assistantMsg.researchProgress = data;
+      updateStreamBar();
       scheduleRenderChatMessages();
     }
   } else if (event === "warning") {

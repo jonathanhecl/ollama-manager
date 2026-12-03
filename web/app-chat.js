@@ -365,6 +365,7 @@ function resetChatState() {
   chatEditingDraft = "";
   chatEditingAttachments = [];
   chatDndDepth = 0;
+  if (typeof chatResearchStepsOpen !== "undefined") chatResearchStepsOpen = null;
   stopThinkTicker();
   updateStreamBar();
   closeImagePreview();

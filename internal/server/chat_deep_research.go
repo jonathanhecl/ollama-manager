@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -33,6 +34,13 @@ var deepResearchRetryDelays = []time.Duration{
 	5 * time.Second,
 	10 * time.Second,
 }
+
+var (
+	deepResearchFirstChunkTimeout    = 3 * time.Minute
+	deepResearchChunkIdleTimeout     = 90 * time.Second
+	deepResearchMaxConsecutiveStalls = 4
+	errDeepResearchStreamStall       = errors.New("model stream stalled")
+)
 
 type deepResearchProfile struct {
 	Level                 string
@@ -599,6 +607,7 @@ MANDATORY RESEARCH PROTOCOL:
 2. **Investigate & Cross-Check (Web Research)**:
    - Use 'web_search' with varied queries to find primary documentation, papers, guides, or authoritative sources.
    - Use 'web_fetch' on key URLs—do NOT rely solely on search snippets.
+   - If a site times out, returns HTTP 403/404/429/5xx, or blocks access, NEVER retry or wait on it—immediately skip it and move on to the next candidate URL or an alternative search query.
    - Cross-check important claims across at least 2 independent sources and explicitly highlight consensus, caveats, or contradictions.
    - Every search/fetch automatically records verified IDs in the Source Ledger ([1], [2], ...). Cite ONLY real Source Ledger IDs using [N] notation; NEVER invent URLs or citation numbers.
 
@@ -808,8 +817,12 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	var accEvalNS int64
 	researchCompleted := false
 	consecutiveNoToolRounds := 0
+	consecutiveStreamStalls := 0
 	roundsSinceProgress := 0
 	recentCallCounts := make(map[string]int)
+	failedFetchURLs := make(map[string]string)
+	failedHostCounts := make(map[string]int)
+	failedHostReason := make(map[string]string)
 
 	for round := 0; ; round++ {
 		if ctx.Err() != nil {
@@ -820,6 +833,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		if round > 0 && shouldCheckpointDeepResearch(msgs, maxWorkingChars) {
 			msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, round+1, "context_refresh")
 		}
+		emitProgress(inferResearchPhase(activeGoal(), state, researchCompleted), round+1)
 
 		tools := make([]any, 0, 18)
 		tools = append(tools, deepResearchToolDefinitions()...)
@@ -871,11 +885,24 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				acc.Content += m.Content
 			}
 			if len(m.ToolCalls) > 0 {
-				acc.ToolCalls = m.ToolCalls
+				acc.ToolCalls = mergeStreamedToolCalls(acc.ToolCalls, m.ToolCalls)
+				allZero := len(m.ToolCalls) > 1
+				if allZero {
+					for _, x := range m.ToolCalls {
+						if x.Function.Index != 0 {
+							allZero = false
+							break
+						}
+					}
+				}
 				for i, tc := range m.ToolCalls {
 					name := tc.Function.Name
 					if name == "" {
 						continue
+					}
+					slot := tc.Function.Index
+					if allZero {
+						slot = i
 					}
 					partial := parseToolArgs(tc.Function.Arguments)
 					var path, cmd, code, artName, skill string
@@ -906,11 +933,11 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 						}
 					}
 
-					stateEntry, exists := sentTools[i]
+					stateEntry, exists := sentTools[slot]
 					if !exists {
 						stateEntry = &toolSentState{name: name}
-						sentTools[i] = stateEntry
-						p := map[string]any{"phase": "generating", "name": name, "tool_index": i}
+						sentTools[slot] = stateEntry
+						p := map[string]any{"phase": "generating", "name": name, "tool_index": slot}
 						if mcpSrv, mcpTool, ok := mcpTurn.LookupTool(name); ok {
 							p["mcp_server"] = mcpSrv
 							p["mcp_tool"] = mcpTool
@@ -937,7 +964,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 						send("tool", p)
 					} else {
 						updated := false
-						p := map[string]any{"phase": "generating", "name": name, "tool_index": i}
+						p := map[string]any{"phase": "generating", "name": name, "tool_index": slot}
 						if path != "" && path != stateEntry.path {
 							p["path"] = path
 							stateEntry.path = path
@@ -968,9 +995,27 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			return nil
 		})
 		if err != nil {
+			if errors.Is(err, errDeepResearchStreamStall) && ctx.Err() == nil {
+				consecutiveStreamStalls++
+				if consecutiveStreamStalls >= deepResearchMaxConsecutiveStalls {
+					doneSteps, totalSteps := countResearchStepProgress(activeGoal())
+					errMsg := fmt.Sprintf("deep research stalled: model stream stopped responding %d consecutive times with Goal #%d unfinished (%d/%d steps completed). Resume the session to continue from the saved state.",
+						consecutiveStreamStalls, activeGoal().ID, doneSteps, totalSteps)
+					log.Printf("[deep-research] %s", errMsg)
+					emitProgress(inferResearchPhase(activeGoal(), state, false), round+1)
+					send("error", map[string]any{"error": errMsg})
+					return
+				}
+				log.Printf("[deep-research] stream stalled at round %d (%d/%d): %v; rebuilding checkpoint and retrying",
+					round+1, consecutiveStreamStalls, deepResearchMaxConsecutiveStalls, err)
+				msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, round+1, "stream_stall")
+				emitProgress(inferResearchPhase(activeGoal(), state, false), round+1)
+				continue
+			}
 			send("error", map[string]any{"error": err.Error()})
 			return
 		}
+		consecutiveStreamStalls = 0
 		if acc.Role == "" {
 			acc.Role = "assistant"
 		}
@@ -1115,10 +1160,47 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				if !webOn {
 					toolErr = errors.New("web tools are not enabled for this chat")
 				} else {
-					out, toolErr = s.runWebTool(ctx, n, tc.Function.Arguments)
-					if toolErr == nil && !strings.HasPrefix(out, "Error:") {
-						out = s.recordDeepResearchWebSources(artifactDir, state, activeGoal(), n, tc.Function.Arguments, out)
-						roundProgress = true
+					var fetchURL, fetchHost string
+					skipped := false
+					if n == "web_fetch" {
+						fetchURL, fetchHost = normalizeFetchTarget(tc.Function.Arguments)
+						if fetchURL != "" {
+							if reason, bad := failedFetchURLs[fetchURL]; bad {
+								toolErr = fmt.Errorf("skipped unresponsive URL %s (previously failed: %s) — move on to the next candidate source", fetchURL, reason)
+								skipped = true
+							}
+						}
+						if !skipped && fetchHost != "" && failedHostCounts[fetchHost] >= 2 {
+							toolErr = fmt.Errorf("skipped unresponsive site %q (failed %d times: %s) — move on to a different domain/source",
+								fetchHost, failedHostCounts[fetchHost], failedHostReason[fetchHost])
+							skipped = true
+						}
+					}
+					if !skipped {
+						out, toolErr = s.runWebTool(ctx, n, tc.Function.Arguments)
+						if n == "web_fetch" && (toolErr != nil || strings.HasPrefix(out, "Error:")) {
+							reason := strings.TrimPrefix(out, "Error: ")
+							if toolErr != nil {
+								reason = toolErr.Error()
+							}
+							reason = truncateToolPreview(strings.TrimSpace(reason), 140)
+							if fetchURL != "" {
+								failedFetchURLs[fetchURL] = reason
+							}
+							if fetchHost != "" {
+								failedHostCounts[fetchHost]++
+								failedHostReason[fetchHost] = reason
+							}
+							if toolErr != nil {
+								toolErr = fmt.Errorf("%w\n[SKIP SITE]: This site did not respond or blocked access. Do NOT retry this URL; immediately move on to the next candidate URL or alternative search query.", toolErr)
+							} else {
+								out += "\n[SKIP SITE]: This site did not respond or blocked access. Do NOT retry this URL; immediately move on to the next candidate URL or alternative search query."
+							}
+						} else if toolErr == nil && !strings.HasPrefix(out, "Error:") {
+							out = s.recordDeepResearchWebSources(artifactDir, state, activeGoal(), n, tc.Function.Arguments, out)
+							roundProgress = true
+							emitProgress(inferResearchPhase(activeGoal(), state, researchCompleted), round+1)
+						}
 					}
 				}
 			case strings.HasPrefix(n, "mcp__"):
@@ -1230,6 +1312,134 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	}
 }
 
+func mergeStreamedToolCalls(existing, incoming []ollama.ToolCall) []ollama.ToolCall {
+	if len(incoming) == 0 {
+		return existing
+	}
+	byIdx := make(map[int]ollama.ToolCall, len(existing)+len(incoming))
+	allZeroExisting := len(existing) > 1
+	if allZeroExisting {
+		for _, tc := range existing {
+			if tc.Function.Index != 0 {
+				allZeroExisting = false
+				break
+			}
+		}
+	}
+	for i, tc := range existing {
+		slot := tc.Function.Index
+		if allZeroExisting {
+			slot = i
+		}
+		cp := tc
+		cp.Function.Index = slot
+		cp.Function.Arguments = append(json.RawMessage(nil), tc.Function.Arguments...)
+		byIdx[slot] = cp
+	}
+	allZeroIncoming := len(incoming) > 1
+	if allZeroIncoming {
+		for _, tc := range incoming {
+			if tc.Function.Index != 0 {
+				allZeroIncoming = false
+				break
+			}
+		}
+	}
+	for i, tc := range incoming {
+		slot := tc.Function.Index
+		if allZeroIncoming {
+			slot = i
+		}
+		cp := tc
+		cp.Function.Index = slot
+		cp.Function.Arguments = append(json.RawMessage(nil), tc.Function.Arguments...)
+		if prev, ok := byIdx[slot]; ok {
+			if cp.Function.Name == "" {
+				cp.Function.Name = prev.Function.Name
+			}
+			if len(cp.Function.Arguments) == 0 && len(prev.Function.Arguments) > 0 {
+				cp.Function.Arguments = append(json.RawMessage(nil), prev.Function.Arguments...)
+			}
+		}
+		byIdx[slot] = cp
+	}
+	keys := make([]int, 0, len(byIdx))
+	for k := range byIdx {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	out := make([]ollama.ToolCall, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, byIdx[k])
+	}
+	return out
+}
+
+func (s *Server) chatWithModelWatched(ctx context.Context, req ollama.ChatRequest, firstTimeout, idleTimeout time.Duration, onChunk func(ollama.ChatChunk) error) error {
+	if firstTimeout <= 0 && idleTimeout <= 0 {
+		return s.chatWithModel(ctx, req, onChunk)
+	}
+	waitDur := firstTimeout
+	if waitDur <= 0 {
+		waitDur = idleTimeout
+	}
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	activityCh := make(chan struct{}, 1)
+	doneCh := make(chan struct{})
+	var stalled atomic.Bool
+	var stalledDur atomic.Int64
+
+	go func() {
+		curDur := waitDur
+		timer := time.NewTimer(curDur)
+		defer timer.Stop()
+		for {
+			select {
+			case <-doneCh:
+				return
+			case <-callCtx.Done():
+				return
+			case <-activityCh:
+				if idleTimeout <= 0 {
+					return
+				}
+				curDur = idleTimeout
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(curDur)
+			case <-timer.C:
+				stalledDur.Store(int64(curDur))
+				stalled.Store(true)
+				cancel()
+				return
+			}
+		}
+	}()
+
+	err := s.chatWithModel(callCtx, req, func(ev ollama.ChatChunk) error {
+		select {
+		case activityCh <- struct{}{}:
+		default:
+		}
+		if onChunk != nil {
+			return onChunk(ev)
+		}
+		return nil
+	})
+	close(doneCh)
+
+	if stalled.Load() && ctx.Err() == nil {
+		return fmt.Errorf("%w: no response from model for %s", errDeepResearchStreamStall, time.Duration(stalledDur.Load()))
+	}
+	return err
+}
+
 func (s *Server) chatWithModelWithRetry(ctx context.Context, req ollama.ChatRequest, onChunk func(ollama.ChatChunk) error) error {
 	var lastErr error
 	for attempt := 0; attempt <= len(deepResearchRetryDelays); attempt++ {
@@ -1238,7 +1448,7 @@ func (s *Server) chatWithModelWithRetry(ctx context.Context, req ollama.ChatRequ
 		}
 		// Never retry mid-stream if chunks already arrived; only retry pre-stream failures.
 		chunkSeen := false
-		err := s.chatWithModel(ctx, req, func(ev ollama.ChatChunk) error {
+		err := s.chatWithModelWatched(ctx, req, deepResearchFirstChunkTimeout, deepResearchChunkIdleTimeout, func(ev ollama.ChatChunk) error {
 			chunkSeen = true
 			return onChunk(ev)
 		})
@@ -1246,7 +1456,7 @@ func (s *Server) chatWithModelWithRetry(ctx context.Context, req ollama.ChatRequ
 			return nil
 		}
 		lastErr = err
-		if ctx.Err() != nil || chunkSeen || attempt >= len(deepResearchRetryDelays) {
+		if ctx.Err() != nil || chunkSeen || errors.Is(err, errDeepResearchStreamStall) || attempt >= len(deepResearchRetryDelays) {
 			return err
 		}
 		delay := deepResearchRetryDelays[attempt]
@@ -1362,6 +1572,20 @@ func canonicalToolCallSignature(name string, rawArgs json.RawMessage) string {
 		return name + ":" + strings.TrimSpace(string(rawArgs))
 	}
 	return name + ":" + string(b)
+}
+
+func normalizeFetchTarget(rawArgs json.RawMessage) (string, string) {
+	rawURL, _ := parseToolArgs(rawArgs)["url"].(string)
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return "", ""
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL, ""
+	}
+	u.Fragment = ""
+	return u.String(), strings.ToLower(u.Hostname())
 }
 
 func inferResearchPhase(goal *researchGoal, st *researchState, completed bool) string {
@@ -1988,7 +2212,7 @@ QUALITY RULE:
 	}
 
 	var content strings.Builder
-	err := s.chatWithModel(ctx, auditReq, func(ev ollama.ChatChunk) error {
+	err := s.chatWithModelWatched(ctx, auditReq, deepResearchFirstChunkTimeout, deepResearchChunkIdleTimeout, func(ev ollama.ChatChunk) error {
 		if ev.Message.Content != "" {
 			content.WriteString(ev.Message.Content)
 		}
@@ -2339,6 +2563,8 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt string, state
 		sb.WriteString("DIRECTIVE: Address the ACTIVE AUDITOR FEEDBACK above using tools ('web_fetch', 'research_append_section', 'research_publish_article', 'research_plan'), then call 'finish_research' again.")
 	case "stall_recovery":
 		sb.WriteString("DIRECTIVE: Previous rounds did not advance plan/sources/articles. Pick a concrete unblocked action now (read a fetched/new URL, expand an article with 'research_append_section', update 'research_plan', or call 'research_status').")
+	case "stream_stall":
+		sb.WriteString("DIRECTIVE: The previous model stream stalled or timed out, so working memory was reset to this clean checkpoint. Immediately resume execution from the NEXT STEP TO EXECUTE NOW or expand any [TOO SHORT] article using tools.")
 	case "resume":
 		sb.WriteString("DIRECTIVE: Resuming an interrupted research session. Continue from the NEXT STEP TO EXECUTE NOW and expand any [TOO SHORT] articles until 100% of the Goal passes 'finish_research'.")
 	default:

@@ -1086,3 +1086,120 @@ func TestExternalModelArtifacts(t *testing.T) {
 		t.Errorf("expected 0 artifacts initially, got count=%d bytes=%d", count, bytes)
 	}
 }
+
+func TestChatExternalParallelToolCallsAndToolCallID(t *testing.T) {
+	var mu sync.Mutex
+	var recordedReqs []openAIChatRequest
+	callNum := 0
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req openAIChatRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		callNum++
+		cur := callNum
+		recordedReqs = append(recordedReqs, req)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+
+		if cur == 1 {
+			// Stream 3 parallel tool calls across fragmented SSE chunks.
+			chunks := []string{
+				`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c0","type":"function","function":{"name":"web_search","arguments":"{\"query\":"}}]}}]}`,
+				`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"flux\"}"}},{"index":1,"id":"c1","type":"function","function":{"name":"web_fetch","arguments":"{\"url\":\"http"}}]}}]}`,
+				`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"://example.com\"}"}}]}}]}`,
+				`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":2,"id":"c2","type":"function","function":{"name":"research_plan","arguments":"{\"steps\":[]}"}}]}}]}`,
+			}
+			for _, c := range chunks {
+				fmt.Fprintf(w, "data: %s\n\n", c)
+				flusher.Flush()
+			}
+			fmt.Fprintf(w, "data: [DONE]\n\n")
+			flusher.Flush()
+			return
+		}
+
+		fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"All 3 tools paired.\"}}]}\n\ndata: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer ts.Close()
+
+	srv := &Server{externalModels: newExternalModelsStore("")}
+	_ = srv.externalModels.Register("ext-tools", ts.URL, "api-key", []string{"completion", "tools"}, false)
+
+	var merged []ollama.ToolCall
+	var lastChunk ollama.ChatChunk
+	err := srv.chatWithModel(context.Background(), ollama.ChatRequest{
+		Model: "ext-tools",
+		Messages: []ollama.ChatMessage{
+			{Role: "user", Content: "Run parallel tools"},
+		},
+	}, func(c ollama.ChatChunk) error {
+		lastChunk = c
+		if len(c.Message.ToolCalls) > 0 {
+			merged = mergeStreamedToolCalls(merged, c.Message.ToolCalls)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("first chatWithModel failed: %v", err)
+	}
+	if len(merged) != 3 {
+		t.Fatalf("expected 3 merged parallel tool calls, got %d: %+v", len(merged), merged)
+	}
+	wantNames := []string{"web_search", "web_fetch", "research_plan"}
+	wantArgs := []string{`{"query":"flux"}`, `{"url":"http://example.com"}`, `{"steps":[]}`}
+	for i := range wantNames {
+		if merged[i].Function.Name != wantNames[i] {
+			t.Fatalf("tool[%d].Name = %q, want %q", i, merged[i].Function.Name, wantNames[i])
+		}
+		if string(merged[i].Function.Arguments) != wantArgs[i] {
+			t.Fatalf("tool[%d].Arguments = %q, want %q", i, string(merged[i].Function.Arguments), wantArgs[i])
+		}
+	}
+	if len(lastChunk.Message.ToolCalls) != 3 {
+		t.Fatalf("final Done chunk should retain all 3 tool calls, got %d", len(lastChunk.Message.ToolCalls))
+	}
+
+	// Now send tool outputs back to the external server and verify matching tool_call_id & name.
+	err = srv.chatWithModel(context.Background(), ollama.ChatRequest{
+		Model: "ext-tools",
+		Messages: []ollama.ChatMessage{
+			{Role: "user", Content: "Run parallel tools"},
+			{Role: "assistant", ToolCalls: merged},
+			{Role: "tool", ToolName: "web_search", Content: "search res"},
+			{Role: "tool", ToolName: "web_fetch", Content: "fetch res"},
+			{Role: "tool", ToolName: "research_plan", Content: "plan res"},
+		},
+	}, func(ollama.ChatChunk) error { return nil })
+	if err != nil {
+		t.Fatalf("second chatWithModel failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(recordedReqs) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(recordedReqs))
+	}
+	msgs := recordedReqs[1].Messages
+	if len(msgs) != 5 {
+		t.Fatalf("expected 5 outbound messages, got %d", len(msgs))
+	}
+	asstCalls := msgs[1].ToolCalls
+	if len(asstCalls) != 3 {
+		t.Fatalf("expected 3 outbound assistant tool calls, got %d", len(asstCalls))
+	}
+	for i := 0; i < 3; i++ {
+		if asstCalls[i].ID == "" {
+			t.Fatalf("assistant tool_calls[%d].ID is empty", i)
+		}
+		toolMsg := msgs[2+i]
+		if toolMsg.Role != "tool" || toolMsg.ToolCallID != asstCalls[i].ID || toolMsg.Name != wantNames[i] {
+			t.Fatalf("toolMsg[%d] = {Role:%q Name:%q ToolCallID:%q}, want matching ID %q and name %q",
+				i, toolMsg.Role, toolMsg.Name, toolMsg.ToolCallID, asstCalls[i].ID, wantNames[i])
+		}
+	}
+}

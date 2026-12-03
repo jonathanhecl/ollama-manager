@@ -296,7 +296,7 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 				acc.Content += m.Content
 			}
 			if len(m.ToolCalls) > 0 {
-				acc.ToolCalls = m.ToolCalls
+				acc.ToolCalls = mergeStreamedToolCalls(acc.ToolCalls, m.ToolCalls)
 			}
 			send("chunk", ev)
 			return nil

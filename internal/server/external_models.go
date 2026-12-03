@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -443,10 +444,38 @@ type openAIStreamOptions struct {
 
 type openAIMessage struct {
 	Role             string           `json:"role"`
+	Name             string           `json:"name,omitempty"`
 	Content          any              `json:"content"` // string or []openAIContentPart
 	ReasoningContent string           `json:"reasoning_content,omitempty"`
 	ToolCalls        []openAIToolCall `json:"tool_calls,omitempty"`
 	ToolCallID       string           `json:"tool_call_id,omitempty"`
+}
+
+type pendingExtToolCall struct {
+	id   string
+	name string
+}
+
+func snapshotSortedToolCalls(acc map[int]*ollama.ToolCall) []ollama.ToolCall {
+	if len(acc) == 0 {
+		return nil
+	}
+	keys := make([]int, 0, len(acc))
+	for idx := range acc {
+		keys = append(keys, idx)
+	}
+	sort.Ints(keys)
+	out := make([]ollama.ToolCall, 0, len(keys))
+	for _, idx := range keys {
+		tc := acc[idx]
+		if tc == nil {
+			continue
+		}
+		cp := *tc
+		cp.Function.Arguments = append(json.RawMessage(nil), tc.Function.Arguments...)
+		out = append(out, cp)
+	}
+	return out
 }
 
 type openAIContentPart struct {
@@ -980,7 +1009,11 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 
 	// Translate messages
 	var openAIMsgs []openAIMessage
-	for _, m := range req.Messages {
+	var pendingToolCalls []pendingExtToolCall
+	for msgIdx, m := range req.Messages {
+		if m.Role == "user" {
+			pendingToolCalls = nil
+		}
 		var content any = m.Content
 		if len(m.Images) > 0 {
 			var parts []openAIContentPart
@@ -1002,9 +1035,16 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 
 		var toolCalls []openAIToolCall
 		for idx, tc := range m.ToolCalls {
+			callID := fmt.Sprintf("call_%d_%d", msgIdx, idx)
+			if m.Role == "assistant" {
+				pendingToolCalls = append(pendingToolCalls, pendingExtToolCall{
+					id:   callID,
+					name: tc.Function.Name,
+				})
+			}
 			toolCalls = append(toolCalls, openAIToolCall{
 				Index: idx,
-				ID:    tc.Function.Name + fmt.Sprintf("_%d", idx),
+				ID:    callID,
 				Type:  "function",
 				Function: openAIFunctionCall{
 					Name:      tc.Function.Name,
@@ -1013,11 +1053,35 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 			})
 		}
 
+		var toolCallID string
+		var msgName string
+		if m.Role == "tool" {
+			msgName = m.ToolName
+			matchIdx := -1
+			if m.ToolName != "" {
+				for idx, p := range pendingToolCalls {
+					if p.name == m.ToolName {
+						matchIdx = idx
+						break
+					}
+				}
+			}
+			if matchIdx == -1 && len(pendingToolCalls) > 0 {
+				matchIdx = 0
+			}
+			if matchIdx >= 0 {
+				toolCallID = pendingToolCalls[matchIdx].id
+				pendingToolCalls = append(pendingToolCalls[:matchIdx], pendingToolCalls[matchIdx+1:]...)
+			}
+		}
+
 		openAIMsgs = append(openAIMsgs, openAIMessage{
 			Role:             m.Role,
+			Name:             msgName,
 			Content:          content,
 			ReasoningContent: m.Thinking,
 			ToolCalls:        toolCalls,
+			ToolCallID:       toolCallID,
 		})
 	}
 
@@ -1266,24 +1330,26 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 
 		// Parse tool calls delta
 		var emittedToolCalls []ollama.ToolCall
-		for _, tc := range delta.ToolCalls {
-			idx := tc.Index
-			acc, exists := toolCallsAcc[idx]
-			if !exists {
-				acc = &ollama.ToolCall{
-					Type: "function",
+		if len(delta.ToolCalls) > 0 {
+			for _, tc := range delta.ToolCalls {
+				idx := tc.Index
+				acc, exists := toolCallsAcc[idx]
+				if !exists {
+					acc = &ollama.ToolCall{
+						Type: "function",
+					}
+					acc.Function.Name = tc.Function.Name
+					acc.Function.Index = idx
+					toolCallsAcc[idx] = acc
 				}
-				acc.Function.Name = tc.Function.Name
-				acc.Function.Index = idx
-				toolCallsAcc[idx] = acc
+				if tc.Function.Name != "" {
+					acc.Function.Name = tc.Function.Name
+				}
+				if tc.Function.Arguments != "" {
+					acc.Function.Arguments = append(acc.Function.Arguments, []byte(tc.Function.Arguments)...)
+				}
 			}
-			if tc.Function.Name != "" {
-				acc.Function.Name = tc.Function.Name
-			}
-			if tc.Function.Arguments != "" {
-				acc.Function.Arguments = append(acc.Function.Arguments, []byte(tc.Function.Arguments)...)
-			}
-			emittedToolCalls = append(emittedToolCalls, *acc)
+			emittedToolCalls = snapshotSortedToolCalls(toolCallsAcc)
 		}
 
 		outChunk := ollama.ChatChunk{
@@ -1348,6 +1414,10 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 		}
 	}
 
+	var finalToolCalls []ollama.ToolCall
+	if len(toolCallsAcc) > 0 {
+		finalToolCalls = snapshotSortedToolCalls(toolCallsAcc)
+	}
 	// Emit final done chunk
 	finalChunk := ollama.ChatChunk{
 		Model:           req.Model,
@@ -1355,6 +1425,9 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 		Done:            true,
 		PromptEvalCount: lastUsagePromptTokens,
 		EvalCount:       lastUsageCompletionTokens,
+		Message: ollama.ChatMessage{
+			ToolCalls: finalToolCalls,
+		},
 	}
 
 	return onChunk(finalChunk)

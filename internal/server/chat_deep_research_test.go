@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gense/ollama-manager/internal/ollama"
 )
@@ -889,5 +894,361 @@ func TestDeepResearchDomainAwareAuditorPrompt(t *testing.T) {
 	}
 	if !strings.Contains(auditDossier, "prose_words=") || !strings.Contains(auditDossier, "example_blocks=") {
 		t.Fatalf("auditor dossier missing article quality metrics: %s", auditDossier)
+	}
+}
+
+func TestDeepResearchStreamStallWatchdogRecovery(t *testing.T) {
+	origFirst := deepResearchFirstChunkTimeout
+	origIdle := deepResearchChunkIdleTimeout
+	origStalls := deepResearchMaxConsecutiveStalls
+	origDelays := deepResearchRetryDelays
+	t.Cleanup(func() {
+		deepResearchFirstChunkTimeout = origFirst
+		deepResearchChunkIdleTimeout = origIdle
+		deepResearchMaxConsecutiveStalls = origStalls
+		deepResearchRetryDelays = origDelays
+	})
+	deepResearchFirstChunkTimeout = 50 * time.Millisecond
+	deepResearchChunkIdleTimeout = 50 * time.Millisecond
+	deepResearchMaxConsecutiveStalls = 3
+	deepResearchRetryDelays = []time.Duration{5 * time.Millisecond}
+
+	const fetchURL = "http://93.184.216.34/watchdog"
+	pageText := "Watchdog recovery primary source text."
+
+	var mu sync.Mutex
+	mode := "recover"
+	reqNum := 0
+	var sawStreamStallCheckpoint bool
+
+	extSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req openAIChatRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		mu.Lock()
+		curMode := mode
+		reqNum++
+		curReq := reqNum
+		for _, m := range req.Messages {
+			if s, ok := m.Content.(string); ok && strings.Contains(s, "reason=stream_stall") {
+				sawStreamStallCheckpoint = true
+			}
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+
+		if curMode == "always_hang" {
+			// Hang before any chunk so watchdog cancels cleanly after max stalls.
+			<-r.Context().Done()
+			return
+		}
+
+		// Auditor call returns JSON verdict.
+		if len(req.Messages) > 0 {
+			if sysStr, ok := req.Messages[0].Content.(string); ok && strings.Contains(sysStr, "Research Auditor") {
+				fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"complete\\\":true,\\\"coverage_pct\\\":100,\\\"missing\\\":[],\\\"verdict\\\":\\\"ok\\\"}\"}}]}\n\n")
+				fmt.Fprintf(w, "data: [DONE]\n\n")
+				flusher.Flush()
+				return
+			}
+		}
+
+		if curReq == 1 {
+			// Emit 1 thinking chunk, then hang mid-stream to trigger chunk idle watchdog!
+			fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"starting analysis...\"}}]}\n\n")
+			flusher.Flush()
+			<-r.Context().Done()
+			return
+		}
+
+		if curReq == 2 {
+			// Emit TWO parallel tool calls streamed in pieces after stream_stall checkpoint recovery.
+			planArgs, _ := json.Marshal(map[string]any{
+				"steps": []map[string]any{
+					{"id": "s1", "title": "Fetch watchdog source", "kind": "research", "status": "done"},
+					{"id": "s2", "title": "Publish report", "kind": "write", "status": "done"},
+				},
+			})
+			fetchArgs, _ := json.Marshal(map[string]any{"url": fetchURL})
+			p0, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{
+					"index": 0,
+					"delta": map[string]any{
+						"tool_calls": []map[string]any{{
+							"index": 0, "id": "call_0", "type": "function",
+							"function": map[string]any{"name": "research_plan", "arguments": string(planArgs)},
+						}},
+					},
+				}},
+			})
+			p1, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{
+					"index": 0,
+					"delta": map[string]any{
+						"tool_calls": []map[string]any{{
+							"index": 1, "id": "call_1", "type": "function",
+							"function": map[string]any{"name": "web_fetch", "arguments": string(fetchArgs)},
+						}},
+					},
+				}},
+			})
+			fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", p0, p1)
+			flusher.Flush()
+			return
+		}
+
+		if curReq == 3 {
+			pubArgs, _ := json.Marshal(map[string]any{
+				"slug":     "watchdog-report",
+				"order":    1,
+				"title":    "Watchdog Recovery Report",
+				"markdown": testSubstantiveMarkdown(230, "[1]"),
+			})
+			p, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{
+					"index": 0,
+					"delta": map[string]any{
+						"tool_calls": []map[string]any{{
+							"index": 0, "id": "call_pub", "type": "function",
+							"function": map[string]any{"name": "research_publish_article", "arguments": string(pubArgs)},
+						}},
+					},
+				}},
+			})
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", p)
+			flusher.Flush()
+			return
+		}
+
+		if curReq == 4 {
+			finArgs, _ := json.Marshal(map[string]any{"summary": "Recovered from stalled stream and completed."})
+			p, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{
+					"index": 0,
+					"delta": map[string]any{
+						"tool_calls": []map[string]any{{
+							"index": 0, "id": "call_fin", "type": "function",
+							"function": map[string]any{"name": "finish_research", "arguments": string(finArgs)},
+						}},
+					},
+				}},
+			})
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", p)
+			flusher.Flush()
+			return
+		}
+
+		fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Completed cleanly after stream stall recovery.\"}}]}\n\ndata: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer extSrv.Close()
+
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+	baseTransport := http.DefaultTransport
+	stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
+	stubTransport := http.DefaultTransport
+	extURL, _ := url.Parse(extSrv.URL)
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if extURL != nil && r.URL.Host == extURL.Host {
+			return baseTransport.RoundTrip(r)
+		}
+		return stubTransport.RoundTrip(r)
+	})
+	if err := srv.externalModels.Register("ext-watchdog:latest", extSrv.URL, "k", []string{"completion", "tools"}, false); err != nil {
+		t.Fatalf("Register external model: %v", err)
+	}
+
+	// Part A: Mid-stream hang in round 1 triggers stream_stall checkpoint + parallel tool recovery.
+	sess := srv.chatSessions.Create("ext-watchdog:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Verify stream stall recovery and parallel tools", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got := srv.chatSessions.Get(sess.ID)
+	if got.Status != chatSessionIdle {
+		t.Fatalf("Part A status = %q, want idle", got.Status)
+	}
+	asst := got.Messages[len(got.Messages)-1]
+	if asst.Error != "" {
+		t.Fatalf("Part A unexpected error: %q", asst.Error)
+	}
+	if !sawStreamStallCheckpoint {
+		t.Fatal("expected runDeepResearchLoop to emit reason=stream_stall checkpoint after mid-stream hang")
+	}
+	st := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
+	if len(st.Goals) != 1 || st.Goals[0].Status != "completed" {
+		t.Fatalf("expected Goal #1 completed after stall recovery, got %+v", st.Goals)
+	}
+	if len(st.Sources) == 0 {
+		t.Fatal("expected parallel web_fetch call in recovered round to record verified source")
+	}
+
+	// Part B: Persistent hangs exceed deepResearchMaxConsecutiveStalls and fail explicitly without hanging forever.
+	mu.Lock()
+	mode = "always_hang"
+	mu.Unlock()
+
+	sessHang := srv.chatSessions.Create("ext-watchdog:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+	})
+	srv.chatSessions.AppendUser(sessHang.ID, "Persistent hang test", nil)
+	srv.runSessionTurn(context.Background(), sessHang.ID)
+
+	gotHang := srv.chatSessions.Get(sessHang.ID)
+	if gotHang.Status != chatSessionIdle {
+		t.Fatalf("Part B status = %q, want idle with recorded message error", gotHang.Status)
+	}
+	hangMsg := gotHang.Messages[len(gotHang.Messages)-1]
+	if !strings.Contains(hangMsg.Error, "stopped responding") {
+		t.Fatalf("expected explicit stream stall error message, got %q", hangMsg.Error)
+	}
+}
+
+func TestDeepResearchSkipsUnresponsiveWebsitesFast(t *testing.T) {
+	origTimeout := webFetchTimeout
+	webFetchTimeout = 60 * time.Millisecond
+	t.Cleanup(func() {
+		webFetchTimeout = origTimeout
+	})
+
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	origTransport := http.DefaultTransport
+	t.Cleanup(func() {
+		http.DefaultTransport = origTransport
+	})
+	fakeURL, _ := url.Parse(fake.srv.URL)
+
+	var transportMu sync.Mutex
+	pathHits := make(map[string]int)
+
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if fakeURL != nil && r.URL.Host == fakeURL.Host {
+			return origTransport.RoundTrip(r)
+		}
+		if r.URL.Hostname() == "93.184.216.34" {
+			transportMu.Lock()
+			pathHits[r.URL.Path]++
+			transportMu.Unlock()
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+		if r.URL.Hostname() == "93.184.216.35" {
+			transportMu.Lock()
+			pathHits[r.URL.Path]++
+			transportMu.Unlock()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     http.Header{"Content-Type": []string{"text/html"}},
+				Body:       io.NopCloser(strings.NewReader("<html><head><title>Healthy Source</title></head><body>Verified primary documentation body text.</body></html>")),
+				Request:    r,
+			}, nil
+		}
+		return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
+	})
+
+	var sawSkipSiteHint, sawURLSkip, sawHostSkip bool
+	steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Gather primary source", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Publish report", "kind": "write", "status": "done"},
+			},
+		}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/hang1"}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/hang1"}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/hang2"}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/hang3"}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.35/good"}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{
+			"slug": "healthy-article", "order": 1, "title": "Healthy Report", "markdown": testSubstantiveMarkdown(230, "[1]"),
+		}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Skipped dead sites and published healthy report."}},
+		{content: "Completed after skipping dead hosts."},
+	}
+	idx := 0
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		for _, m := range req.Messages {
+			if m.Role == "tool" {
+				if strings.Contains(m.Content, "[SKIP SITE]") {
+					sawSkipSiteHint = true
+				}
+				if strings.Contains(m.Content, "skipped unresponsive URL") {
+					sawURLSkip = true
+				}
+				if strings.Contains(m.Content, "skipped unresponsive site") {
+					sawHostSkip = true
+				}
+			}
+		}
+		if isAuditorRequest(req) {
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
+		}
+		if idx >= len(steps) {
+			return ragAgentChatStep{content: "done"}
+		}
+		s := steps[idx]
+		idx++
+		return s
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Research healthy source after dead sites", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got := srv.chatSessions.Get(sess.ID)
+	if got.Status != chatSessionIdle {
+		t.Fatalf("status = %q, want idle", got.Status)
+	}
+	asst := got.Messages[len(got.Messages)-1]
+	if asst.Error != "" {
+		t.Fatalf("unexpected error: %q", asst.Error)
+	}
+	transportMu.Lock()
+	h1 := pathHits["/hang1"]
+	h2 := pathHits["/hang2"]
+	h3 := pathHits["/hang3"]
+	good := pathHits["/good"]
+	transportMu.Unlock()
+
+	if h1 != 1 {
+		t.Fatalf("/hang1 transport hits = %d, want 1 (duplicate URL retry must skip immediately)", h1)
+	}
+	if h2 != 1 {
+		t.Fatalf("/hang2 transport hits = %d, want 1", h2)
+	}
+	if h3 != 0 {
+		t.Fatalf("/hang3 transport hits = %d, want 0 (unresponsive host must be auto-skipped after 2 failures)", h3)
+	}
+	if good != 1 {
+		t.Fatalf("/good transport hits = %d, want 1", good)
+	}
+	if !sawSkipSiteHint || !sawURLSkip || !sawHostSkip {
+		t.Fatalf("expected skip signals: hint=%t url=%t host=%t", sawSkipSiteHint, sawURLSkip, sawHostSkip)
+	}
+	st := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
+	if len(st.Goals) != 1 || st.Goals[0].Status != "completed" {
+		t.Fatalf("expected Goal #1 completed, got %+v", st.Goals)
 	}
 }

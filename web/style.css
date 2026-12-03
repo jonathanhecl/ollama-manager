@@ -3931,6 +3931,12 @@ button.chat-edit-attach-thumb-wrap:hover {
 .chat-view.deep-research-active #chat-input {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
+.chat-research-dock {
+  margin: 4px 0 6px;
+}
+.chat-research-dock .chat-research-card {
+  margin: 0;
+}
 .chat-research-card {
   margin: 0 0 10px;
   padding: 10px 12px;

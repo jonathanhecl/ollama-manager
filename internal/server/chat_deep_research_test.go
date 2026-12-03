@@ -218,6 +218,7 @@ func TestDeepResearchFullLifecycleAndAudit(t *testing.T) {
 		WebTools:     true,
 		Artifacts:    true,
 		DeepResearch: true,
+		NumCtxPct:    25,
 	})
 	if !srv.chatSessions.AppendUser(sess.ID, "Investigate Algorithm X and benchmark it in Python", nil) {
 		t.Fatal("AppendUser failed")
@@ -295,6 +296,7 @@ func TestDeepResearchMultiGoalContinuation(t *testing.T) {
 		WebTools:     true,
 		Artifacts:    true,
 		DeepResearch: true,
+		NumCtxPct:    25,
 	})
 
 	// Goal 1
@@ -614,6 +616,7 @@ func TestDeepResearchArticleQualityAndAppendSection(t *testing.T) {
 		WebTools:     true,
 		Artifacts:    true,
 		DeepResearch: true,
+		NumCtxPct:    25,
 	})
 	srv.chatSessions.AppendUser(sess.ID, "Write a Flux prompting guide", nil)
 	srv.runSessionTurn(context.Background(), sess.ID)
@@ -693,6 +696,7 @@ func TestDeepResearchKVCacheAndCheckpointRecovery(t *testing.T) {
 		WebTools:     true,
 		Artifacts:    true,
 		DeepResearch: true,
+		NumCtxPct:    25,
 	})
 	srv.chatSessions.AppendUser(sess.ID, "Investigate KV cache stability", nil)
 	srv.runSessionTurn(context.Background(), sess.ID)
@@ -776,6 +780,7 @@ func TestDeepResearchResumeInterruptedGoal(t *testing.T) {
 		WebTools:     true,
 		Artifacts:    true,
 		DeepResearch: true,
+		NumCtxPct:    25,
 	})
 	srv.chatSessions.AppendUser(sess.ID, "Original Goal", nil)
 	srv.runSessionTurn(context.Background(), sess.ID)
@@ -885,6 +890,7 @@ func TestDeepResearchDomainAwareAuditorPrompt(t *testing.T) {
 		WebTools:     true,
 		Artifacts:    true,
 		DeepResearch: true,
+		NumCtxPct:    25,
 	})
 	srv.chatSessions.AppendUser(sess.ID, "Research prompt engineering differences between Flux and Krea2", nil)
 	srv.runSessionTurn(context.Background(), sess.ID)
@@ -1213,6 +1219,7 @@ func TestDeepResearchSkipsUnresponsiveWebsitesFast(t *testing.T) {
 		WebTools:     true,
 		Artifacts:    true,
 		DeepResearch: true,
+		NumCtxPct:    25,
 	})
 	srv.chatSessions.AppendUser(sess.ID, "Research healthy source after dead sites", nil)
 	srv.runSessionTurn(context.Background(), sess.ID)
@@ -1250,5 +1257,286 @@ func TestDeepResearchSkipsUnresponsiveWebsitesFast(t *testing.T) {
 	st := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
 	if len(st.Goals) != 1 || st.Goals[0].Status != "completed" {
 		t.Fatalf("expected Goal #1 completed, got %+v", st.Goals)
+	}
+}
+
+func TestDeepResearchCheckpointPreservesUnreadToolResults(t *testing.T) {
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	const fetchURL = "http://93.184.216.34/sentinel-page"
+	pageText := "SENTINEL_WEB_CONTENT_XYZ verified details."
+	stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
+
+	bigChunk := strings.Repeat("A", 11500)
+	steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Write large note", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Fetch sentinel", "kind": "write", "status": "done"},
+			},
+		}},
+		{toolName: "write_file", toolArgs: map[string]any{"path": "notes/big1.txt", "content": bigChunk}},
+		{toolName: "read_file", toolArgs: map[string]any{"path": "notes/big1.txt"}},
+		{toolName: "read_file", toolArgs: map[string]any{"path": "notes/big1.txt"}},
+		{toolName: "read_file", toolArgs: map[string]any{"path": "notes/big1.txt"}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{
+			"slug": "sentinel-report", "order": 1, "title": "Sentinel Report", "markdown": testSubstantiveMarkdown(230, "[1]"),
+		}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Completed without amnesia."}},
+		{content: "All done cleanly."},
+	}
+
+	idx := 0
+	var sawCheckpointWithPreservedTool bool
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if isAuditorRequest(req) {
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
+		}
+		var hasCP, hasSentinel bool
+		for _, m := range req.Messages {
+			if m.Role == "user" && strings.Contains(m.Content, "WORKING MEMORY CHECKPOINT — reason=context_refresh") {
+				hasCP = true
+			}
+			if m.Role == "tool" && strings.Contains(m.Content, "SENTINEL_WEB_CONTENT_XYZ") {
+				hasSentinel = true
+			}
+		}
+		if hasCP && hasSentinel {
+			sawCheckpointWithPreservedTool = true
+		}
+		if idx >= len(steps) {
+			return ragAgentChatStep{content: "done"}
+		}
+		s := steps[idx]
+		idx++
+		return s
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+		NumCtxPct:    25,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Verify context refresh preserves latest web fetch", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got := srv.chatSessions.Get(sess.ID)
+	if got.Status != chatSessionIdle {
+		t.Fatalf("status = %q, want idle", got.Status)
+	}
+	asst := got.Messages[len(got.Messages)-1]
+	if asst.Error != "" {
+		t.Fatalf("unexpected error: %q", asst.Error)
+	}
+	if !sawCheckpointWithPreservedTool {
+		t.Fatal("expected context_refresh checkpoint to preserve the immediately preceding web_fetch tool result")
+	}
+}
+
+func TestDeepResearchWebHoardingPacingNudge(t *testing.T) {
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	const fetchURL = "http://93.184.216.34/hoard"
+	pageText := "Primary source paragraph."
+	stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
+
+	steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Research sources", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Publish report", "kind": "write", "status": "done"},
+			},
+		}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/p1"}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/p2"}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/p3"}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/p4"}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/p5"}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{
+			"slug": "pacing-report", "order": 1, "title": "Pacing Report", "markdown": testSubstantiveMarkdown(230, "[1]"),
+		}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Synthesized after pacing nudge."}},
+		{content: "Synthesized and finished."},
+	}
+
+	idx := 0
+	var sawPacingNudge bool
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		for _, m := range req.Messages {
+			if m.Role == "tool" && strings.Contains(m.Content, "[RESEARCH PACING]") {
+				sawPacingNudge = true
+			}
+		}
+		if isAuditorRequest(req) {
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
+		}
+		if idx >= len(steps) {
+			return ragAgentChatStep{content: "done"}
+		}
+		s := steps[idx]
+		idx++
+		return s
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+		NumCtxPct:    25,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Test web-hoarding pacing nudge", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got := srv.chatSessions.Get(sess.ID)
+	if got.Status != chatSessionIdle {
+		t.Fatalf("status = %q, want idle", got.Status)
+	}
+	asst := got.Messages[len(got.Messages)-1]
+	if asst.Error != "" {
+		t.Fatalf("unexpected error: %q", asst.Error)
+	}
+	if !sawPacingNudge {
+		t.Fatal("expected [RESEARCH PACING] nudge after 4+ consecutive web-only rounds")
+	}
+}
+
+func TestDeepResearchTimingPersistenceAndToolDurations(t *testing.T) {
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	origTransport := http.DefaultTransport
+	t.Cleanup(func() {
+		http.DefaultTransport = origTransport
+	})
+	fakeURL, _ := url.Parse(fake.srv.URL)
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if fakeURL != nil && r.URL.Host == fakeURL.Host {
+			return origTransport.RoundTrip(r)
+		}
+		if r.URL.Hostname() == "93.184.216.36" {
+			time.Sleep(18 * time.Millisecond)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     http.Header{"Content-Type": []string{"text/html"}},
+				Body:       io.NopCloser(strings.NewReader("<html><head><title>Timed Page</title></head><body>Timed source content.</body></html>")),
+				Request:    r,
+			}, nil
+		}
+		return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
+	})
+
+	// Turn 1: starts s1 in_progress, executes timed web_fetch (~18ms), then aborts prematurely after 12 no-tool responses.
+	turn1Steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Timed fetch step", "kind": "research", "status": "in_progress"},
+				{"id": "s2", "title": "Write timed report", "kind": "write", "status": "pending"},
+			},
+		}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.36/timed"}},
+	}
+	idx1 := 0
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if idx1 < len(turn1Steps) {
+			s := turn1Steps[idx1]
+			idx1++
+			return s
+		}
+		return ragAgentChatStep{content: "paused mid-turn"}
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+		NumCtxPct:    25,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Measure timings across turn 1 and resume", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got1 := srv.chatSessions.Get(sess.ID)
+	asst1 := got1.Messages[len(got1.Messages)-1]
+	var fetchDurMs int64
+	for _, entry := range asst1.ToolLog {
+		if entry.Name == "web_fetch" {
+			fetchDurMs = entry.DurationMs
+		}
+	}
+	if fetchDurMs < 10 {
+		t.Fatalf("expected persisted web_fetch ToolLog.DurationMs >= 10ms, got %d", fetchDurMs)
+	}
+	st1 := loadResearchState(filepath.Join("artifacts", asst1.ArtifactTS))
+	if len(st1.Goals) != 1 || st1.Goals[0].ElapsedMs < 10 {
+		t.Fatalf("expected Turn 1 Goal.ElapsedMs >= 10ms saved on interrupt, got %+v", st1.Goals)
+	}
+	turn1Elapsed := st1.Goals[0].ElapsedMs
+
+	// Turn 2: resume, finish steps, sleep slightly before closing s1 -> verifies cumulative Goal & Step ElapsedMs.
+	time.Sleep(10 * time.Millisecond)
+	turn2Steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Timed fetch step", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Write timed report", "kind": "write", "status": "done"},
+			},
+		}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{
+			"slug": "timed-report", "order": 1, "title": "Timed Report", "markdown": testSubstantiveMarkdown(230, "[1]"),
+		}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Completed timed run."}},
+		{content: "Done with timing telemetry."},
+	}
+	idx2 := 0
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if isAuditorRequest(req) {
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
+		}
+		if idx2 >= len(turn2Steps) {
+			return ragAgentChatStep{content: "done"}
+		}
+		s := turn2Steps[idx2]
+		idx2++
+		return s
+	}
+	fake.mu.Unlock()
+
+	srv.chatSessions.AppendUser(sess.ID, "continue", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got2 := srv.chatSessions.Get(sess.ID)
+	asst2 := got2.Messages[len(got2.Messages)-1]
+	if asst2.Error != "" {
+		t.Fatalf("turn 2 unexpected error: %q", asst2.Error)
+	}
+	st2 := loadResearchState(filepath.Join("artifacts", asst2.ArtifactTS))
+	if len(st2.Goals) != 1 || st2.Goals[0].Status != "completed" {
+		t.Fatalf("expected Goal #1 completed, got %+v", st2.Goals)
+	}
+	if st2.Goals[0].ElapsedMs <= turn1Elapsed {
+		t.Fatalf("expected cumulative Goal.ElapsedMs (%d) > turn 1 (%d)", st2.Goals[0].ElapsedMs, turn1Elapsed)
+	}
+	if st2.Goals[0].Steps[0].ElapsedMs < 15 {
+		t.Fatalf("expected completed step s1 ElapsedMs >= 15ms, got %d", st2.Goals[0].Steps[0].ElapsedMs)
+	}
+	if asst2.ResearchProgress == nil || asst2.ResearchProgress.ElapsedMs <= turn1Elapsed {
+		t.Fatalf("expected ResearchProgress.ElapsedMs > %d, got %+v", turn1Elapsed, asst2.ResearchProgress)
 	}
 }

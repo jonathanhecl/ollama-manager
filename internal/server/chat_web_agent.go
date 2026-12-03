@@ -361,6 +361,7 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 					s.comfyWorkflowLabelFor(s.comfyConfiguredWorkflowID(body.ComfyWorkflow), tc.Function.Arguments))
 			}
 			send("tool", startPayload)
+			toolStartedAt := time.Now()
 
 			var out string
 			var err error
@@ -418,7 +419,12 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 				toolMsg.Images = toolImages
 			}
 			msgs = append(msgs, toolMsg)
-			done := map[string]any{"phase": "done", "name": n, "ok": err == nil}
+			done := map[string]any{
+				"phase":       "done",
+				"name":        n,
+				"ok":          err == nil,
+				"duration_ms": time.Since(toolStartedAt).Milliseconds(),
+			}
 			if mcpSrv != "" {
 				done["mcp_server"] = mcpSrv
 			}

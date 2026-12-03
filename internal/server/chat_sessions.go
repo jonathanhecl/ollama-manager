@@ -68,6 +68,7 @@ type SessionToolEntry struct {
 	Error         string `json:"error,omitempty"`
 	ResultPreview string `json:"result_preview,omitempty"`
 	ResultRunes   int    `json:"result_runes,omitempty"`
+	DurationMs    int64  `json:"duration_ms,omitempty"`
 	Image         string `json:"image,omitempty"`
 	// Workflow, Prompt and Seed label a ComfyUI run so a restored session reads
 	// like the live one, and Media holds the stored files. Only Image is kept in
@@ -153,10 +154,11 @@ type SessionMessage struct {
 
 // ResearchProgressStep mirrors one step of a Deep Research goal checklist.
 type ResearchProgressStep struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Kind   string `json:"kind,omitempty"`
-	Status string `json:"status"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Kind      string `json:"kind,omitempty"`
+	Status    string `json:"status"`
+	ElapsedMs int64  `json:"elapsed_ms,omitempty"`
 }
 
 // ResearchProgress is the live/persisted progress snapshot emitted during Deep Research.
@@ -165,8 +167,11 @@ type ResearchProgress struct {
 	Depth            string                 `json:"depth,omitempty"`
 	Phase            string                 `json:"phase"`
 	CurrentStep      string                 `json:"current_step,omitempty"`
+	Activity         string                 `json:"activity,omitempty"`
 	Round            int                    `json:"round,omitempty"`
 	MaxRounds        int                    `json:"max_rounds,omitempty"`
+	ElapsedMs        int64                  `json:"elapsed_ms,omitempty"`
+	RoundElapsedMs   int64                  `json:"round_elapsed_ms,omitempty"`
 	StepsDone        int                    `json:"steps_done"`
 	StepsTotal       int                    `json:"steps_total"`
 	Steps            []ResearchProgressStep `json:"steps,omitempty"`

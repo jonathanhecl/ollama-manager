@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -25,9 +26,12 @@ const (
 	deepResearchRecentFullMsgs      = 8
 	deepResearchMaxPrematureStops   = 12
 	deepResearchMaxStallRounds      = 25
+	deepResearchMaxWebFetchRunes    = 6000
 	deepResearchStateRelPath        = ".research/state.json"
 	deepResearchAuditHeartbeatEvery = 10 * time.Second
 )
+
+var deepResearchWaitHeartbeatEvery = 15 * time.Second
 
 var deepResearchRetryDelays = []time.Duration{
 	2 * time.Second,
@@ -122,16 +126,20 @@ type researchGoal struct {
 	Summary          string         `json:"summary,omitempty"`
 	AuditPasses      int            `json:"audit_passes,omitempty"`
 	AuditNote        string         `json:"audit_note,omitempty"`
+	ElapsedMs        int64          `json:"elapsed_ms,omitempty"`
 	CreatedAt        string         `json:"created_at"`
 	CompletedAt      string         `json:"completed_at,omitempty"`
 }
 
 type researchStep struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Kind   string `json:"kind,omitempty"`
-	Status string `json:"status"`
-	Notes  string `json:"notes,omitempty"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Kind        string `json:"kind,omitempty"`
+	Status      string `json:"status"`
+	Notes       string `json:"notes,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	CompletedAt string `json:"completed_at,omitempty"`
+	ElapsedMs   int64  `json:"elapsed_ms,omitempty"`
 }
 
 type researchArticle struct {
@@ -715,6 +723,19 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 		return &state.Goals[len(state.Goals)-1]
 	}
+	var baseGoalElapsedMs int64
+	if g := activeGoal(); g != nil {
+		baseGoalElapsedMs = g.ElapsedMs
+	}
+	goalElapsedMs := func() int64 {
+		return baseGoalElapsedMs + time.Since(startedAt).Milliseconds()
+	}
+	defer func() {
+		if g := activeGoal(); g != nil {
+			g.ElapsedMs = goalElapsedMs()
+			_ = saveResearchState(artifactDir, state)
+		}
+	}()
 
 	artifactLoaded := false
 	if info, err := os.Stat(filepath.Join(artifactDir, "index.html")); err == nil && !info.IsDir() {
@@ -798,26 +819,32 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 
 	modelNumCtx := s.resolveDeepResearchNumCtx(ctx, body)
 	maxWorkingChars := int(float64(modelNumCtx) * 1.6)
-	if maxWorkingChars > 36000 {
-		maxWorkingChars = 36000
+	if maxWorkingChars > 48000 {
+		maxWorkingChars = 48000
 	}
-	if maxWorkingChars < 16000 {
-		maxWorkingChars = 16000
+	if maxWorkingChars < 24000 {
+		maxWorkingChars = 24000
 	}
 
-	emitProgress := func(phase string, round int) {
-		if rp := buildResearchProgressPayload(activeGoal(), state, profile, phase, round); rp != nil {
+	roundStartedAt := startedAt
+	emitProgress := func(phase string, round int, activity string) {
+		var roundElapsed int64
+		if round > 0 {
+			roundElapsed = time.Since(roundStartedAt).Milliseconds()
+		}
+		if rp := buildResearchProgressPayload(activeGoal(), state, profile, phase, round, activity, goalElapsedMs(), roundElapsed); rp != nil {
 			send("research_progress", rp)
 		}
 	}
 
-	emitProgress(inferResearchPhase(activeGoal(), state, false), 0)
+	emitProgress(inferResearchPhase(activeGoal(), state, false), 0, "Preparing research workspace...")
 
 	accComp := 0
 	var accEvalNS int64
 	researchCompleted := false
 	consecutiveNoToolRounds := 0
 	consecutiveStreamStalls := 0
+	consecutiveWebOnlyRounds := 0
 	roundsSinceProgress := 0
 	recentCallCounts := make(map[string]int)
 	failedFetchURLs := make(map[string]string)
@@ -829,11 +856,19 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			log.Printf("[deep-research] context cancelled at round %d", round)
 			return
 		}
+		roundStartedAt = time.Now()
 
-		if round > 0 && shouldCheckpointDeepResearch(msgs, maxWorkingChars) {
-			msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, round+1, "context_refresh")
+		if round > 0 {
+			msgs = compactDeepResearchMessages(msgs, modelNumCtx)
+			if shouldCheckpointDeepResearch(msgs, maxWorkingChars) {
+				msgs = checkpointDeepResearchPreservingLatestTools(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, round+1, "context_refresh", msgs)
+			}
 		}
-		emitProgress(inferResearchPhase(activeGoal(), state, researchCompleted), round+1)
+		curPhase := inferResearchPhase(activeGoal(), state, researchCompleted)
+		baseWaitRP := buildResearchProgressPayload(activeGoal(), state, profile, curPhase, round+1, "Waiting for model prefill...", goalElapsedMs(), 0)
+		if baseWaitRP != nil {
+			send("research_progress", baseWaitRP)
+		}
 
 		tools := make([]any, 0, 18)
 		tools = append(tools, deepResearchToolDefinitions()...)
@@ -874,10 +909,26 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		var acc ollama.ChatMessage
 		acc.Role = "assistant"
 		sentTools := make(map[int]*toolSentState)
+		firstChunkNotified := false
+		stopWaitHB := startPrefillWaitHeartbeat(ctx, func(d time.Duration) {
+			if baseWaitRP == nil {
+				return
+			}
+			rpCopy := *baseWaitRP
+			rpCopy.Activity = fmt.Sprintf("Waiting for model prefill (%ds)...", int(d.Seconds()))
+			rpCopy.ElapsedMs = baseWaitRP.ElapsedMs + d.Milliseconds()
+			rpCopy.RoundElapsedMs = baseWaitRP.RoundElapsedMs + d.Milliseconds()
+			send("research_progress", &rpCopy)
+		})
 
 		err := s.chatWithModelWithRetry(ctx, req, func(ev ollama.ChatChunk) error {
 			last = ev
 			m := ev.Message
+			if !firstChunkNotified && (m.Thinking != "" || m.Content != "" || len(m.ToolCalls) > 0) {
+				firstChunkNotified = true
+				stopWaitHB()
+				emitProgress(curPhase, round+1, "Model reasoning / drafting...")
+			}
 			if m.Thinking != "" {
 				acc.Thinking += m.Thinking
 			}
@@ -937,6 +988,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 					if !exists {
 						stateEntry = &toolSentState{name: name}
 						sentTools[slot] = stateEntry
+						emitProgress(curPhase, round+1, fmt.Sprintf("Preparing tool: %s...", name))
 						p := map[string]any{"phase": "generating", "name": name, "tool_index": slot}
 						if mcpSrv, mcpTool, ok := mcpTurn.LookupTool(name); ok {
 							p["mcp_server"] = mcpSrv
@@ -994,6 +1046,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			send("chunk", ev)
 			return nil
 		})
+		stopWaitHB()
 		if err != nil {
 			if errors.Is(err, errDeepResearchStreamStall) && ctx.Err() == nil {
 				consecutiveStreamStalls++
@@ -1002,14 +1055,14 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 					errMsg := fmt.Sprintf("deep research stalled: model stream stopped responding %d consecutive times with Goal #%d unfinished (%d/%d steps completed). Resume the session to continue from the saved state.",
 						consecutiveStreamStalls, activeGoal().ID, doneSteps, totalSteps)
 					log.Printf("[deep-research] %s", errMsg)
-					emitProgress(inferResearchPhase(activeGoal(), state, false), round+1)
+					emitProgress(inferResearchPhase(activeGoal(), state, false), round+1, "Stalled — saving state")
 					send("error", map[string]any{"error": errMsg})
 					return
 				}
 				log.Printf("[deep-research] stream stalled at round %d (%d/%d): %v; rebuilding checkpoint and retrying",
 					round+1, consecutiveStreamStalls, deepResearchMaxConsecutiveStalls, err)
+				emitProgress(curPhase, round+1, fmt.Sprintf("Stream stalled — rebuilding checkpoint (%d/%d)...", consecutiveStreamStalls, deepResearchMaxConsecutiveStalls))
 				msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, round+1, "stream_stall")
-				emitProgress(inferResearchPhase(activeGoal(), state, false), round+1)
 				continue
 			}
 			send("error", map[string]any{"error": err.Error()})
@@ -1061,26 +1114,36 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				errMsg := fmt.Sprintf("deep research stopped: model stopped calling tools for %d consecutive rounds with Goal #%d unfinished (%d/%d steps completed). Resume the session to continue from the saved state.",
 					consecutiveNoToolRounds, activeGoal().ID, doneSteps, totalSteps)
 				log.Printf("[deep-research] %s", errMsg)
-				emitProgress(inferResearchPhase(activeGoal(), state, false), round+1)
+				emitProgress(inferResearchPhase(activeGoal(), state, false), round+1, "Stopped — no tool calls")
 				send("error", map[string]any{"error": errMsg})
 				return
 			}
 
 			// Reset working memory to a crisp 3-message checkpoint focused on the next step/gap.
 			msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, round+1, "premature_stop")
-			emitProgress(inferResearchPhase(activeGoal(), state, false), round+1)
+			emitProgress(inferResearchPhase(activeGoal(), state, false), round+1, "Refocusing next research step...")
 			continue
 		}
 
 		consecutiveNoToolRounds = 0
 		roundProgress := false
 		auditRejectedThisRound := false
+		hadNonWebAction := false
+		hadWebAction := false
 
 		for tcIdx, tc := range assistant.ToolCalls {
 			n := tc.Function.Name
 			if n == "" {
 				continue
 			}
+			switch n {
+			case "research_plan", "research_publish_article", "research_append_section", "finish_research", "write_file", "replace_in_file", "exec":
+				hadNonWebAction = true
+			}
+			if isWebTool(n) {
+				hadWebAction = true
+			}
+			emitProgress(inferResearchPhase(activeGoal(), state, researchCompleted), round+1, describeDeepResearchToolActivity(n, tc.Function.Arguments))
 
 			mcpSrv, mcpTool, isMCP := mcpTurn.LookupTool(n)
 			startPayload := artifactToolStartPayload(n, tc.Function.Arguments)
@@ -1097,6 +1160,12 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			}
 			startPayload["tool_index"] = tcIdx
 			send("tool", startPayload)
+			toolStartedAt := time.Now()
+			if n == "finish_research" {
+				if g := activeGoal(); g != nil {
+					g.ElapsedMs = goalElapsedMs()
+				}
+			}
 
 			var out string
 			var toolErr error
@@ -1112,6 +1181,9 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 					ctx, sink, body, artifactDir, ts, state, activeGoal(), profile, &artifactLoaded, n, tc.Function.Arguments,
 					func(status string) {
 						send("tool", map[string]any{"phase": "running", "name": n, "run_status": status, "tool_index": tcIdx})
+						if n == "finish_research" && strings.TrimSpace(status) != "" {
+							send("research_progress", buildResearchProgressPayload(activeGoal(), state, profile, "auditing", round+1, status, goalElapsedMs(), time.Since(roundStartedAt).Milliseconds()))
+						}
 					},
 				)
 				if progressMade {
@@ -1199,7 +1271,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 						} else if toolErr == nil && !strings.HasPrefix(out, "Error:") {
 							out = s.recordDeepResearchWebSources(artifactDir, state, activeGoal(), n, tc.Function.Arguments, out)
 							roundProgress = true
-							emitProgress(inferResearchPhase(activeGoal(), state, researchCompleted), round+1)
+							emitProgress(inferResearchPhase(activeGoal(), state, researchCompleted), round+1, describeDeepResearchToolActivity(n, tc.Function.Arguments))
 						}
 					}
 				}
@@ -1239,7 +1311,11 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			}
 
 			if !(isRAGTool(n) && toolErr == nil) {
-				out = truncateRunes(out, maxToolResultRunes)
+				limit := maxToolResultRunes
+				if n == "web_fetch" && deepResearchMaxWebFetchRunes > 0 && deepResearchMaxWebFetchRunes < limit {
+					limit = deepResearchMaxWebFetchRunes
+				}
+				out = truncateRunes(out, limit)
 			}
 
 			toolMsg := ollama.ChatMessage{
@@ -1256,10 +1332,11 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			msgs = append(msgs, toolMsg)
 
 			done := map[string]any{
-				"phase":      "done",
-				"name":       n,
-				"ok":         toolErr == nil,
-				"tool_index": tcIdx,
+				"phase":       "done",
+				"name":        n,
+				"ok":          toolErr == nil,
+				"tool_index":  tcIdx,
+				"duration_ms": time.Since(toolStartedAt).Milliseconds(),
 			}
 			for _, field := range []string{"path", "command", "code", "artifact_name", "description"} {
 				if v, ok := startPayload[field]; ok && v != "" {
@@ -1288,6 +1365,19 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			send("tool", done)
 		}
 
+		if hadNonWebAction {
+			consecutiveWebOnlyRounds = 0
+		} else if hadWebAction {
+			consecutiveWebOnlyRounds++
+			if consecutiveWebOnlyRounds >= 4 && len(msgs) > 0 && msgs[len(msgs)-1].Role == "tool" {
+				msgs[len(msgs)-1].Content += fmt.Sprintf("\n\n[RESEARCH PACING]: You have run %d consecutive web search/fetch rounds (%d total sources gathered). STOP searching for now and SYNTHESIZE what you already read: update 'research_plan' (mark completed steps 'done') and write or expand your portal articles using 'research_append_section' or 'research_publish_article'.",
+					consecutiveWebOnlyRounds, len(state.Sources))
+			}
+			if consecutiveWebOnlyRounds >= 6 {
+				roundProgress = false
+			}
+		}
+
 		if roundProgress {
 			roundsSinceProgress = 0
 		} else {
@@ -1301,14 +1391,14 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			errMsg := fmt.Sprintf("deep research stalled: %d consecutive rounds without advancing plan, sources, or articles (%d/%d steps completed). Resume the session to continue from saved progress.",
 				roundsSinceProgress, doneSteps, totalSteps)
 			log.Printf("[deep-research] %s", errMsg)
-			emitProgress(inferResearchPhase(activeGoal(), state, false), round+1)
+			emitProgress(inferResearchPhase(activeGoal(), state, false), round+1, "Stalled — saving state")
 			send("error", map[string]any{"error": errMsg})
 			return
 		} else if roundsSinceProgress > 0 && roundsSinceProgress%5 == 0 {
 			msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, round+1, "stall_recovery")
 		}
 
-		emitProgress(inferResearchPhase(activeGoal(), state, researchCompleted), round+1)
+		emitProgress(inferResearchPhase(activeGoal(), state, researchCompleted), round+1, "Preparing next round...")
 	}
 }
 
@@ -1683,6 +1773,12 @@ func (s *Server) runDeepResearchTool(
 		if !ok || len(rawSteps) == 0 {
 			return "Error: 'steps' array with at least one step is required", false, false, false, nil
 		}
+		nowTime := time.Now().UTC()
+		nowStr := nowTime.Format(time.RFC3339Nano)
+		prevTiming := make(map[string]researchStep, len(activeGoal.Steps))
+		for _, st := range activeGoal.Steps {
+			prevTiming[st.ID] = st
+		}
 		replace, _ := m["replace"].(bool)
 		if replace {
 			activeGoal.Steps = nil
@@ -1713,6 +1809,26 @@ func (s *Server) runDeepResearchTool(
 			notes, _ := obj["notes"].(string)
 			notes = strings.TrimSpace(notes)
 
+			applyStepTiming := func(st *researchStep) {
+				if status == "in_progress" {
+					st.CompletedAt = ""
+					if st.StartedAt == "" {
+						st.StartedAt = nowStr
+					}
+				} else if status == "done" || status == "blocked" {
+					if st.CompletedAt == "" {
+						st.CompletedAt = nowStr
+						if st.StartedAt != "" {
+							if startedT, err := time.Parse(time.RFC3339Nano, st.StartedAt); err == nil {
+								if d := nowTime.Sub(startedT).Milliseconds(); d > 0 {
+									st.ElapsedMs += d
+								}
+							}
+						}
+					}
+				}
+			}
+
 			if existingIdx, found := byID[id]; found {
 				activeGoal.Steps[existingIdx].Title = title
 				if kind != "" {
@@ -1722,15 +1838,40 @@ func (s *Server) runDeepResearchTool(
 				if notes != "" {
 					activeGoal.Steps[existingIdx].Notes = notes
 				}
+				applyStepTiming(&activeGoal.Steps[existingIdx])
 			} else {
-				byID[id] = len(activeGoal.Steps)
-				activeGoal.Steps = append(activeGoal.Steps, researchStep{
+				newStep := researchStep{
 					ID:     id,
 					Title:  title,
 					Kind:   kind,
 					Status: status,
 					Notes:  notes,
-				})
+				}
+				if prev, hadPrev := prevTiming[id]; hadPrev {
+					newStep.StartedAt = prev.StartedAt
+					newStep.CompletedAt = prev.CompletedAt
+					newStep.ElapsedMs = prev.ElapsedMs
+				}
+				applyStepTiming(&newStep)
+				byID[id] = len(activeGoal.Steps)
+				activeGoal.Steps = append(activeGoal.Steps, newStep)
+			}
+		}
+		hasInProgress := false
+		for _, st := range activeGoal.Steps {
+			if st.Status == "in_progress" {
+				hasInProgress = true
+				break
+			}
+		}
+		if !hasInProgress {
+			for i := range activeGoal.Steps {
+				if activeGoal.Steps[i].Status == "pending" {
+					if activeGoal.Steps[i].StartedAt == "" {
+						activeGoal.Steps[i].StartedAt = nowStr
+					}
+					break
+				}
 			}
 		}
 		if len(activeGoal.Steps) == 0 {
@@ -1933,7 +2074,7 @@ func (s *Server) runDeepResearchTool(
 		}
 
 		if activeGoal.AuditPasses < profile.MaxAuditRejections {
-			sink.Send("research_progress", buildResearchProgressPayload(activeGoal, state, profile, "auditing", 0))
+			sink.Send("research_progress", buildResearchProgressPayload(activeGoal, state, profile, "auditing", 0, "Auditing 100% goal coverage...", activeGoal.ElapsedMs, 0))
 			stopHeartbeat := startAuditStatusHeartbeat(ctx, onStatus)
 			verdict, auditErr := s.auditDeepResearchGoal(ctx, body, state, activeGoal, profile, summary)
 			stopHeartbeat()
@@ -1974,7 +2115,7 @@ func (s *Server) runDeepResearchTool(
 			return "", false, false, false, err
 		}
 		emitArtifactPreviewUpdate(sink, ts, state, artifactLoaded)
-		sink.Send("research_progress", buildResearchProgressPayload(activeGoal, state, profile, "completed", 0))
+		sink.Send("research_progress", buildResearchProgressPayload(activeGoal, state, profile, "completed", 0, "", activeGoal.ElapsedMs, 0))
 		return fmt.Sprintf("Research Goal #%d verified and completed! Portal '%s' is live with %d article(s) and %d source(s). Now present a clear, well-structured final report to the user summarizing the findings and the portal sections.",
 			activeGoal.ID, state.PortalTitle, len(state.Articles), len(state.Sources)), true, true, false, nil
 	}
@@ -2002,13 +2143,49 @@ func emitArtifactPreviewUpdate(sink chatSink, ts string, state *researchState, a
 	}
 }
 
+func startPrefillWaitHeartbeat(ctx context.Context, onTick func(elapsed time.Duration)) func() {
+	if onTick == nil || deepResearchWaitHeartbeatEvery <= 0 {
+		return func() {}
+	}
+	done := make(chan struct{})
+	var stopOnce sync.Once
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		started := time.Now()
+		ticker := time.NewTicker(deepResearchWaitHeartbeatEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				onTick(time.Since(started))
+			}
+		}
+	}()
+	return func() {
+		stopOnce.Do(func() {
+			close(done)
+		})
+		wg.Wait()
+	}
+}
+
 func startAuditStatusHeartbeat(ctx context.Context, onStatus func(string)) func() {
 	if onStatus == nil {
 		return func() {}
 	}
 	onStatus("Auditing 100% goal coverage...")
 	done := make(chan struct{})
+	var stopOnce sync.Once
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		started := time.Now()
 		ticker := time.NewTicker(deepResearchAuditHeartbeatEvery)
 		defer ticker.Stop()
@@ -2025,28 +2202,81 @@ func startAuditStatusHeartbeat(ctx context.Context, onStatus func(string)) func(
 		}
 	}()
 	return func() {
-		close(done)
+		stopOnce.Do(func() {
+			close(done)
+		})
+		wg.Wait()
 	}
 }
 
-func buildResearchProgressPayload(goal *researchGoal, state *researchState, profile deepResearchProfile, phase string, round int) *ResearchProgress {
+func describeDeepResearchToolActivity(name string, rawArgs json.RawMessage) string {
+	m := parseToolArgs(rawArgs)
+	switch name {
+	case "web_search":
+		if q, _ := m["query"].(string); strings.TrimSpace(q) != "" {
+			return "Searching web: " + truncateToolPreview(strings.TrimSpace(q), 44)
+		}
+		return "Searching web..."
+	case "web_fetch":
+		if _, host := normalizeFetchTarget(rawArgs); host != "" {
+			return "Fetching " + host + "..."
+		}
+		return "Fetching web page..."
+	case "research_publish_article":
+		if slug, _ := m["slug"].(string); strings.TrimSpace(slug) != "" {
+			return "Publishing article: " + strings.TrimSpace(slug)
+		}
+		return "Publishing article..."
+	case "research_append_section":
+		if slug, _ := m["slug"].(string); strings.TrimSpace(slug) != "" {
+			return "Appending section to " + strings.TrimSpace(slug)
+		}
+		return "Appending article section..."
+	case "research_plan":
+		return "Updating research plan..."
+	case "finish_research":
+		return "Auditing 100% goal coverage..."
+	case "exec":
+		if cmd, _ := m["command"].(string); strings.TrimSpace(cmd) != "" {
+			return "Running command: " + truncateToolPreview(strings.TrimSpace(cmd), 40)
+		}
+		return "Running command..."
+	default:
+		return "Running " + name + "..."
+	}
+}
+
+func buildResearchProgressPayload(goal *researchGoal, state *researchState, profile deepResearchProfile, phase string, round int, activity string, elapsedMs, roundElapsedMs int64) *ResearchProgress {
 	if goal == nil {
 		return nil
 	}
+	if elapsedMs <= 0 && goal.ElapsedMs > 0 {
+		elapsedMs = goal.ElapsedMs
+	}
 	doneCount := 0
 	currentStep := ""
+	now := time.Now().UTC()
 	steps := make([]ResearchProgressStep, 0, len(goal.Steps))
 	for _, st := range goal.Steps {
+		stepElapsed := st.ElapsedMs
+		if (st.Status == "in_progress" || (st.Status == "pending" && currentStep == "")) && st.StartedAt != "" {
+			if startedT, err := time.Parse(time.RFC3339Nano, st.StartedAt); err == nil {
+				if d := now.Sub(startedT).Milliseconds(); d > 0 {
+					stepElapsed += d
+				}
+			}
+		}
 		if st.Status == "done" || st.Status == "blocked" {
 			doneCount++
 		} else if currentStep == "" && st.Status == "in_progress" {
 			currentStep = st.Title
 		}
 		steps = append(steps, ResearchProgressStep{
-			ID:     st.ID,
-			Title:  st.Title,
-			Kind:   st.Kind,
-			Status: st.Status,
+			ID:        st.ID,
+			Title:     st.Title,
+			Kind:      st.Kind,
+			Status:    st.Status,
+			ElapsedMs: stepElapsed,
 		})
 	}
 	if currentStep == "" {
@@ -2063,8 +2293,11 @@ func buildResearchProgressPayload(goal *researchGoal, state *researchState, prof
 		Depth:            depth,
 		Phase:            phase,
 		CurrentStep:      currentStep,
+		Activity:         strings.TrimSpace(activity),
 		Round:            round,
 		MaxRounds:        0, // unlimited / progress-driven
+		ElapsedMs:        elapsedMs,
+		RoundElapsedMs:   roundElapsedMs,
 		StepsDone:        doneCount,
 		StepsTotal:       len(goal.Steps),
 		Steps:            steps,
@@ -2424,7 +2657,7 @@ func estimateMessageRunes(m ollama.ChatMessage) int {
 }
 
 func shouldCheckpointDeepResearch(msgs []ollama.ChatMessage, maxWorkingChars int) bool {
-	if len(msgs) > 16 {
+	if len(msgs) > 26 {
 		return true
 	}
 	total := 0
@@ -2461,6 +2694,9 @@ func compactDeepResearchMessages(msgs []ollama.ChatMessage, numCtx int) []ollama
 	if anchorEnd > cutoff {
 		anchorEnd = cutoff
 	}
+	for cutoff > anchorEnd && cutoff < len(msgs) && msgs[cutoff].Role == "tool" {
+		cutoff--
+	}
 
 	out := make([]ollama.ChatMessage, len(msgs))
 	copy(out, msgs)
@@ -2484,6 +2720,40 @@ func compactDeepResearchMessages(msgs []ollama.ChatMessage, numCtx int) []ollama
 		}
 	}
 	return out
+}
+
+func checkpointDeepResearchPreservingLatestTools(baseSysPrompt, goalPrompt string, state *researchState, goal *researchGoal, profile deepResearchProfile, round int, reason string, prevMsgs []ollama.ChatMessage) []ollama.ChatMessage {
+	cp := buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, state, goal, profile, round, reason)
+	n := len(prevMsgs)
+	if n == 0 || prevMsgs[n-1].Role != "tool" {
+		return cp
+	}
+	tailStart := n - 1
+	for tailStart > 0 && prevMsgs[tailStart-1].Role == "tool" {
+		tailStart--
+	}
+	if tailStart > 0 && prevMsgs[tailStart-1].Role == "assistant" && len(prevMsgs[tailStart-1].ToolCalls) > 0 {
+		tailStart--
+	}
+	for i := tailStart; i < n; i++ {
+		m := prevMsgs[i]
+		if m.Thinking != "" {
+			m.Thinking = ""
+		}
+		if len(m.ToolCalls) > 0 {
+			tcs := make([]ollama.ToolCall, len(m.ToolCalls))
+			copy(tcs, m.ToolCalls)
+			for j := range tcs {
+				tcs[j].Function.Arguments = append(json.RawMessage(nil), m.ToolCalls[j].Function.Arguments...)
+			}
+			m.ToolCalls = tcs
+		}
+		if m.Role == "tool" && utf8.RuneCountInString(m.Content) > 4500 {
+			m.Content = truncateRunes(m.Content, 4500)
+		}
+		cp = append(cp, m)
+	}
+	return cp
 }
 
 func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt string, state *researchState, goal *researchGoal, profile deepResearchProfile, round int, reason string) []ollama.ChatMessage {

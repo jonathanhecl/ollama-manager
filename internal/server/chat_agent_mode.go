@@ -1051,6 +1051,7 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 			}
 			startPayload["tool_index"] = tcIdx
 			send("tool", startPayload)
+			toolStartedAt := time.Now()
 
 			var out string
 			var toolErr error
@@ -1283,10 +1284,11 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 			msgs = append(msgs, toolMsg)
 
 			done := map[string]any{
-				"phase":      "done",
-				"name":       n,
-				"ok":         toolErr == nil,
-				"tool_index": tcIdx,
+				"phase":       "done",
+				"name":        n,
+				"ok":          toolErr == nil,
+				"tool_index":  tcIdx,
+				"duration_ms": time.Since(toolStartedAt).Milliseconds(),
 			}
 			for _, field := range []string{"path", "command", "code", "artifact_name"} {
 				if v, ok := startPayload[field]; ok && v != "" {

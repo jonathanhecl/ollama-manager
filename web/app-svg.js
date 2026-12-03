@@ -3624,7 +3624,13 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
       : "";
     tail += `<div class="chat-tool-result-head">${meta}</div>${prev}`;
   }
-  return `<div class="chat-tool-line chat-tool-line--${st}"><span class="chat-tool-ic" aria-hidden="true">${icon}</span><div class="chat-tool-main"><span class="chat-tool-name">${titleText}${labelSuffix}</span>${detailHtml}${tail}</div>${(st === "running" || st === "generating") ? "<span class=\"chat-tool-pulse\" aria-hidden=\"true\"></span>" : ""}</div>`;
+  let durHtml = "";
+  if ((st === "ok" || st === "error") && Number(e.duration_ms) > 0) {
+    durHtml = `<span class="chat-tool-dur mono">${escapeHtml(formatMetaElapsed(e.duration_ms))}</span>`;
+  } else if (st === "running" && e._startedAt) {
+    durHtml = `<span class="chat-tool-dur chat-tool-dur--live mono" data-tool-started="${e._startedAt}">${escapeHtml(formatMetaElapsed(Math.max(0, Date.now() - e._startedAt)))}</span>`;
+  }
+  return `<div class="chat-tool-line chat-tool-line--${st}"><span class="chat-tool-ic" aria-hidden="true">${icon}</span><div class="chat-tool-main"><div class="chat-tool-head"><span class="chat-tool-name">${titleText}${labelSuffix}</span>${durHtml}</div>${detailHtml}${tail}</div>${(st === "running" || st === "generating") ? "<span class=\"chat-tool-pulse\" aria-hidden=\"true\"></span>" : ""}</div>`;
 }
 
 function renderAssistantToolLog(m) {
@@ -3722,13 +3728,28 @@ function renderResearchProgressCard(rp) {
   const done = Math.max(0, Number(rp.steps_done) || 0);
   const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : (phase === "completed" ? 100 : 10);
   const stats = [];
-  if (Number(rp.round) > 0) stats.push(t("chat.research.round", { n: rp.round }));
-  if (total > 0) stats.push(t("chat.research.steps", { done, total }));
-  if (Number(rp.sources_count) > 0) stats.push(t("chat.research.sources", { n: rp.sources_count }));
-  if (Number(rp.articles_count) > 0) stats.push(t("chat.research.articles", { n: rp.articles_count }));
-  if (Number(rp.experiments_count) > 0) stats.push(t("chat.research.experiments", { n: rp.experiments_count }));
+  const recvAt = phase !== "completed" && rp._receivedAt ? Number(rp._receivedAt) : 0;
+  const roundNum = Number(rp.round) || 0;
+  const roundMs = Number(rp.round_elapsed_ms) || 0;
+  if (roundNum > 0) {
+    const roundText = roundMs > 0
+      ? t("chat.research.round_time", { n: roundNum, time: formatMetaElapsed(roundMs) })
+      : t("chat.research.round", { n: roundNum });
+    stats.push(`<span data-research-round-base="${roundMs}" data-research-round-num="${roundNum}" data-research-round-received="${recvAt}">${escapeHtml(roundText)}</span>`);
+  }
+  if (total > 0) stats.push(`<span>${escapeHtml(t("chat.research.steps", { done, total }))}</span>`);
+  if (Number(rp.sources_count) > 0) stats.push(`<span>${escapeHtml(t("chat.research.sources", { n: rp.sources_count }))}</span>`);
+  if (Number(rp.articles_count) > 0) stats.push(`<span>${escapeHtml(t("chat.research.articles", { n: rp.articles_count }))}</span>`);
+  if (Number(rp.experiments_count) > 0) stats.push(`<span>${escapeHtml(t("chat.research.experiments", { n: rp.experiments_count }))}</span>`);
+  const totalMs = Number(rp.elapsed_ms) || 0;
+  if (totalMs > 0 || recvAt > 0) {
+    stats.push(`<span class="chat-research-total-time" data-research-total-base="${totalMs}" data-research-received="${recvAt}">${escapeHtml(t("chat.research.total_time", { time: formatMetaElapsed(totalMs) }))}</span>`);
+  }
   const currentStepHtml = rp.current_step && phase !== "completed"
     ? `<div class="chat-research-current-step">▸ ${escapeHtml(rp.current_step)}</div>`
+    : "";
+  const activityHtml = rp.activity && phase !== "completed"
+    ? `<div class="chat-research-activity"><span class="chat-research-activity-dot" aria-hidden="true"></span><span>${escapeHtml(rp.activity)}</span></div>`
     : "";
   const stepsList = Array.isArray(rp.steps) ? rp.steps : [];
   const detailsOpen = chatResearchStepsOpen !== null ? chatResearchStepsOpen : phase !== "completed";
@@ -3737,7 +3758,10 @@ function renderResearchProgressCard(rp) {
         <summary>${escapeHtml(t("chat.research.steps", { done, total }))}</summary>
         <ul>${stepsList.map((s) => {
           const ic = s.status === "done" ? "✓" : s.status === "in_progress" ? "◌" : s.status === "blocked" ? "!" : "○";
-          return `<li class="chat-research-step--${escapeHtml(s.status || "pending")}"><span class="chat-research-step-ic">${ic}</span><span>${escapeHtml(s.title || s.id)}</span></li>`;
+          const durSpan = Number(s.elapsed_ms) > 0
+            ? `<span class="chat-research-step-dur mono">${escapeHtml(formatMetaElapsed(s.elapsed_ms))}</span>`
+            : "";
+          return `<li class="chat-research-step--${escapeHtml(s.status || "pending")}"><span class="chat-research-step-ic">${ic}</span><span class="chat-research-step-title">${escapeHtml(s.title || s.id)}</span>${durSpan}</li>`;
         }).join("")}</ul>
       </details>`
     : "";
@@ -3754,8 +3778,9 @@ function renderResearchProgressCard(rp) {
       <span class="chat-research-head-badges">${depthPill}<span class="chat-research-phase">${escapeHtml(phaseLabel)}</span></span>
     </div>
     <div class="chat-research-bar"><div class="chat-research-bar-fill" style="width:${pct}%"></div></div>
-    ${stats.length ? `<div class="chat-research-stats mono">${stats.map((s) => `<span>${escapeHtml(s)}</span>`).join(" · ")}</div>` : ""}
+    ${stats.length ? `<div class="chat-research-stats mono">${stats.join(" · ")}</div>` : ""}
     ${currentStepHtml}
+    ${activityHtml}
     ${auditHtml}
     ${stepsHtml}
   </div>`;
@@ -4389,6 +4414,30 @@ function startStreamTicker(msg, turnStartedAt) {
     msg.elapsedMs = Math.max(0, Date.now() - turnStartedAt);
     updateLiveAssistantTPS(msg);
     updateStreamBar();
+    document.querySelectorAll(".chat-tool-dur--live[data-tool-started]").forEach((el) => {
+      const started = Number(el.dataset.toolStarted);
+      if (started > 0) {
+        el.textContent = formatMetaElapsed(Math.max(0, Date.now() - started));
+      }
+    });
+    const dock = document.getElementById("chat-research-dock");
+    if (dock) {
+      dock.querySelectorAll("[data-research-total-base]").forEach((el) => {
+        const base = Number(el.dataset.researchTotalBase) || 0;
+        const recv = Number(el.dataset.researchReceived) || 0;
+        if (recv > 0) {
+          el.textContent = t("chat.research.total_time", { time: formatMetaElapsed(base + Math.max(0, Date.now() - recv)) });
+        }
+      });
+      dock.querySelectorAll("[data-research-round-base]").forEach((el) => {
+        const base = Number(el.dataset.researchRoundBase) || 0;
+        const recv = Number(el.dataset.researchRoundReceived) || 0;
+        const n = Number(el.dataset.researchRoundNum) || 0;
+        if (recv > 0 && n > 0) {
+          el.textContent = t("chat.research.round_time", { n, time: formatMetaElapsed(base + Math.max(0, Date.now() - recv)) });
+        }
+      });
+    }
   }, 100);
 }
 
@@ -5442,6 +5491,12 @@ function updateStreamBar() {
       const bits = [];
       if (Number(rp.round) > 0) bits.push(`R${rp.round}`);
       if (Number(rp.steps_total) > 0) bits.push(`${Math.max(0, Number(rp.steps_done) || 0)}/${rp.steps_total}`);
+      const liveTotalMs = (Number(rp.elapsed_ms) || 0) + (rp._receivedAt && rp.phase !== "completed" ? Math.max(0, Date.now() - rp._receivedAt) : 0);
+      if (liveTotalMs > 0) bits.push(t("chat.research.total_time", { time: formatMetaElapsed(liveTotalMs) }));
+      if (rp.activity && rp.phase !== "completed") {
+        const act = String(rp.activity).trim();
+        bits.push(act.length > 44 ? `${act.slice(0, 41)}...` : act);
+      }
       if (bits.length) researchPrefix = `[${bits.join(" · ")}] `;
     }
     label.textContent = metrics ? `${t("chat.generating")} ${researchPrefix}${metrics}` : `${t("chat.generating")}${researchPrefix ? ` ${researchPrefix.trim()}` : ""}`;
@@ -5675,6 +5730,7 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
         const e = assistantMsg.toolLog[i];
         if (e.status === "generating" && sameToolSlot(e)) {
           e.status = "running";
+          e._startedAt = Date.now();
           e.query = data.query;
           e.url = data.url;
           e.max_results = data.max_results;
@@ -5707,6 +5763,7 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
           artifact_name: data.artifact_name,
           description: data.description,
           status: "running",
+          _startedAt: Date.now(),
         };
         assistantMsg.toolLog.push(entry);
         if (!assistantMsg.timeline) assistantMsg.timeline = [];
@@ -5733,6 +5790,7 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
           e.error = data.error || "";
           e.result_preview = data.result_preview || "";
           e.result_runes = data.result_runes;
+          e.duration_ms = Number(data.duration_ms) > 0 ? Number(data.duration_ms) : (e._startedAt ? Math.max(0, Date.now() - e._startedAt) : 0);
           if (data.path && !e.path) e.path = data.path;
           if (data.command && !e.command) e.command = data.command;
           if (data.code && !e.code) e.code = data.code;
@@ -5749,12 +5807,13 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
   } else if (event === "chunk") {
     const thinkDelta = data?.message?.thinking || "";
     const contentDelta = data?.message?.content || "";
-    if (thinkDelta || contentDelta) {
+    const hasToolDelta = Array.isArray(data?.message?.tool_calls) && data.message.tool_calls.length > 0;
+    if (thinkDelta || contentDelta || hasToolDelta) {
       assistantMsg._lastChunkAt = Date.now();
       if (!assistantMsg._firstTokenAt) {
         assistantMsg._firstTokenAt = Date.now();
       }
-      const chunkChars = (thinkDelta ? thinkDelta.length : 0) + (contentDelta ? contentDelta.length : 0);
+      const chunkChars = (thinkDelta ? thinkDelta.length : 0) + (contentDelta ? contentDelta.length : 0) + (hasToolDelta && !thinkDelta && !contentDelta ? 16 : 0);
       assistantMsg._charCount = (assistantMsg._charCount || 0) + chunkChars;
       assistantMsg._chunkCount = (assistantMsg._chunkCount || 0) + 1;
 
@@ -5809,7 +5868,7 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
     scheduleRenderChatMessages();
   } else if (event === "research_progress") {
     if (data && typeof data === "object") {
-      assistantMsg.researchProgress = data;
+      assistantMsg.researchProgress = { ...data, _receivedAt: Date.now() };
       updateStreamBar();
       scheduleRenderChatMessages();
     }

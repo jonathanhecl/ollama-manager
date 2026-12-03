@@ -1032,6 +1032,7 @@ type toolEvent struct {
 	Error         string `json:"error,omitempty"`
 	ResultPreview string `json:"result_preview,omitempty"`
 	ResultRunes   int    `json:"result_runes,omitempty"`
+	DurationMs    int64  `json:"duration_ms,omitempty"`
 	Image         string `json:"image,omitempty"`
 	// Media carries the stored ComfyUI outputs. Unlike Image it is paths, not
 	// bytes, so it is safe to persist in a file rewritten on every token.
@@ -1283,6 +1284,7 @@ func (k *sessionSink) applyToolLocked(payload any, msg *SessionMessage) {
 		Error:         ev.Error,
 		ResultPreview: ev.ResultPreview,
 		ResultRunes:   ev.ResultRunes,
+		DurationMs:    ev.DurationMs,
 		Image:         ev.Image,
 		Media:         ev.Media,
 		Workflow:      ev.Workflow,
@@ -1387,6 +1389,9 @@ func (k *sessionSink) applyToolLocked(payload any, msg *SessionMessage) {
 			tools[i].Error = ev.Error
 			tools[i].ResultPreview = ev.ResultPreview
 			tools[i].ResultRunes = ev.ResultRunes
+			if ev.DurationMs > 0 {
+				tools[i].DurationMs = ev.DurationMs
+			}
 			tools[i].Image = ev.Image
 			tools[i].RunStatus = ""
 			if ev.Path != "" && tools[i].Path == "" {

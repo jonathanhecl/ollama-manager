@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -486,7 +487,7 @@ func TestDeepResearchDepthProfiles(t *testing.T) {
 	p1 := "Source one content."
 	stubbedWebTransport(t, fake.srv.URL, u1, &p1)
 
-	deepBody := testSubstantiveMarkdown(480, "[1]")
+	deepBody := testSubstantiveMarkdown(700, "[1]")
 	steps := []ragAgentChatStep{
 		{toolName: "research_plan", toolArgs: map[string]any{
 			"portal_title": "Deep Mode Portal",
@@ -1851,5 +1852,269 @@ func TestArtifactSurgicalPatchFileAndLargeFileGuards(t *testing.T) {
 	// 4. Deep Research guard also blocks patch_file on index.html
 	if guard := checkDeepResearchIndexWriteGuard("patch_file", mustArgs(map[string]any{"path": "./index.html"})); guard == "" {
 		t.Fatal("expected checkDeepResearchIndexWriteGuard to block patch_file on index.html")
+	}
+}
+
+func TestDeepResearchExtractInlineCitationsAndPartialValidation(t *testing.T) {
+	tests := []struct {
+		name string
+		md   string
+		want []int
+	}{
+		{
+			name: "extracts valid prose citations and comma groups",
+			md:   "Flux uses dual encoders [1] while Krea2 uses LLM expansion [2, 5].",
+			want: []int{1, 2, 5},
+		},
+		{
+			name: "ignores fenced code blocks and inline backticks",
+			md: "Valid claim [1]. Inline code `tokens[77]` and `[512]` ignored.\n\n```python\nimg = generate(size=[1024, 1024], seed=[42])\n```\n\nAnother claim [3].",
+			want: []int{1, 3},
+		},
+		{
+			name: "ignores identifier indexing, zero-based coords, markdown links and ref links",
+			md:   "Array tokens[77], matrix arr[0][1], box [0, 512], link [1](https://example.com), ref [2][ref], footnote [1]: note. Keep [4].",
+			want: []int{4},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := extractInlineCitationIDs(tt.md)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("extractInlineCitationIDs() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	// Tool validation: valid [1] + stray [512] succeeds with CITATION NOTE and stores only [1];
+	// article citing ONLY invalid [99] is rejected.
+	srv := &Server{}
+	dir := t.TempDir()
+	ts := "test/ts"
+	state := &researchState{
+		PortalTitle: "Test",
+		Goals:       []researchGoal{{ID: 1, Status: "active"}},
+		Sources: []researchSource{
+			{ID: 1, URL: "https://example.com/1", Title: "Source 1", Domain: "example.com"},
+		},
+	}
+	goal := &state.Goals[0]
+	profile := deepResearchProfileFor("standard")
+	loaded := true
+
+	mustArgs := func(v any) json.RawMessage {
+		b, _ := json.Marshal(v)
+		return b
+	}
+
+	outMixed, _, progressMixed, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, chatRequestBody{}, dir, ts, state, goal, profile, &loaded,
+		"research_publish_article",
+		mustArgs(map[string]any{
+			"slug":     "mixed-cites",
+			"title":    "Mixed Citations",
+			"markdown": "## Overview\n\nGrounded claim [1] with stray bracket [512].",
+		}),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !progressMixed || strings.HasPrefix(outMixed, "Error:") {
+		t.Fatalf("expected mixed valid+stray citations to succeed, got: %s", outMixed)
+	}
+	if !strings.Contains(outMixed, "CITATION NOTE") {
+		t.Fatalf("expected CITATION NOTE warning, got: %s", outMixed)
+	}
+	if len(state.Articles) != 1 || !reflect.DeepEqual(state.Articles[0].Citations, []int{1}) {
+		t.Fatalf("expected only valid citation [1] stored, got %+v", state.Articles)
+	}
+
+	outAllBad, _, progressAllBad, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, chatRequestBody{}, dir, ts, state, goal, profile, &loaded,
+		"research_publish_article",
+		mustArgs(map[string]any{
+			"slug":     "all-bad",
+			"title":    "All Bad Citations",
+			"markdown": "## Overview\n\nFabricated claim [99].",
+		}),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if progressAllBad || !strings.HasPrefix(outAllBad, "Error:") {
+		t.Fatalf("expected all-invalid citations to be rejected, got: %s", outAllBad)
+	}
+
+	rendered := renderResearchPortalHTML(state)
+	if !strings.Contains(rendered, "sourceById.has(n)") {
+		t.Fatal("expected portal template to guard cite-pill rendering with sourceById.has(n)")
+	}
+}
+
+func TestDeepResearchSourcePersistenceAndReadTool(t *testing.T) {
+	srv := &Server{}
+	dir := t.TempDir()
+	ts := "test/src"
+	state := &researchState{
+		PortalTitle: "Source Persistence Test",
+		Goals:       []researchGoal{{ID: 1, Status: "active"}},
+	}
+	goal := &state.Goals[0]
+	profile := deepResearchProfileFor("standard")
+	loaded := true
+
+	filler := strings.Repeat("Spatial composition in diffusion models uses natural subject-action-environment ordering. ", 180)
+	lateMarker := "UNIQUE_LATE_ANCHOR_KREA2_PRESETS: Krea2 modular preset layer controls camera focal length and lighting coherence."
+	rawHTML := "<html><head><title>Krea2 Architecture</title></head><body>" +
+		"<nav>Global Nav Menu Home Pricing Login</nav>" +
+		"<main><article><h1>Krea2 Guide</h1><p>" + filler + "</p><p>" + lateMarker + "</p></article></main>" +
+		"<footer>Footer Copyright 2026</footer></body></html>"
+
+	_, extracted := extractVisibleText([]byte(rawHTML))
+	if strings.Contains(extracted, "Global Nav Menu") || strings.Contains(extracted, "Footer Copyright") {
+		t.Fatalf("expected boilerplate stripped before saving source, got: %s", truncateRunes(extracted, 300))
+	}
+	if !strings.Contains(extracted, lateMarker) {
+		t.Fatalf("expected late technical content preserved in extracted body")
+	}
+
+	fetchArgs, _ := json.Marshal(map[string]any{"url": "https://docs.example.org/krea2"})
+	recordedOut := srv.recordDeepResearchWebSources(dir, state, goal, "web_fetch", fetchArgs, "Title: Krea2 Architecture\n\n"+extracted)
+	if !strings.Contains(recordedOut, "research_read_source") {
+		t.Fatalf("expected web_fetch note mentioning research_read_source, got: %s", recordedOut)
+	}
+
+	savedBytes, err := os.ReadFile(researchSourceFilePath(dir, 1))
+	if err != nil {
+		t.Fatalf("expected persisted source file: %v", err)
+	}
+	if !strings.Contains(string(savedBytes), lateMarker) {
+		t.Fatalf("saved source file missing late technical marker")
+	}
+
+	// Query search finds late-page marker even though raw source is >16K chars.
+	queryArgs, _ := json.Marshal(map[string]any{"id": 1, "query": "modular preset focal length"})
+	qOut, _, _, _, err := srv.runDeepResearchTool(context.Background(), nopSink{}, chatRequestBody{}, dir, ts, state, goal, profile, &loaded, "research_read_source", queryArgs, nil)
+	if err != nil {
+		t.Fatalf("research_read_source query error: %v", err)
+	}
+	if !strings.Contains(qOut, "UNIQUE_LATE_ANCHOR_KREA2_PRESETS") {
+		t.Fatalf("expected query search to return late-page passage, got:\n%s", qOut)
+	}
+
+	// Offset pagination returns second slice cleanly.
+	pageArgs, _ := json.Marshal(map[string]any{"id": 1, "offset": 4000, "limit": 2000})
+	pOut, _, _, _, err := srv.runDeepResearchTool(context.Background(), nopSink{}, chatRequestBody{}, dir, ts, state, goal, profile, &loaded, "research_read_source", pageArgs, nil)
+	if err != nil {
+		t.Fatalf("research_read_source offset error: %v", err)
+	}
+	if !strings.Contains(pOut, "showing chars 4000..6000") {
+		t.Fatalf("expected paginated range header, got:\n%s", pOut)
+	}
+
+	// Checkpoint includes fetched source snippet + notes/*.md file listing.
+	_ = os.MkdirAll(filepath.Join(dir, "notes"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "notes", "krea2-findings.md"), []byte("notes"), 0o644)
+	cp := buildDeepResearchCheckpointMessages("sys", "goal", dir, state, goal, profile, 4, "context_refresh", "")
+	if len(cp) != 3 || !strings.Contains(cp[2].Content, "notes/krea2-findings.md") || !strings.Contains(cp[2].Content, "research_read_source") {
+		t.Fatalf("checkpoint missing notes listing or source read guidance:\n%s", cp[2].Content)
+	}
+}
+
+func TestDeepResearchWorkingMemoryScalingAndExternalCtx(t *testing.T) {
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	if err := srv.externalModels.Register("qwen-256k:latest", "http://127.0.0.1:9999/v1", "", []string{"completion", "tools"}, false); err != nil {
+		t.Fatalf("Register external model: %v", err)
+	}
+	srv.externalModels.SetContextLength("qwen-256k:latest", 262144)
+
+	gotCtx := srv.resolveDeepResearchNumCtx(context.Background(), chatRequestBody{Model: "qwen-256k:latest"})
+	if gotCtx != 262144 {
+		t.Fatalf("resolveDeepResearchNumCtx() = %d, want 262144", gotCtx)
+	}
+
+	maxChars, maxMsgs := computeDeepResearchWorkingBudget(gotCtx)
+	if maxChars != 240000 || maxMsgs != 80 {
+		t.Fatalf("computeDeepResearchWorkingBudget(262144) = (%d, %d), want (240000, 80)", maxChars, maxMsgs)
+	}
+
+	msgs := make([]ollama.ChatMessage, 30)
+	for i := range msgs {
+		msgs[i] = ollama.ChatMessage{Role: "user", Content: strings.Repeat("x", 2000)}
+	}
+	if shouldCheckpointDeepResearch(msgs, maxChars) {
+		t.Fatal("expected 30 msgs / 60K chars NOT to trigger checkpoint wipe on 240K working budget")
+	}
+}
+
+func TestDeepResearchMalformedJSONAndLengthFinishRecovery(t *testing.T) {
+	trunc := json.RawMessage(`{"slug":"article-2","title":"Partial","markdown":"truncated before closing quote`)
+	diag := diagnoseMalformedToolArgs(trunc)
+	if !strings.Contains(diag, "truncated or invalid JSON") || !strings.Contains(diag, "research_append_section") {
+		t.Fatalf("unexpected malformed args diagnostic: %s", diag)
+	}
+
+	srv := &Server{}
+	dir := t.TempDir()
+	state := &researchState{Goals: []researchGoal{{ID: 1, Status: "active"}}}
+	loaded := true
+	out, _, progress, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, chatRequestBody{}, dir, "t", state, &state.Goals[0],
+		deepResearchProfileFor("standard"), &loaded, "research_publish_article", trunc, nil,
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if progress || !strings.Contains(out, "truncated or invalid JSON") {
+		t.Fatalf("expected runDeepResearchTool to return truncation diagnostic, got: %s", out)
+	}
+
+	// Verify chatExternal propagates finish_reason="length" on finalChunk.DoneReason.
+	extSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\n")
+		fmt.Fprintf(w, "data: [DONE]\n\n")
+	}))
+	defer extSrv.Close()
+
+	origTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = origTransport })
+	http.DefaultTransport = http.DefaultTransport
+
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv2 := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+	if err := srv2.externalModels.Register("ext-len:latest", extSrv.URL, "", []string{"completion", "tools"}, false); err != nil {
+		t.Fatalf("Register external model: %v", err)
+	}
+
+	var doneReason string
+	err = srv2.chatWithModel(context.Background(), ollama.ChatRequest{
+		Model:    "ext-len:latest",
+		Stream:   true,
+		Messages: []ollama.ChatMessage{{Role: "user", Content: "hi"}},
+	}, func(ev ollama.ChatChunk) error {
+		if ev.Done {
+			doneReason = ev.DoneReason
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("chatWithModel error: %v", err)
+	}
+	if doneReason != "length" {
+		t.Fatalf("finalChunk.DoneReason = %q, want \"length\"", doneReason)
+	}
+
+	cp := buildDeepResearchCheckpointMessages("sys", "goal", dir, state, &state.Goals[0], deepResearchProfileFor("standard"), 3, "premature_stop", "Previous turn hit finish_reason=length")
+	if !strings.Contains(cp[2].Content, "LAST ISSUE / FAILURE TO AVOID REPEATING:") || !strings.Contains(cp[2].Content, "finish_reason=length") {
+		t.Fatalf("expected checkpoint to preserve lastFailureNote:\n%s", cp[2].Content)
 	}
 }

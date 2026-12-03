@@ -1423,6 +1423,7 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 		Model:           req.Model,
 		CreatedAt:       time.Now().UTC(),
 		Done:            true,
+		DoneReason:      lastFinishReason,
 		PromptEvalCount: lastUsagePromptTokens,
 		EvalCount:       lastUsageCompletionTokens,
 		Message: ollama.ChatMessage{

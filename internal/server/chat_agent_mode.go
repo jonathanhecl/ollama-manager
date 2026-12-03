@@ -1903,6 +1903,15 @@ func toolUsageGuide(name string) string {
 		return "\n\nCorrect usage of 'research_get_article':\n" +
 			"- Required Arguments:\n" +
 			"  * 'slug': string (existing article slug)"
+	case "research_read_source":
+		return "\n\nCorrect usage of 'research_read_source':\n" +
+			"- Description: Read or search the full saved text of a previously fetched Source Ledger entry.\n" +
+			"- Required Arguments:\n" +
+			"  * 'id': integer (Source Ledger ID)\n" +
+			"- Optional Arguments:\n" +
+			"  * 'query': string (keywords to search inside the saved source)\n" +
+			"  * 'offset': integer (rune offset, ignored when query is set)\n" +
+			"  * 'limit': integer (max runes to return, default 10000)"
 	case "finish_research":
 		return "\n\nCorrect usage of 'finish_research':\n" +
 			"- Required Arguments:\n" +

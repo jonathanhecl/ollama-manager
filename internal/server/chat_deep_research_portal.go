@@ -267,11 +267,13 @@ a:hover { text-decoration: underline; }
     out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
     out = out.replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, function (_, grp) {
-      const nums = grp.split(",").map((x) => parseInt(x.trim(), 10)).filter((n) => n > 0);
-      if (!nums.length) return "[" + grp + "]";
+      const nums = grp.split(",").map((x) => parseInt(x.trim(), 10));
+      if (!nums.length || nums.some((n) => !Number.isFinite(n) || n <= 0 || !sourceById.has(n))) {
+        return "[" + grp + "]";
+      }
       return nums.map((n) => {
         const src = sourceById.get(n);
-        const title = src ? esc(src.title + " — " + src.url) : ("Source #" + n);
+        const title = esc(src.title + " — " + src.url);
         return '<a class="cite-pill" href="#src-' + n + '" data-cite="' + n + '" title="' + title + '">[' + n + "]</a>";
       }).join("");
     });

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,8 @@ const (
 	deepResearchRecentFullMsgs      = 8
 	deepResearchMaxPrematureStops   = 12
 	deepResearchMaxStallRounds      = 25
-	deepResearchMaxWebFetchRunes    = 6000
+	deepResearchMaxWebFetchRunes    = 14000
+	deepResearchMaxSavedSourceRunes = 40000
 	deepResearchStateRelPath        = ".research/state.json"
 	deepResearchAuditHeartbeatEvery = 10 * time.Second
 )
@@ -40,8 +42,8 @@ var deepResearchRetryDelays = []time.Duration{
 }
 
 var (
-	deepResearchFirstChunkTimeout    = 3 * time.Minute
-	deepResearchChunkIdleTimeout     = 90 * time.Second
+	deepResearchFirstChunkTimeout    = 5 * time.Minute
+	deepResearchChunkIdleTimeout     = 4 * time.Minute
 	deepResearchMaxConsecutiveStalls = 4
 	errDeepResearchStreamStall       = errors.New("model stream stalled")
 )
@@ -77,8 +79,8 @@ func deepResearchProfileFor(raw string) deepResearchProfile {
 			MinSteps:              4,
 			MinArticles:           3,
 			MinEvidence:           3,
-			MinWordsPerArticle:    450,
-			MinHeadingsPerArticle: 2,
+			MinWordsPerArticle:    650,
+			MinHeadingsPerArticle: 3,
 			RequireFetchedOrExec:  true,
 		}
 	case "exhaustive":
@@ -88,8 +90,8 @@ func deepResearchProfileFor(raw string) deepResearchProfile {
 			MinSteps:              6,
 			MinArticles:           5,
 			MinEvidence:           6,
-			MinWordsPerArticle:    750,
-			MinHeadingsPerArticle: 3,
+			MinWordsPerArticle:    1100,
+			MinHeadingsPerArticle: 4,
 			RequireFetchedOrExec:  true,
 		}
 	default:
@@ -197,6 +199,7 @@ type articleQualityMetrics struct {
 
 var (
 	reInlineCitationGroup = regexp.MustCompile(`\[(\d+(?:\s*,\s*\d+)*)\]`)
+	reInlineCodeSpan      = regexp.MustCompile("``[^`\\n]+``|`[^`\\n]+`")
 	reListItemPrefix      = regexp.MustCompile(`^(?:\d+\.\s*|•\s*)`)
 	reSlugUnsafe          = regexp.MustCompile(`[^a-z0-9-]+`)
 	reThinkTagBlock       = regexp.MustCompile(`(?is)<think>.*?</think>`)
@@ -356,7 +359,7 @@ func saveResearchState(artifactDir string, st *researchState) error {
 
 func isDeepResearchTool(name string) bool {
 	switch name {
-	case "research_plan", "research_publish_article", "research_append_section", "research_edit_section", "research_get_article", "research_status", "finish_research":
+	case "research_plan", "research_publish_article", "research_append_section", "research_edit_section", "research_get_article", "research_read_source", "research_status", "finish_research":
 		return true
 	default:
 		return false
@@ -516,6 +519,23 @@ func deepResearchToolDefinitions() []any {
 		map[string]any{
 			"type": "function",
 			"function": map[string]any{
+				"name":        "research_read_source",
+				"description": "Read or search the full persisted text of a previously fetched Source Ledger entry (.research/sources/<id>.md). Use this before authoring articles to extract exact mechanisms, specs, numbers, quotes, and examples without relying on memory.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"id"},
+					"properties": map[string]any{
+						"id":     map[string]any{"type": "integer", "description": "Source Ledger ID to read"},
+						"query":  map[string]any{"type": "string", "description": "Optional keyword or phrase to search inside the saved source; returns matching passages with surrounding context"},
+						"offset": map[string]any{"type": "integer", "description": "Optional rune offset into the saved source (default 0, ignored when query is set)"},
+						"limit":  map[string]any{"type": "integer", "description": "Optional max runes to return (default 10000, max 16000)"},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
 				"name":        "research_status",
 				"description": "Inspect the current Deep Research state: active goal, checklist, published articles with word/section counts, executed experiments, and verified Source Ledger IDs.",
 				"parameters": map[string]any{
@@ -572,6 +592,13 @@ func deepResearchToolStartPayload(name string, args json.RawMessage) map[string]
 	case "research_get_article":
 		if slug, _ := m["slug"].(string); strings.TrimSpace(slug) != "" {
 			p["path"] = slug
+		}
+	case "research_read_source":
+		if id := int(numFromAny(m["id"])); id > 0 {
+			p["path"] = fmt.Sprintf("source#%d", id)
+		}
+		if q, _ := m["query"].(string); strings.TrimSpace(q) != "" {
+			p["query"] = truncateToolPreview(strings.TrimSpace(q), 80)
 		}
 	case "finish_research":
 		if sum, _ := m["summary"].(string); strings.TrimSpace(sum) != "" {
@@ -636,6 +663,8 @@ MANDATORY RESEARCH PROTOCOL:
 2. **Investigate & Cross-Check (Web Research)**:
    - Use 'web_search' with varied queries to find primary documentation, papers, guides, or authoritative sources.
    - Use 'web_fetch' on key URLs—do NOT rely solely on search snippets.
+   - Every 'web_fetch' automatically saves its full cleaned text to '.research/sources/<id>.md'. Before authoring or expanding an article, call 'research_read_source(id=N, query="...")' on key fetched sources so you extract exact mechanisms, specs, numbers, quotes, and examples rather than writing from vague memory.
+   - Prefer **interleaved research-and-authoring**: research one sub-topic cluster (3–6 fetched sources), immediately publish or expand its dedicated portal article while details are fresh, then move to the next sub-topic cluster—do NOT hoard dozens of sources before writing.
    - If a site times out, returns HTTP 403/404/429/5xx, or blocks access, NEVER retry or wait on it—immediately skip it and move on to the next candidate URL or an alternative search query.
    - Cross-check important claims across at least 2 independent sources and explicitly highlight consensus, caveats, or contradictions.
    - Every search/fetch automatically records verified IDs in the Source Ledger ([1], [2], ...). Cite ONLY real Source Ledger IDs using [N] notation; NEVER invent URLs or citation numbers.
@@ -645,21 +674,22 @@ MANDATORY RESEARCH PROTOCOL:
    - If the Goal is conceptual, documentation, design, or prompt-engineering research, focus on primary documentation, comparative matrices, concrete annotated examples/templates, and failure modes—do NOT invent unnecessary dummy code benchmarks.
 
 4. **Substantive Incremental Authoring ('research_publish_article' + 'research_append_section' + 'research_edit_section')**:
-   - NEVER publish empty outlines or lists of bare headings. Every article MUST contain deep technical explanations, step-by-step reasoning, concrete annotated examples (code blocks, prompt templates, or worked scenarios), comparison tables, pitfalls/anti-patterns, and [N] citations.
-   - Build and edit articles incrementally without overflowing or rewriting whole files:
-     1) Create the article foundation with 'research_publish_article'.
-     2) Add new sections incrementally with 'research_append_section'.
-     3) Edit or expand one existing section quickly with 'research_edit_section' (use 'research_get_article' if you need to check exact section headings).
+   - NEVER publish empty outlines, high-level bullet summaries, or lists of bare headings. Every article MUST explain *why* and *how* with deep technical prose, step-by-step reasoning, concrete annotated examples (code blocks, prompt templates, or worked scenarios), comparison tables, pitfalls/anti-patterns, and [N] citations grounded in fetched sources.
+   - **CRITICAL ONE-TOOL-PER-PUBLISHING-TURN RULE**: NEVER call multiple 'research_publish_article' calls in parallel in the same turn, and NEVER dump a massive 2,000-word article in a single tool call (that causes JSON truncation or stream timeouts). Publish ONE article at a time incrementally:
+     1) Call 'research_read_source' on 2–4 key fetched sources for that article to pull exact technical facts, parameters, and examples.
+     2) Create the article foundation with 'research_publish_article' (introduction + 1–2 substantive sections, ~400–600 words).
+     3) Expand incrementally with 1–3 calls to 'research_append_section' (~350–500 words each) covering deep mechanics, worked examples/templates/code, comparative matrices, and failure modes/anti-patterns.
+     4) Edit or refine one existing section surgically with 'research_edit_section' (use 'research_get_article' if you need to check exact section headings).
    - Keep working notes in 'notes/*.md' (using 'write_file', 'append_to_file', or 'patch_file') so your working memory stays clean. Do NOT use 'replace_in_file' on large files — use 'patch_file' or 'research_edit_section' / 'research_append_section' instead.
    - DO NOT hand-write 'index.html' with 'write_file'—the server compiles 'index.html' automatically whenever you publish, append, or edit sections.
 
 5. **100%% Completion Gate ('finish_research')**:
    - Do NOT stop early or reply in chat without calling 'finish_research'. Any text-only turn before 'finish_research' passes will be rejected and sent back to you.
-   - When you call 'finish_research', deterministic quality gates (step completion, article word/prose/section depth, citations, primary evidence) and a strict Domain-Aware Auditor verify 100%% coverage. If gaps remain, address every gap (using 'research_edit_section', 'research_append_section', 'web_fetch', etc.) and call 'finish_research' again.
+   - When you call 'finish_research', deterministic quality gates (step completion, article word/prose/section depth, citations, primary evidence) and a strict Domain-Aware Auditor verify 100%% coverage. If gaps remain, address every gap (using 'research_read_source', 'research_edit_section', 'research_append_section', 'web_fetch', etc.) and call 'finish_research' again.
    - Only AFTER 'finish_research' succeeds, write a crisp executive summary in chat pointing to the published portal articles and key findings.
 
 AVAILABLE TOOLS:
-- Research lifecycle: 'research_plan', 'research_publish_article', 'research_append_section', 'research_edit_section', 'research_get_article', 'research_status', 'finish_research'
+- Research lifecycle: 'research_plan', 'research_publish_article', 'research_append_section', 'research_edit_section', 'research_get_article', 'research_read_source', 'research_status', 'finish_research'
 - Internet: 'web_search', 'web_fetch'
 - Workspace: 'write_file', 'patch_file', 'replace_in_file' (small files only), 'append_to_file', 'read_file', 'list_dir', 'exec' (never use cd to host paths; all paths relative to '.')%s
 %s`, goalID, goalPrompt, depthGuide, visionLine, priorSummary.String())
@@ -831,8 +861,9 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	}
 
 	var msgs []ollama.ChatMessage
+	lastFailureNote := ""
 	if resumedGoal {
-		msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, 0, "resume")
+		msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, 0, "resume", lastFailureNote)
 	} else {
 		msgs = make([]ollama.ChatMessage, 0, len(filteredMessages)+1)
 		msgs = append(msgs, ollama.ChatMessage{Role: "system", Content: baseSysPrompt})
@@ -840,13 +871,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	}
 
 	modelNumCtx := s.resolveDeepResearchNumCtx(ctx, body)
-	maxWorkingChars := int(float64(modelNumCtx) * 1.6)
-	if maxWorkingChars > 48000 {
-		maxWorkingChars = 48000
-	}
-	if maxWorkingChars < 24000 {
-		maxWorkingChars = 24000
-	}
+	maxWorkingChars, _ := computeDeepResearchWorkingBudget(modelNumCtx)
 
 	roundStartedAt := startedAt
 	emitProgress := func(phase string, round int, activity string) {
@@ -883,7 +908,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		if round > 0 {
 			msgs = compactDeepResearchMessages(msgs, modelNumCtx)
 			if shouldCheckpointDeepResearch(msgs, maxWorkingChars) {
-				msgs = checkpointDeepResearchPreservingLatestTools(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, round+1, "context_refresh", msgs)
+				msgs = checkpointDeepResearchPreservingLatestTools(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "context_refresh", lastFailureNote, msgs)
 			}
 		}
 		curPhase := inferResearchPhase(activeGoal(), state, researchCompleted)
@@ -1084,7 +1109,8 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				log.Printf("[deep-research] stream stalled at round %d (%d/%d): %v; rebuilding checkpoint and retrying",
 					round+1, consecutiveStreamStalls, deepResearchMaxConsecutiveStalls, err)
 				emitProgress(curPhase, round+1, fmt.Sprintf("Stream stalled — rebuilding checkpoint (%d/%d)...", consecutiveStreamStalls, deepResearchMaxConsecutiveStalls))
-				msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, round+1, "stream_stall")
+				lastFailureNote = "Previous model stream stalled mid-generation (likely while generating a very large tool call or multiple articles at once). Emit ONLY ONE compact tool call per turn: publish a 400-600 word foundation with 'research_publish_article', then add sections one at a time with 'research_append_section'."
+				msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stream_stall", lastFailureNote)
 				continue
 			}
 			send("error", map[string]any{"error": err.Error()})
@@ -1141,8 +1167,14 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				return
 			}
 
+			if strings.EqualFold(strings.TrimSpace(last.DoneReason), "length") {
+				lastFailureNote = "Previous turn hit the output token limit (finish_reason=length) before completing its tool call. Keep each turn concise and emit ONLY ONE tool call (one article foundation or one 'research_append_section' call)."
+			} else if lastFailureNote == "" {
+				lastFailureNote = "Previous turn emitted plain text without any tool call. Call a concrete tool now instead of narrating what you plan to do."
+			}
+
 			// Reset working memory to a crisp 3-message checkpoint focused on the next step/gap.
-			msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, round+1, "premature_stop")
+			msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "premature_stop", lastFailureNote)
 			emitProgress(inferResearchPhase(activeGoal(), state, false), round+1, "Refocusing next research step...")
 			continue
 		}
@@ -1152,6 +1184,8 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		auditRejectedThisRound := false
 		hadNonWebAction := false
 		hadWebAction := false
+		hadToolErrorThisRound := false
+		hadReadOnlyResearchLookup := false
 
 		for tcIdx, tc := range assistant.ToolCalls {
 			n := tc.Function.Name
@@ -1321,9 +1355,13 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				out = "Error: " + toolErr.Error()
 			}
 			if toolErr != nil || strings.HasPrefix(out, "Error:") {
+				hadToolErrorThisRound = true
+				lastFailureNote = fmt.Sprintf("Tool %q failed: %s", n, truncateToolPreview(strings.TrimSpace(out), 350))
 				if guide := toolUsageGuide(n); guide != "" {
 					out += guide
 				}
+			} else if n == "research_read_source" || n == "research_get_article" || n == "read_file" {
+				hadReadOnlyResearchLookup = true
 			}
 
 			sig := canonicalToolCallSignature(n, tc.Function.Arguments)
@@ -1334,8 +1372,10 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 
 			if !(isRAGTool(n) && toolErr == nil) {
 				limit := maxToolResultRunes
-				if n == "web_fetch" && deepResearchMaxWebFetchRunes > 0 && deepResearchMaxWebFetchRunes < limit {
+				if n == "web_fetch" && deepResearchMaxWebFetchRunes > 0 {
 					limit = deepResearchMaxWebFetchRunes
+				} else if n == "research_read_source" {
+					limit = 16500
 				}
 				out = truncateRunes(out, limit)
 			}
@@ -1402,12 +1442,15 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 
 		if roundProgress {
 			roundsSinceProgress = 0
+			if !hadToolErrorThisRound {
+				lastFailureNote = ""
+			}
 		} else {
 			roundsSinceProgress++
 		}
 
 		if auditRejectedThisRound && !researchCompleted {
-			msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, round+1, "audit_feedback")
+			msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "audit_feedback", lastFailureNote)
 		} else if roundsSinceProgress >= deepResearchMaxStallRounds {
 			doneSteps, totalSteps := countResearchStepProgress(activeGoal())
 			errMsg := fmt.Sprintf("deep research stalled: %d consecutive rounds without advancing plan, sources, or articles (%d/%d steps completed). Resume the session to continue from saved progress.",
@@ -1417,7 +1460,11 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			send("error", map[string]any{"error": errMsg})
 			return
 		} else if roundsSinceProgress > 0 && roundsSinceProgress%5 == 0 {
-			msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, state, activeGoal(), profile, round+1, "stall_recovery")
+			if hadReadOnlyResearchLookup {
+				msgs = checkpointDeepResearchPreservingLatestTools(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stall_recovery", lastFailureNote, msgs)
+			} else {
+				msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stall_recovery", lastFailureNote)
+			}
 		}
 
 		emitProgress(inferResearchPhase(activeGoal(), state, researchCompleted), round+1, "Preparing next round...")
@@ -1765,6 +1812,17 @@ func firstOpenResearchStep(goal *researchGoal) *researchStep {
 	return nil
 }
 
+func diagnoseMalformedToolArgs(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	if parseToolArgs(raw) != nil {
+		return ""
+	}
+	return fmt.Sprintf("Error: tool call arguments were truncated or invalid JSON (%d bytes). Do NOT write multiple articles or huge bodies in a single turn. Call ONE tool per turn: create a compact article foundation with 'research_publish_article' (~400-600 words), then expand one section per turn with 'research_append_section'.", len(raw))
+}
+
 func (s *Server) runDeepResearchTool(
 	ctx context.Context,
 	sink chatSink,
@@ -1779,6 +1837,9 @@ func (s *Server) runDeepResearchTool(
 	rawArgs json.RawMessage,
 	onStatus func(string),
 ) (out string, completedNow bool, progressMade bool, auditRejected bool, err error) {
+	if msg := diagnoseMalformedToolArgs(rawArgs); msg != "" {
+		return msg, false, false, false, nil
+	}
 	m := parseToolArgs(rawArgs)
 	switch name {
 	case "research_plan":
@@ -1931,10 +1992,11 @@ func (s *Server) runDeepResearchTool(
 		summary = strings.TrimSpace(summary)
 		order := int(numFromAny(m["order"]))
 
-		citations := mergeResearchCitations(parseIntSliceAny(m["citations"]), extractInlineCitationIDs(markdown))
-		if invalid := findInvalidCitations(citations, state.Sources); len(invalid) > 0 {
+		rawCites := mergeResearchCitations(parseIntSliceAny(m["citations"]), extractInlineCitationIDs(markdown))
+		citations, invalidCites := partitionCitations(rawCites, state.Sources)
+		if len(invalidCites) > 0 && len(citations) == 0 && len(state.Sources) > 0 {
 			return fmt.Sprintf("Error: article cites non-existent Source Ledger ID(s) %v. Valid source IDs: %s. Only cite sources returned by web_search/web_fetch.",
-				invalid, formatValidSourceRange(state.Sources)), false, false, false, nil
+				invalidCites, formatValidSourceRange(state.Sources)), false, false, false, nil
 		}
 
 		benchmarks := parseResearchBenchmarks(m["benchmarks"])
@@ -2006,6 +2068,10 @@ func (s *Server) runDeepResearchTool(
 			resp += fmt.Sprintf("\n\nDRAFT WARNING: Depth %q requires >= %d words and >= %d subsections per article (this draft has %d words, %d sections). Call 'research_append_section' on slug %q to add detailed explanations, concrete examples, caveats, and [N] citations.",
 				profile.Level, profile.MinWordsPerArticle, profile.MinHeadingsPerArticle, q.TotalWords, q.HeadingCount, slug)
 		}
+		if len(invalidCites) > 0 && len(citations) > 0 {
+			resp += fmt.Sprintf("\n\nCITATION NOTE: Ignored out-of-range bracketed reference(s) %v (valid Source Ledger IDs: %s). Only valid citations %v were linked; if any ignored number was meant to be a citation, fix it with 'research_edit_section'.",
+				invalidCites, formatValidSourceRange(state.Sources), citations)
+		}
 		return resp, false, true, false, nil
 
 	case "research_append_section":
@@ -2036,10 +2102,11 @@ func (s *Server) runDeepResearchTool(
 			return fmt.Sprintf("Error: article %q not found. Existing slugs: %v", slug, slugs), false, false, false, nil
 		}
 
-		newCites := mergeResearchCitations(parseIntSliceAny(m["citations"]), extractInlineCitationIDs(markdown))
-		if invalid := findInvalidCitations(newCites, state.Sources); len(invalid) > 0 {
+		rawCites := mergeResearchCitations(parseIntSliceAny(m["citations"]), extractInlineCitationIDs(markdown))
+		newCites, invalidCites := partitionCitations(rawCites, state.Sources)
+		if len(invalidCites) > 0 && len(newCites) == 0 && len(state.Sources) > 0 {
 			return fmt.Sprintf("Error: section cites non-existent Source Ledger ID(s) %v. Valid source IDs: %s.",
-				invalid, formatValidSourceRange(state.Sources)), false, false, false, nil
+				invalidCites, formatValidSourceRange(state.Sources)), false, false, false, nil
 		}
 
 		art := &state.Articles[idx]
@@ -2061,6 +2128,10 @@ func (s *Server) runDeepResearchTool(
 		q := analyzeArticleQuality(art.Markdown)
 		resp := fmt.Sprintf("Appended section %q to %q (%s). Totals: words=%d/%d, prose_words=%d, sections=%d/%d, examples=%d, citations=%d.",
 			heading, art.Title, art.Slug, q.TotalWords, profile.MinWordsPerArticle, q.ProseWords, q.HeadingCount, profile.MinHeadingsPerArticle, q.ExampleBlocks, len(art.Citations))
+		if len(invalidCites) > 0 && len(newCites) > 0 {
+			resp += fmt.Sprintf("\n\nCITATION NOTE: Ignored out-of-range bracketed reference(s) %v (valid Source Ledger IDs: %s). Only valid citations %v were linked; if any ignored number was meant to be a citation, fix it with 'research_edit_section'.",
+				invalidCites, formatValidSourceRange(state.Sources), newCites)
+		}
 		return resp, false, true, false, nil
 
 	case "research_edit_section":
@@ -2091,10 +2162,11 @@ func (s *Server) runDeepResearchTool(
 			return fmt.Sprintf("Error: article %q not found. Existing slugs: %v", slug, slugs), false, false, false, nil
 		}
 
-		newCites := mergeResearchCitations(parseIntSliceAny(m["citations"]), extractInlineCitationIDs(markdown))
-		if invalid := findInvalidCitations(newCites, state.Sources); len(invalid) > 0 {
+		rawCites := mergeResearchCitations(parseIntSliceAny(m["citations"]), extractInlineCitationIDs(markdown))
+		newCites, invalidCites := partitionCitations(rawCites, state.Sources)
+		if len(invalidCites) > 0 && len(newCites) == 0 && len(state.Sources) > 0 {
 			return fmt.Sprintf("Error: section cites non-existent Source Ledger ID(s) %v. Valid source IDs: %s.",
-				invalid, formatValidSourceRange(state.Sources)), false, false, false, nil
+				invalidCites, formatValidSourceRange(state.Sources)), false, false, false, nil
 		}
 
 		art := &state.Articles[idx]
@@ -2125,6 +2197,10 @@ func (s *Server) runDeepResearchTool(
 			resp += fmt.Sprintf("\n\nDRAFT WARNING: Depth %q requires >= %d words and >= %d subsections per article (currently %d words, %d sections). Expand remaining sections with 'research_append_section' or 'research_edit_section'.",
 				profile.Level, profile.MinWordsPerArticle, profile.MinHeadingsPerArticle, q.TotalWords, q.HeadingCount)
 		}
+		if len(invalidCites) > 0 && len(newCites) > 0 {
+			resp += fmt.Sprintf("\n\nCITATION NOTE: Ignored out-of-range bracketed reference(s) %v (valid Source Ledger IDs: %s). Only valid citations %v were linked; if any ignored number was meant to be a citation, fix it with 'research_edit_section'.",
+				invalidCites, formatValidSourceRange(state.Sources), newCites)
+		}
 		return resp, false, true, false, nil
 
 	case "research_get_article":
@@ -2141,6 +2217,68 @@ func (s *Server) runDeepResearchTool(
 			}
 		}
 		return fmt.Sprintf("Error: article %q not found", slug), false, false, false, nil
+
+	case "research_read_source":
+		id := int(numFromAny(m["id"]))
+		if id <= 0 {
+			return "Error: 'id' (positive integer Source Ledger ID) is required for research_read_source", false, false, false, nil
+		}
+		var foundSrc *researchSource
+		for i := range state.Sources {
+			if state.Sources[i].ID == id {
+				foundSrc = &state.Sources[i]
+				break
+			}
+		}
+		if foundSrc == nil {
+			return fmt.Sprintf("Error: Source Ledger ID [%d] not found. Valid source IDs: %s.", id, formatValidSourceRange(state.Sources)), false, false, false, nil
+		}
+		limit := int(numFromAny(m["limit"]))
+		if limit <= 0 {
+			limit = 10000
+		}
+		if limit < 1000 {
+			limit = 1000
+		}
+		if limit > 16000 {
+			limit = 16000
+		}
+		offset := int(numFromAny(m["offset"]))
+		if offset < 0 {
+			offset = 0
+		}
+		query, _ := m["query"].(string)
+		query = strings.TrimSpace(query)
+
+		rawBytes, readErr := os.ReadFile(researchSourceFilePath(artifactDir, id))
+		if readErr != nil {
+			return fmt.Sprintf("Source [%d]: %s (%s)\nFetched: %t\nSnippet: %s\n\nFull text is not saved on disk (it was only recorded from search snippets). Call 'web_fetch' with url=%q if you need the full page.",
+				foundSrc.ID, foundSrc.Title, foundSrc.URL, foundSrc.Fetched, foundSrc.Snippet, foundSrc.URL), false, false, false, nil
+		}
+		fullText := string(rawBytes)
+		totalRunes := utf8.RuneCountInString(fullText)
+		if query != "" {
+			excerpts := extractSourceQueryExcerpts(fullText, query, limit)
+			return fmt.Sprintf("Source [%d] (%s) — query=%q (total saved: %d chars):\n\n%s",
+				foundSrc.ID, foundSrc.URL, query, totalRunes, excerpts), false, false, false, nil
+		}
+		runes := []rune(fullText)
+		if offset >= len(runes) {
+			return fmt.Sprintf("Source [%d] (%s) has %d chars; requested offset=%d is past the end.",
+				foundSrc.ID, foundSrc.URL, len(runes), offset), false, false, false, nil
+		}
+		end := offset + limit
+		if end > len(runes) {
+			end = len(runes)
+		}
+		slice := string(runes[offset:end])
+		header := fmt.Sprintf("Source [%d] (%s) — showing chars %d..%d of %d:\n\n",
+			foundSrc.ID, foundSrc.URL, offset, end, len(runes))
+		if end < len(runes) {
+			slice += fmt.Sprintf("\n\n[Truncated at %d/%d chars — call research_read_source(id=%d, offset=%d) for more or pass query=\"...\"]",
+				end, len(runes), foundSrc.ID, end)
+		}
+		return header + slice, false, false, false, nil
 
 	case "research_status":
 		return formatResearchStatusReport(state, activeGoal, profile), false, false, false, nil
@@ -2330,6 +2468,15 @@ func describeDeepResearchToolActivity(name string, rawArgs json.RawMessage) stri
 		return "Editing article section..."
 	case "research_plan":
 		return "Updating research plan..."
+	case "research_read_source":
+		id := int(numFromAny(m["id"]))
+		if q, _ := m["query"].(string); strings.TrimSpace(q) != "" && id > 0 {
+			return fmt.Sprintf("Searching source #%d: %s", id, truncateToolPreview(strings.TrimSpace(q), 36))
+		}
+		if id > 0 {
+			return fmt.Sprintf("Reading saved source #%d...", id)
+		}
+		return "Reading saved source..."
 	case "finish_research":
 		return "Auditing 100% goal coverage..."
 	case "patch_file":
@@ -2519,7 +2666,7 @@ DOMAIN CLASSIFICATION RULE (CRITICAL):
 - If (A): Verify that candidate implementations were actually executed and measured with 'exec' rather than guessed.
 
 QUALITY RULE:
-- Reject ("complete": false) if articles read like bare outlines/title lists, lack concrete examples/mechanisms, ignore parts of the USER GOAL, or lack verified citations when web facts are needed.
+- Reject ("complete": false) if articles read like bare outlines/title lists or high-level summaries that repeat generalities instead of synthesizing concrete technical details, parameters, examples, and caveats from the fetched sources, ignore parts of the USER GOAL, or lack verified citations when web facts are needed.
 - Approve ("complete": true) only when the content is genuinely detailed, practical, well-cited, and covers 100% of the USER GOAL.`
 	switch profile.Level {
 	case "deep":
@@ -2564,10 +2711,10 @@ QUALITY RULE:
 
 func auditArticleExcerpt(markdown string) string {
 	r := []rune(markdown)
-	if len(r) <= 2400 {
+	if len(r) <= 4500 {
 		return markdown
 	}
-	return string(r[:1600]) + "\n...(middle omitted)...\n" + string(r[len(r)-800:])
+	return string(r[:3000]) + "\n...(middle omitted)...\n" + string(r[len(r)-1500:])
 }
 
 func parseResearchAuditVerdict(raw string) (researchAuditVerdict, bool) {
@@ -2700,21 +2847,175 @@ func (s *Server) recordDeepResearchWebSources(artifactDir string, state *researc
 		if strings.HasPrefix(output, "Title:") {
 			if idx := strings.IndexByte(output, '\n'); idx > 0 {
 				title = strings.TrimSpace(strings.TrimPrefix(output[:idx], "Title:"))
-				snippet = truncateToolPreview(strings.TrimSpace(output[idx+1:]), 220)
+				snippet = truncateToolPreview(strings.TrimSpace(output[idx+1:]), 450)
 			}
 		}
 		if snippet == "" {
-			snippet = truncateToolPreview(output, 220)
+			snippet = truncateToolPreview(output, 450)
 		}
 		if id := upsert(u, title, "web_fetch", true, snippet); id > 0 {
 			if activeGoal != nil {
 				activeGoal.FetchedSourceIDs = appendUniqueInt(activeGoal.FetchedSourceIDs, id)
 			}
+			savedTitle := title
+			if savedTitle == "" {
+				savedTitle = state.Sources[id-1].Title
+			}
+			savedRunes := saveDeepResearchFetchedSource(artifactDir, id, state.Sources[id-1].URL, savedTitle, now, output)
 			_ = saveResearchState(artifactDir, state)
+			if savedRunes > 0 {
+				return output + fmt.Sprintf("\n\n[Source Ledger ID: [%d] (verified fetched; full text saved: %d chars — call 'research_read_source' with id=%d anytime to re-read or search) — cite as [%d]]", id, savedRunes, id, id)
+			}
 			return output + fmt.Sprintf("\n\n[Source Ledger ID: [%d] (verified fetched) — cite as [%d]]", id, id)
 		}
 	}
 	return output
+}
+
+func researchSourceFilePath(artifactDir string, id int) string {
+	return filepath.Join(artifactDir, ".research", "sources", fmt.Sprintf("%d.md", id))
+}
+
+func saveDeepResearchFetchedSource(artifactDir string, id int, rawURL, title, accessedAt, rawOutput string) int {
+	if strings.TrimSpace(artifactDir) == "" || id <= 0 {
+		return 0
+	}
+	body := strings.TrimSpace(rawOutput)
+	if strings.HasPrefix(body, "Title:") {
+		if idx := strings.IndexByte(body, '\n'); idx >= 0 {
+			body = strings.TrimSpace(body[idx+1:])
+		}
+	}
+	body = truncateRunes(body, deepResearchMaxSavedSourceRunes)
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "# Source [%d]: %s\nURL: %s\nAccessed: %s\n\n%s\n", id, title, rawURL, accessedAt, body)
+	content := sb.String()
+
+	target := researchSourceFilePath(artifactDir, id)
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		log.Printf("[deep-research] mkdir sources dir failed: %v", err)
+		return 0
+	}
+	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		log.Printf("[deep-research] save source [%d] failed: %v", id, err)
+		return 0
+	}
+	return utf8.RuneCountInString(content)
+}
+
+func extractSourceQueryExcerpts(text, query string, maxRunes int) string {
+	if maxRunes <= 0 {
+		maxRunes = 10000
+	}
+	rawTerms := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	var terms []string
+	seenTerm := make(map[string]bool)
+	for _, t := range rawTerms {
+		if utf8.RuneCountInString(t) > 2 && !seenTerm[t] {
+			seenTerm[t] = true
+			terms = append(terms, t)
+		}
+	}
+	if len(terms) == 0 {
+		for _, t := range rawTerms {
+			if t != "" && !seenTerm[t] {
+				seenTerm[t] = true
+				terms = append(terms, t)
+			}
+		}
+	}
+
+	normText := strings.ReplaceAll(text, "\r\n", "\n")
+	chunks := strings.Split(normText, "\n\n")
+	if len(chunks) <= 2 {
+		chunks = strings.Split(normText, "\n")
+	}
+
+	type scoredChunk struct {
+		idx   int
+		score int
+	}
+	var scored []scoredChunk
+	if len(terms) > 0 {
+		for i, ch := range chunks {
+			low := strings.ToLower(ch)
+			distinct := 0
+			hits := 0
+			for _, term := range terms {
+				if c := strings.Count(low, term); c > 0 {
+					distinct++
+					hits += c
+				}
+			}
+			if distinct > 0 {
+				scored = append(scored, scoredChunk{idx: i, score: distinct*10 + hits})
+			}
+		}
+	}
+	if len(scored) == 0 {
+		previewLimit := maxRunes
+		if previewLimit > 4000 {
+			previewLimit = 4000
+		}
+		return "No exact keyword match for query; showing opening excerpt:\n\n" + truncateRunes(text, previewLimit)
+	}
+
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
+		}
+		return scored[i].idx < scored[j].idx
+	})
+
+	selected := make(map[int]bool)
+	usedRunes := 0
+	for _, sc := range scored {
+		if !selected[sc.idx] {
+			r := utf8.RuneCountInString(chunks[sc.idx]) + 6
+			if usedRunes > 0 && usedRunes+r > maxRunes {
+				continue
+			}
+			selected[sc.idx] = true
+			usedRunes += r
+		}
+		for _, neighbor := range []int{sc.idx - 1, sc.idx + 1} {
+			if neighbor < 0 || neighbor >= len(chunks) || selected[neighbor] {
+				continue
+			}
+			r := utf8.RuneCountInString(chunks[neighbor]) + 6
+			if r > 1500 || usedRunes+r > maxRunes {
+				continue
+			}
+			selected[neighbor] = true
+			usedRunes += r
+		}
+		if usedRunes >= maxRunes {
+			break
+		}
+	}
+
+	var out []string
+	lastIdx := -2
+	for i, ch := range chunks {
+		if !selected[i] {
+			continue
+		}
+		trimmed := strings.TrimSpace(ch)
+		if trimmed == "" {
+			continue
+		}
+		if lastIdx >= 0 && i > lastIdx+1 {
+			out = append(out, "...")
+		}
+		out = append(out, trimmed)
+		lastIdx = i
+	}
+	if len(out) == 0 {
+		return truncateRunes(text, maxRunes)
+	}
+	return truncateRunes(strings.Join(out, "\n\n"), maxRunes)
 }
 
 func recordDeepResearchExperiment(artifactDir string, state *researchState, goal *researchGoal, command string) bool {
@@ -2739,6 +3040,11 @@ func (s *Server) resolveDeepResearchNumCtx(ctx context.Context, body chatRequest
 			return n
 		}
 	}
+	if s.externalModels != nil && s.externalModels.IsExternal(body.Model) {
+		if rec, ok := s.externalModels.Get(body.Model); ok && rec.ContextLength > 0 {
+			return int(rec.ContextLength)
+		}
+	}
 	if s.ollama != nil && (s.externalModels == nil || !s.externalModels.IsExternal(body.Model)) {
 		if show, err := s.ollama.Show(ctx, body.Model); err == nil && show != nil {
 			if n := int(extractContextLength(show)); n > 0 {
@@ -2747,6 +3053,27 @@ func (s *Server) resolveDeepResearchNumCtx(ctx context.Context, body chatRequest
 		}
 	}
 	return 32768
+}
+
+func computeDeepResearchWorkingBudget(modelNumCtx int) (maxWorkingChars, maxWorkingMsgs int) {
+	if modelNumCtx <= 0 {
+		modelNumCtx = 32768
+	}
+	maxWorkingChars = int(float64(modelNumCtx) * 1.8)
+	if maxWorkingChars < 24000 {
+		maxWorkingChars = 24000
+	}
+	if maxWorkingChars > 240000 {
+		maxWorkingChars = 240000
+	}
+	maxWorkingMsgs = 26 + (maxWorkingChars-24000)/3000
+	if maxWorkingMsgs < 26 {
+		maxWorkingMsgs = 26
+	}
+	if maxWorkingMsgs > 80 {
+		maxWorkingMsgs = 80
+	}
+	return maxWorkingChars, maxWorkingMsgs
 }
 
 func estimateMessageRunes(m ollama.ChatMessage) int {
@@ -2758,7 +3085,17 @@ func estimateMessageRunes(m ollama.ChatMessage) int {
 }
 
 func shouldCheckpointDeepResearch(msgs []ollama.ChatMessage, maxWorkingChars int) bool {
-	if len(msgs) > 26 {
+	if maxWorkingChars < 24000 {
+		maxWorkingChars = 24000
+	}
+	maxMsgs := 26 + (maxWorkingChars-24000)/3000
+	if maxMsgs < 26 {
+		maxMsgs = 26
+	}
+	if maxMsgs > 80 {
+		maxMsgs = 80
+	}
+	if len(msgs) > maxMsgs {
 		return true
 	}
 	total := 0
@@ -2858,11 +3195,18 @@ func compactDeepResearchMessages(msgs []ollama.ChatMessage, numCtx int) []ollama
 	if maxChars < 24000 {
 		maxChars = 24000
 	}
+	maxMsgs := 28
+	if numCtx > 16384 {
+		maxMsgs = 28 + (numCtx-16384)/4096
+		if maxMsgs > 60 {
+			maxMsgs = 60
+		}
+	}
 	totalRunes := 0
 	for _, m := range msgs {
 		totalRunes += estimateMessageRunes(m)
 	}
-	if totalRunes <= maxChars && len(msgs) <= 28 {
+	if totalRunes <= maxChars && len(msgs) <= maxMsgs {
 		return msgs
 	}
 
@@ -2892,15 +3236,15 @@ func compactDeepResearchMessages(msgs []ollama.ChatMessage, numCtx int) []ollama
 			out[i].ToolCalls = compactedTCs
 		}
 		if out[i].Role == "tool" && utf8.RuneCountInString(out[i].Content) > 500 {
-			preview := truncateRunes(out[i].Content, 240)
-			out[i].Content = preview + "\n[Compacted older tool output; inspect workspace files or call research_status/research_get_article if needed.]"
+			preview := truncateRunes(out[i].Content, 800)
+			out[i].Content = preview + "\n[Compacted older tool output; inspect workspace files or call research_status/research_read_source/research_get_article if needed.]"
 		}
 	}
 	return out
 }
 
-func checkpointDeepResearchPreservingLatestTools(baseSysPrompt, goalPrompt string, state *researchState, goal *researchGoal, profile deepResearchProfile, round int, reason string, prevMsgs []ollama.ChatMessage) []ollama.ChatMessage {
-	cp := buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, state, goal, profile, round, reason)
+func checkpointDeepResearchPreservingLatestTools(baseSysPrompt, goalPrompt, artifactDir string, state *researchState, goal *researchGoal, profile deepResearchProfile, round int, reason, lastFailureNote string, prevMsgs []ollama.ChatMessage) []ollama.ChatMessage {
+	cp := buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir, state, goal, profile, round, reason, lastFailureNote)
 	n := len(prevMsgs)
 	if n == 0 || prevMsgs[n-1].Role != "tool" {
 		return cp
@@ -2925,15 +3269,15 @@ func checkpointDeepResearchPreservingLatestTools(baseSysPrompt, goalPrompt strin
 			}
 			m.ToolCalls = tcs
 		}
-		if m.Role == "tool" && utf8.RuneCountInString(m.Content) > 4500 {
-			m.Content = truncateRunes(m.Content, 4500)
+		if m.Role == "tool" && utf8.RuneCountInString(m.Content) > 6500 {
+			m.Content = truncateRunes(m.Content, 6500)
 		}
 		cp = append(cp, m)
 	}
 	return cp
 }
 
-func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt string, state *researchState, goal *researchGoal, profile deepResearchProfile, round int, reason string) []ollama.ChatMessage {
+func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir string, state *researchState, goal *researchGoal, profile deepResearchProfile, round int, reason, lastFailureNote string) []ollama.ChatMessage {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "[WORKING MEMORY CHECKPOINT — reason=%s | Goal #%d | Depth=%s | Round %d]\n",
 		reason, func() int {
@@ -2953,7 +3297,7 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt string, state
 			for _, st := range goal.Steps {
 				fmt.Fprintf(&sb, "- [%s] (%s/%s) %s", st.Status, st.ID, st.Kind, st.Title)
 				if st.Notes != "" {
-					fmt.Fprintf(&sb, " — %s", truncateToolPreview(st.Notes, 140))
+					fmt.Fprintf(&sb, " — %s", truncateToolPreview(st.Notes, 500))
 				}
 				sb.WriteString("\n")
 			}
@@ -2992,30 +3336,65 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt string, state
 		fmt.Fprintf(&sb, "(Minimum required articles: %d)\n\n", profile.MinArticles)
 	}
 
+	if strings.TrimSpace(artifactDir) != "" {
+		if entries, err := os.ReadDir(filepath.Join(artifactDir, "notes")); err == nil && len(entries) > 0 {
+			var noteFiles []string
+			for _, ent := range entries {
+				if !ent.IsDir() {
+					noteFiles = append(noteFiles, "notes/"+ent.Name())
+				}
+			}
+			if len(noteFiles) > 0 {
+				fmt.Fprintf(&sb, "WORKSPACE NOTES FILES: %s — use 'read_file' to review saved notes.\n\n", strings.Join(noteFiles, ", "))
+			}
+		}
+	}
+
 	if len(state.Sources) > 0 {
-		sb.WriteString("VERIFIED SOURCE LEDGER (latest/fetched sample — call 'research_status' for full list):\n")
-		shown := 0
-		for i := len(state.Sources) - 1; i >= 0 && shown < 25; i-- {
-			src := state.Sources[i]
-			fmt.Fprintf(&sb, "[%d] %s (%s, fetched=%t)\n", src.ID, truncateToolPreview(src.Title, 80), src.Domain, src.Fetched)
-			shown++
+		sb.WriteString("VERIFIED SOURCE LEDGER (fetched sources prioritized; full text saved in .research/sources/<id>.md — call 'research_read_source' (id, query) before drafting to cite exact details):\n")
+		var ordered []researchSource
+		for i := len(state.Sources) - 1; i >= 0; i-- {
+			if state.Sources[i].Fetched {
+				ordered = append(ordered, state.Sources[i])
+			}
+		}
+		for i := len(state.Sources) - 1; i >= 0 && len(ordered) < 40; i-- {
+			if !state.Sources[i].Fetched {
+				ordered = append(ordered, state.Sources[i])
+			}
+		}
+		if len(ordered) > 40 {
+			ordered = ordered[:40]
+		}
+		for _, src := range ordered {
+			if src.Fetched && strings.TrimSpace(src.Snippet) != "" {
+				fmt.Fprintf(&sb, "[%d] %s (%s, fetched=true) — %s\n",
+					src.ID, truncateToolPreview(src.Title, 80), src.Domain, truncateToolPreview(src.Snippet, 200))
+			} else {
+				fmt.Fprintf(&sb, "[%d] %s (%s, fetched=%t)\n",
+					src.ID, truncateToolPreview(src.Title, 80), src.Domain, src.Fetched)
+			}
 		}
 		sb.WriteString("\n")
 	}
 
+	if strings.TrimSpace(lastFailureNote) != "" {
+		fmt.Fprintf(&sb, "LAST ISSUE / FAILURE TO AVOID REPEATING:\n%s\n\n", strings.TrimSpace(lastFailureNote))
+	}
+
 	switch reason {
 	case "premature_stop":
-		sb.WriteString("DIRECTIVE: You stopped without calling a tool or passing 'finish_research'. Do NOT write a final reply yet. Call a tool NOW to advance the next open step, expand any [TOO SHORT] article via 'research_append_section', or call 'finish_research' if all requirements are met.")
+		sb.WriteString("DIRECTIVE: You stopped without calling a tool or passing 'finish_research'. Do NOT write a final reply yet. Call ONE tool NOW (use 'research_read_source' to pull source details, publish one compact article foundation with 'research_publish_article', expand a [TOO SHORT] article via 'research_append_section', or call 'finish_research' if all requirements are met).")
 	case "audit_feedback":
-		sb.WriteString("DIRECTIVE: Address the ACTIVE AUDITOR FEEDBACK above using tools ('web_fetch', 'research_append_section', 'research_publish_article', 'research_plan'), then call 'finish_research' again.")
+		sb.WriteString("DIRECTIVE: Address the ACTIVE AUDITOR FEEDBACK above using tools ('research_read_source', 'web_fetch', 'research_append_section', 'research_publish_article', 'research_plan'), then call 'finish_research' again.")
 	case "stall_recovery":
-		sb.WriteString("DIRECTIVE: Previous rounds did not advance plan/sources/articles. Pick a concrete unblocked action now (read a fetched/new URL, expand an article with 'research_append_section', update 'research_plan', or call 'research_status').")
+		sb.WriteString("DIRECTIVE: Previous rounds did not advance plan/sources/articles. Check LAST ISSUE above if present, call 'research_read_source' on a fetched source if you need material, or emit ONE compact authoring tool call ('research_publish_article' or 'research_append_section').")
 	case "stream_stall":
-		sb.WriteString("DIRECTIVE: The previous model stream stalled or timed out, so working memory was reset to this clean checkpoint. Immediately resume execution from the NEXT STEP TO EXECUTE NOW or expand any [TOO SHORT] article using tools.")
+		sb.WriteString("DIRECTIVE: The previous model stream stalled or timed out, so working memory was reset to this clean checkpoint. Immediately resume execution with ONE compact tool call (never batch multiple articles in one turn).")
 	case "resume":
 		sb.WriteString("DIRECTIVE: Resuming an interrupted research session. Continue from the NEXT STEP TO EXECUTE NOW and expand any [TOO SHORT] articles until 100% of the Goal passes 'finish_research'.")
 	default:
-		sb.WriteString("DIRECTIVE: Context refreshed cleanly. Continue executing the next pending step or expanding articles with concrete details and examples.")
+		sb.WriteString("DIRECTIVE: Context refreshed cleanly. Continue executing the next pending step or expanding articles with concrete details and examples from 'research_read_source'.")
 	}
 
 	return []ollama.ChatMessage{
@@ -3122,24 +3501,93 @@ func parseIntSliceAny(v any) []int {
 	return out
 }
 
+func stripMarkdownCode(markdown string) string {
+	lines := strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")
+	var kept []string
+	inFence := false
+	fenceChar := byte(0)
+	for _, line := range lines {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "```") || strings.HasPrefix(trim, "~~~") {
+			if !inFence {
+				inFence = true
+				fenceChar = trim[0]
+			} else if trim[0] == fenceChar {
+				inFence = false
+				fenceChar = 0
+			}
+			continue
+		}
+		if !inFence {
+			kept = append(kept, line)
+		}
+	}
+	noFences := strings.Join(kept, "\n")
+	return reInlineCodeSpan.ReplaceAllString(noFences, "")
+}
+
 func extractInlineCitationIDs(markdown string) []int {
-	matches := reInlineCitationGroup.FindAllStringSubmatchIndex(markdown, -1)
+	cleaned := stripMarkdownCode(markdown)
+	matches := reInlineCitationGroup.FindAllStringSubmatchIndex(cleaned, -1)
 	var ids []int
 	for _, loc := range matches {
 		if len(loc) < 4 {
 			continue
 		}
-		if loc[1] < len(markdown) && (markdown[loc[1]] == '(' || markdown[loc[1]] == ':') {
+		if loc[0] > 0 {
+			r, _ := utf8.DecodeLastRuneInString(cleaned[:loc[0]])
+			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == ']' {
+				continue
+			}
+		}
+		if loc[1] < len(cleaned) && (cleaned[loc[1]] == '(' || cleaned[loc[1]] == ':' || cleaned[loc[1]] == '[') {
 			continue
 		}
-		inner := markdown[loc[2]:loc[3]]
-		for _, part := range strings.Split(inner, ",") {
-			if n, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && n > 0 {
-				ids = append(ids, n)
+		inner := cleaned[loc[2]:loc[3]]
+		parts := strings.Split(inner, ",")
+		parsed := make([]int, 0, len(parts))
+		validGroup := len(parts) > 0
+		for _, part := range parts {
+			n, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil || n <= 0 {
+				validGroup = false
+				break
 			}
+			parsed = append(parsed, n)
+		}
+		if validGroup {
+			ids = append(ids, parsed...)
 		}
 	}
 	return ids
+}
+
+func partitionCitations(citations []int, sources []researchSource) (valid, invalid []int) {
+	validSet := make(map[int]bool, len(sources))
+	for _, s := range sources {
+		validSet[s.ID] = true
+	}
+	seenValid := make(map[int]bool)
+	seenInvalid := make(map[int]bool)
+	for _, id := range citations {
+		if id <= 0 {
+			continue
+		}
+		if validSet[id] {
+			if !seenValid[id] {
+				seenValid[id] = true
+				valid = append(valid, id)
+			}
+		} else {
+			if !seenInvalid[id] {
+				seenInvalid[id] = true
+				invalid = append(invalid, id)
+			}
+		}
+	}
+	sort.Ints(valid)
+	sort.Ints(invalid)
+	return valid, invalid
 }
 
 func mergeResearchCitations(a, b []int) []int {

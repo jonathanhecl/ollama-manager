@@ -30,6 +30,8 @@ var (
 )
 
 var reSpace = regexp.MustCompile(`\s+`)
+var reHorizSpace = regexp.MustCompile(`[ \t\r]+`)
+var reMultiNewline = regexp.MustCompile(`\n{3,}`)
 
 // isBlockedIP returns true for loopback, private, link-local, and other non-public targets (SSRF mitigation).
 func isBlockedIP(ip net.IP) bool {
@@ -164,6 +166,136 @@ func firstTagText(doc *html.Node, tag string) string {
 	return walk(doc)
 }
 
+func isBoilerplateNode(n *html.Node, inArticle bool) bool {
+	if n == nil || n.Type != html.ElementNode {
+		return false
+	}
+	switch strings.ToLower(n.Data) {
+	case "script", "style", "noscript", "template", "svg", "canvas",
+		"nav", "footer", "aside", "iframe", "dialog", "menu", "form":
+		return true
+	case "header":
+		if !inArticle {
+			return true
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(getAttr(n, "aria-hidden")), "true") {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(getAttr(n, "role"))) {
+	case "navigation", "banner", "contentinfo", "complementary", "search", "dialog":
+		return true
+	}
+	return false
+}
+
+// htmlMainContentText walks DOM skipping boilerplate chrome while preserving readable Markdown-like structure.
+func htmlMainContentText(n *html.Node, sb *strings.Builder, inArticle bool) {
+	if n == nil {
+		return
+	}
+	if n.Type == html.TextNode {
+		sb.WriteString(n.Data)
+		return
+	}
+	if n.Type != html.ElementNode {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			htmlMainContentText(c, sb, inArticle)
+		}
+		return
+	}
+	if isBoilerplateNode(n, inArticle) {
+		return
+	}
+	tag := strings.ToLower(n.Data)
+	nextInArticle := inArticle || tag == "article" || tag == "main"
+
+	switch tag {
+	case "h1", "h2", "h3", "h4", "h5", "h6":
+		sb.WriteString("\n\n## ")
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			htmlMainContentText(c, sb, nextInArticle)
+		}
+		sb.WriteString("\n\n")
+		return
+	case "li":
+		sb.WriteString("\n- ")
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			htmlMainContentText(c, sb, nextInArticle)
+		}
+		sb.WriteString("\n")
+		return
+	case "p", "div", "section", "article", "main", "blockquote", "pre", "tr", "dt", "dd":
+		sb.WriteByte('\n')
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			htmlMainContentText(c, sb, nextInArticle)
+		}
+		sb.WriteByte('\n')
+		return
+	case "br", "hr":
+		sb.WriteByte('\n')
+		return
+	case "td", "th":
+		sb.WriteString(" | ")
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			htmlMainContentText(c, sb, nextInArticle)
+		}
+		sb.WriteByte(' ')
+		return
+	}
+
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		htmlMainContentText(c, sb, nextInArticle)
+	}
+}
+
+func normalizeStructuredText(raw string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	cleaned := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(reHorizSpace.ReplaceAllString(line, " "))
+		cleaned = append(cleaned, line)
+	}
+	joined := strings.Join(cleaned, "\n")
+	joined = reMultiNewline.ReplaceAllString(joined, "\n\n")
+	return strings.TrimSpace(joined)
+}
+
+func findMainContentNode(doc *html.Node) *html.Node {
+	var bestNode *html.Node
+	bestRunes := 0
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n == nil {
+			return
+		}
+		if n.Type == html.ElementNode {
+			tag := strings.ToLower(n.Data)
+			if tag == "main" || tag == "article" {
+				var sb strings.Builder
+				htmlMainContentText(n, &sb, true)
+				txt := normalizeStructuredText(sb.String())
+				r := utf8.RuneCountInString(txt)
+				if r >= 200 && r > bestRunes {
+					bestRunes = r
+					bestNode = n
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	if bestNode != nil {
+		return bestNode
+	}
+	if b := findFirst(doc, "body"); b != nil {
+		return b
+	}
+	return doc
+}
+
 // extractVisibleText parses HTML and returns a normalized plain string.
 func extractVisibleText(htmlBytes []byte) (title string, body string) {
 	doc, err := html.Parse(bytes.NewReader(htmlBytes))
@@ -171,13 +303,36 @@ func extractVisibleText(htmlBytes []byte) (title string, body string) {
 		return "", string(htmlBytes)
 	}
 	title = firstTagText(doc, "title")
+
+	mainNode := findMainContentNode(doc)
 	var bodySB strings.Builder
-	if bodyNode := findFirst(doc, "body"); bodyNode != nil {
-		htmlNodeText(bodyNode, &bodySB)
-	} else {
-		htmlNodeText(doc, &bodySB)
+	inMainArticle := mainNode != nil && mainNode.Type == html.ElementNode &&
+		(strings.EqualFold(mainNode.Data, "article") || strings.EqualFold(mainNode.Data, "main"))
+	htmlMainContentText(mainNode, &bodySB, inMainArticle)
+	body = normalizeStructuredText(bodySB.String())
+
+	if utf8.RuneCountInString(body) < 120 {
+		bodyNode := findFirst(doc, "body")
+		if bodyNode == nil {
+			bodyNode = doc
+		}
+		if bodyNode != mainNode {
+			var fallbackSB strings.Builder
+			htmlMainContentText(bodyNode, &fallbackSB, false)
+			if fb := normalizeStructuredText(fallbackSB.String()); utf8.RuneCountInString(fb) > utf8.RuneCountInString(body) {
+				body = fb
+			}
+		}
+		if utf8.RuneCountInString(body) < 120 {
+			var legacySB strings.Builder
+			htmlNodeText(bodyNode, &legacySB)
+			legacy := strings.TrimSpace(reSpace.ReplaceAllString(legacySB.String(), " "))
+			if utf8.RuneCountInString(legacy) > utf8.RuneCountInString(body) {
+				body = legacy
+			}
+		}
 	}
-	body = strings.TrimSpace(reSpace.ReplaceAllString(bodySB.String(), " "))
+
 	if utf8.RuneCountInString(body) > 80000 {
 		body = truncateRunes(body, 80000)
 	}

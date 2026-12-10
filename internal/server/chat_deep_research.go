@@ -42,10 +42,12 @@ var deepResearchRetryDelays = []time.Duration{
 }
 
 var (
-	deepResearchFirstChunkTimeout    = 5 * time.Minute
-	deepResearchChunkIdleTimeout     = 4 * time.Minute
-	deepResearchMaxConsecutiveStalls = 4
-	errDeepResearchStreamStall       = errors.New("model stream stalled")
+	deepResearchFirstChunkTimeout           = 5 * time.Minute
+	deepResearchChunkIdleTimeout            = 4 * time.Minute
+	deepResearchMaxConsecutiveStalls        = 4
+	deepResearchMaxConsecutiveToolParseErrors = 5
+	deepResearchToolParseRetryDelay         = 250 * time.Millisecond
+	errDeepResearchStreamStall              = errors.New("model stream stalled")
 )
 
 type deepResearchProfile struct {
@@ -1156,6 +1158,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	consecutiveNoToolRounds := 0
 	consecutiveStreamStalls := 0
 	consecutiveCtxOverflows := 0
+	consecutiveToolParseErrors := 0
 	consecutiveWebOnlyRounds := 0
 	roundsSinceProgress := 0
 	recentCallCounts := make(map[string]int)
@@ -1184,12 +1187,24 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 
 		tools := s.buildDeepResearchTools(compactToolsMode, artifactDir, body, hasVision, webOn, ragOn, skillsOn, mcpTurn, comfyOn)
 
+		reqOptions := cloneOptionsMap(body.Options)
+		if consecutiveToolParseErrors >= 2 {
+			capTemp := 0.2
+			if consecutiveToolParseErrors >= 3 {
+				capTemp = 0.1
+			}
+			curTemp, hasTemp := reqOptions["temperature"].(float64)
+			if !hasTemp || curTemp > capTemp {
+				reqOptions["temperature"] = capTemp
+			}
+		}
+
 		req := ollama.ChatRequest{
 			Model:    body.Model,
 			Messages: msgs,
 			Stream:   true,
 			Think:    body.Think,
-			Options:  body.Options,
+			Options:  reqOptions,
 			Tools:    tools,
 		}
 
@@ -1403,11 +1418,48 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stream_stall", lastFailureNote)
 				continue
 			}
+			if isOllamaToolParseError(err) && ctx.Err() == nil {
+				consecutiveToolParseErrors++
+				for slot, st := range sentTools {
+					send("tool", map[string]any{
+						"phase":      "done",
+						"name":       st.name,
+						"ok":         false,
+						"tool_index": slot,
+						"error":      "malformed tool call — retrying",
+					})
+				}
+				if consecutiveToolParseErrors >= deepResearchMaxConsecutiveToolParseErrors {
+					doneSteps, totalSteps := countResearchStepProgress(activeGoal())
+					errMsg := fmt.Sprintf("deep research stopped: model emitted malformed tool-call syntax %d consecutive times (%v) with Goal #%d unfinished (%d/%d steps completed). Resume the session to continue from the saved state.",
+						consecutiveToolParseErrors, err, activeGoal().ID, doneSteps, totalSteps)
+					log.Printf("[deep-research] %s", errMsg)
+					emitProgress(inferResearchPhase(activeGoal(), state, false), round+1, "Tool parse error — saving state")
+					send("error", map[string]any{"error": errMsg})
+					return
+				}
+				log.Printf("[deep-research] tool-call parse error at round %d (%d/%d): %v; rebuilding clean checkpoint and retrying",
+					round+1, consecutiveToolParseErrors, deepResearchMaxConsecutiveToolParseErrors, err)
+				emitProgress(curPhase, round+1, fmt.Sprintf("Recovering from malformed tool call (%d/%d)...", consecutiveToolParseErrors, deepResearchMaxConsecutiveToolParseErrors))
+				lastFailureNote = "Previous turn failed server-side tool-call parsing due to malformed structured tool-call syntax (such as an omitted tool name or raw XML-style tags inside arguments). Emit ONE clean, compact tool call now using the native tool schema."
+				msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "tool_parse_error", lastFailureNote)
+				if deepResearchToolParseRetryDelay > 0 {
+					timer := time.NewTimer(deepResearchToolParseRetryDelay)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+				}
+				continue
+			}
 			send("error", map[string]any{"error": err.Error()})
 			return
 		}
 		consecutiveStreamStalls = 0
 		consecutiveCtxOverflows = 0
+		consecutiveToolParseErrors = 0
 		if acc.Role == "" {
 			acc.Role = "assistant"
 		}
@@ -1945,7 +1997,7 @@ func (s *Server) chatWithModelWithRetry(ctx context.Context, req ollama.ChatRequ
 			return nil
 		}
 		lastErr = err
-		if ctx.Err() != nil || chunkSeen || errors.Is(err, errDeepResearchStreamStall) || isPromptTooLongError(err) || attempt >= len(deepResearchRetryDelays) {
+		if ctx.Err() != nil || chunkSeen || errors.Is(err, errDeepResearchStreamStall) || isPromptTooLongError(err) || isOllamaToolParseError(err) || attempt >= len(deepResearchRetryDelays) {
 			return err
 		}
 		delay := deepResearchRetryDelays[attempt]
@@ -2585,7 +2637,7 @@ func (s *Server) runDeepResearchTool(
 			return fmt.Sprintf("Source [%d]: %s (%s)\nFetched: %t\nSnippet: %s\n\nFull text is not saved on disk (it was only recorded from search snippets). Call 'web_fetch' with url=%q if you need the full page.",
 				foundSrc.ID, foundSrc.Title, foundSrc.URL, foundSrc.Fetched, foundSrc.Snippet, foundSrc.URL), false, false, false, nil
 		}
-		fullText := string(rawBytes)
+		fullText := sanitizeDeepResearchControlTokens(string(rawBytes))
 		totalRunes := utf8.RuneCountInString(fullText)
 		if query != "" {
 			excerpts := extractSourceQueryExcerpts(fullText, query, limit)
@@ -3082,7 +3134,7 @@ func writeResearchPortalAndMeta(artifactDir string, state *researchState) error 
 	return nil
 }
 
-var reDeepResearchControlHTMLTag = regexp.MustCompile(`(?i)<\s*(/?\s*(?:think|thinking|tool_call)\b[^>]*|function\s*=[^>]*|/\s*function\s*|parameter\s*=[^>]*|/\s*parameter\s*)>`)
+var reDeepResearchControlHTMLTag = regexp.MustCompile(`(?i)<\s*(/?\s*(?:think|thinking|tool_call|function|parameter)\b[^>]*)>`)
 var reDeepResearchControlPipe = regexp.MustCompile(`<\|([^|\r\n]{1,32})\|>`)
 
 func sanitizeDeepResearchControlTokens(s string) string {
@@ -3408,6 +3460,28 @@ func isPromptTooLongError(err error) bool {
 		strings.Contains(low, "exceeds the context") ||
 		strings.Contains(low, "maximum context length") ||
 		strings.Contains(low, "too many tokens")
+}
+
+func isOllamaToolParseError(err error) bool {
+	if err == nil || isPromptTooLongError(err) {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	if strings.Contains(low, "expected element type <") ||
+		strings.Contains(low, "xml syntax error") ||
+		strings.Contains(low, "unexpected end element") ||
+		strings.Contains(low, "closed by </") ||
+		strings.Contains(low, "error parsing tool call") ||
+		strings.Contains(low, "failed to parse tool call") ||
+		strings.Contains(low, "invalid tool call") ||
+		strings.Contains(low, "parse tool call") ||
+		strings.Contains(low, "parsing tool") ||
+		strings.Contains(low, "unmarshal tool") {
+		return true
+	}
+	return strings.Contains(low, "ollama:") &&
+		!strings.Contains(low, "decode chat chunk") &&
+		(strings.Contains(low, "invalid character") || strings.Contains(low, "unexpected end of json"))
 }
 
 func roundUpCtx4096(n int) int {
@@ -3810,6 +3884,8 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 		sb.WriteString("DIRECTIVE: Previous rounds did not advance plan/sources/articles. Check LAST ISSUE above if present, call 'research_read_source' on a fetched source if you need material, or emit ONE compact authoring tool call ('research_publish_article' or 'research_append_section').")
 	case "stream_stall":
 		sb.WriteString("DIRECTIVE: The previous model stream stalled or timed out, so working memory was reset to this clean checkpoint. Immediately resume execution with ONE compact tool call (never batch multiple articles in one turn).")
+	case "tool_parse_error":
+		sb.WriteString("DIRECTIVE: The previous turn produced a malformed tool call that the model runtime could not parse, so working memory was reset to this clean checkpoint. Immediately resume execution with ONE compact, valid native tool call.")
 	case "resume":
 		sb.WriteString("DIRECTIVE: Resuming an interrupted research session. Continue from the NEXT STEP TO EXECUTE NOW and expand any [TOO SHORT] articles until 100% of the Goal passes 'finish_research'.")
 	default:

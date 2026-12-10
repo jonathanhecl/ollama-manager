@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -2173,9 +2175,9 @@ func TestDeepResearchControlTokenSanitizationAndHistoryCleanup(t *testing.T) {
 		t.Fatalf("expected invalid ToolCall arguments normalized to {}, got %+v", clean.ToolCalls)
 	}
 
-	rawXML := "Doc with <function=example_function_name><parameter=example_parameter_1>x</parameter></function></tool_call>"
+	rawXML := "Doc with <function=example_function_name><parameter=example_parameter_1>x</parameter></function></tool_call> and bare <function> / <parameter>"
 	escapedXML := sanitizeDeepResearchControlTokens(rawXML)
-	for _, tok := range []string{"<function=example_function_name>", "<parameter=example_parameter_1>", "</parameter>", "</function>", "</tool_call>"} {
+	for _, tok := range []string{"<function=example_function_name>", "<parameter=example_parameter_1>", "</parameter>", "</function>", "</tool_call>", "<function>", "<parameter>"} {
 		if strings.Contains(escapedXML, tok) {
 			t.Fatalf("sanitizeDeepResearchControlTokens left raw tag %q:\n%s", tok, escapedXML)
 		}
@@ -2787,6 +2789,229 @@ func TestDeepResearchOllamaNumCtxFloorAndPromptTooLongRecovery(t *testing.T) {
 		}
 		if elapsed > 2*time.Second {
 			t.Fatalf("expected fast failure without retry sleep, took %s", elapsed)
+		}
+	})
+}
+
+func TestDeepResearchOllamaToolParseErrorRecovery(t *testing.T) {
+	t.Run("classifier", func(t *testing.T) {
+		positives := []error{
+			errors.New("ollama: expected element type <function> but have <parameter>"),
+			errors.New("ollama 500 Internal Server Error: xml syntax error on line 1"),
+			errors.New("ollama: unexpected end element </tool_call>"),
+			errors.New("ollama: error parsing tool call: invalid JSON"),
+			errors.New("ollama: invalid character '}' looking for beginning of value"),
+		}
+		for _, err := range positives {
+			if !isOllamaToolParseError(err) {
+				t.Fatalf("expected isOllamaToolParseError(%v) = true", err)
+			}
+		}
+
+		negatives := []error{
+			nil,
+			errors.New("ollama 400 Bad Request: the prompt is longer than the context length"),
+			errors.New("dial tcp 127.0.0.1:11434: connection refused"),
+			errors.New("decode chat chunk: invalid character 'x' looking for beginning of value"),
+		}
+		for _, err := range negatives {
+			if isOllamaToolParseError(err) {
+				t.Fatalf("expected isOllamaToolParseError(%v) = false", err)
+			}
+		}
+	})
+
+	newScriptedOllama := func(handler func(w http.ResponseWriter, req ollama.ChatRequest)) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/tags":
+				writeJSON(w, http.StatusOK, map[string]any{
+					"models": []map[string]any{{"name": "qwen35:latest", "digest": "sha256:q35"}},
+				})
+			case "/api/ps":
+				writeJSON(w, http.StatusOK, map[string]any{"models": []any{}})
+			case "/api/show":
+				writeJSON(w, http.StatusOK, map[string]any{
+					"capabilities": []string{"completion", "tools", "thinking"},
+					"details":      map[string]any{"format": "safetensors"},
+					"model_info": map[string]any{
+						"general.architecture":  "qwen3",
+						"qwen3.context_length": 65536,
+					},
+				})
+			case "/api/chat":
+				var req ollama.ChatRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				handler(w, req)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	}
+
+	writeStep := func(w http.ResponseWriter, model string, step ragAgentChatStep) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		var calls string
+		if step.toolName != "" {
+			args, _ := json.Marshal(step.toolArgs)
+			calls = `,"tool_calls":[{"function":{"name":` + mustJSON(step.toolName) + `,"arguments":` + string(args) + `}}]`
+		}
+		_, _ = w.Write([]byte(`{"model":"` + model + `","message":{"role":"assistant","content":` +
+			mustJSON(step.content) + calls + `},"done":true,"done_reason":"stop","eval_count":1,"prompt_eval_count":1}` + "\n"))
+	}
+
+	t.Run("recovers_mid_stream_xml_error_and_finishes", func(t *testing.T) {
+		oldDelay := deepResearchToolParseRetryDelay
+		deepResearchToolParseRetryDelay = 0
+		t.Cleanup(func() { deepResearchToolParseRetryDelay = oldDelay })
+
+		const fetchURL = "http://93.184.216.34/xml-recover"
+		pageText := "Recovered source content after XML parse failure."
+
+		var mu sync.Mutex
+		reqNum := 0
+		var round4HadCheckpoint bool
+		var round4Temp float64
+		var round5Temp float64
+
+		olSrv := newScriptedOllama(func(w http.ResponseWriter, req ollama.ChatRequest) {
+			if isAuditorRequest(req) {
+				writeStep(w, req.Model, ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`})
+				return
+			}
+			mu.Lock()
+			cur := reqNum
+			reqNum++
+			mu.Unlock()
+
+			switch cur {
+			case 0:
+				writeStep(w, req.Model, ragAgentChatStep{
+					toolName: "research_plan",
+					toolArgs: map[string]any{
+						"steps": []map[string]any{
+							{"id": "s1", "title": "Gather evidence", "kind": "research", "status": "done"},
+							{"id": "s2", "title": "Publish report", "kind": "write", "status": "done"},
+						},
+					},
+				})
+			case 1:
+				writeStep(w, req.Model, ragAgentChatStep{
+					toolName: "web_fetch",
+					toolArgs: map[string]any{"url": fetchURL},
+				})
+			case 2:
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = w.Write([]byte(`{"model":"` + req.Model + `","message":{"role":"assistant","thinking":"Drafting article..."},"done":false}` + "\n"))
+				_, _ = w.Write([]byte(`{"model":"` + req.Model + `","error":"expected element type <function> but have <parameter>"}` + "\n"))
+			case 3:
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = w.Write([]byte(`{"model":"` + req.Model + `","error":"expected element type <function> but have <parameter>"}` + "\n"))
+			case 4:
+				mu.Lock()
+				round4Temp = numFromAny(req.Options["temperature"])
+				if len(req.Messages) == 3 && strings.Contains(req.Messages[2].Content, "malformed tool call") {
+					round4HadCheckpoint = true
+				}
+				mu.Unlock()
+				writeStep(w, req.Model, ragAgentChatStep{
+					toolName: "research_publish_article",
+					toolArgs: map[string]any{
+						"slug": "xml-recovered", "order": 1, "title": "XML Recovered", "markdown": testSubstantiveMarkdown(230, "[1]"),
+					},
+				})
+			case 5:
+				mu.Lock()
+				round5Temp = numFromAny(req.Options["temperature"])
+				mu.Unlock()
+				writeStep(w, req.Model, ragAgentChatStep{
+					toolName: "finish_research",
+					toolArgs: map[string]any{"summary": "Recovered from Ollama XML parse errors."},
+				})
+			default:
+				writeStep(w, req.Model, ragAgentChatStep{content: "Done after recovery."})
+			}
+		})
+		defer olSrv.Close()
+
+		srv := newTestServer(t, olSrv.URL)
+		t.Chdir(t.TempDir())
+		stubbedWebTransport(t, olSrv.URL, fetchURL, &pageText)
+
+		sess := srv.chatSessions.Create("qwen35:latest", SessionSettings{
+			Temperature:  0.7,
+			WebTools:     true,
+			Artifacts:    true,
+			DeepResearch: true,
+			NumCtxPct:    100,
+		})
+		srv.chatSessions.AppendUser(sess.ID, "Research and recover from XML tool parse error", nil)
+		srv.runSessionTurn(context.Background(), sess.ID)
+
+		got := srv.chatSessions.Get(sess.ID)
+		if got.Status != chatSessionIdle {
+			t.Fatalf("status = %q, want idle", got.Status)
+		}
+		asst := got.Messages[len(got.Messages)-1]
+		if asst.Error != "" {
+			t.Fatalf("unexpected error: %q", asst.Error)
+		}
+		if !round4HadCheckpoint {
+			t.Fatal("expected round 4 after consecutive XML parse errors to rebuild clean 3-message checkpoint")
+		}
+		if round4Temp <= 0 || round4Temp > 0.2 {
+			t.Fatalf("expected round 4 retry temperature capped <= 0.2, got %v", round4Temp)
+		}
+		if math.Abs(round5Temp-0.7) > 1e-6 {
+			t.Fatalf("expected round 5 temperature restored to 0.7 after recovery, got %v", round5Temp)
+		}
+		st := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
+		if len(st.Goals) != 1 || st.Goals[0].Status != "completed" {
+			t.Fatalf("expected completed goal, got %+v", st.Goals)
+		}
+	})
+
+	t.Run("stops_cleanly_after_max_consecutive_tool_parse_errors", func(t *testing.T) {
+		oldMax := deepResearchMaxConsecutiveToolParseErrors
+		oldDelay := deepResearchToolParseRetryDelay
+		deepResearchMaxConsecutiveToolParseErrors = 3
+		deepResearchToolParseRetryDelay = 0
+		t.Cleanup(func() {
+			deepResearchMaxConsecutiveToolParseErrors = oldMax
+			deepResearchToolParseRetryDelay = oldDelay
+		})
+
+		var mu sync.Mutex
+		reqCount := 0
+		olSrv := newScriptedOllama(func(w http.ResponseWriter, req ollama.ChatRequest) {
+			mu.Lock()
+			reqCount++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = w.Write([]byte(`{"model":"` + req.Model + `","error":"expected element type <function> but have <parameter>"}` + "\n"))
+		})
+		defer olSrv.Close()
+
+		srv := newTestServer(t, olSrv.URL)
+		t.Chdir(t.TempDir())
+
+		sess := srv.chatSessions.Create("qwen35:latest", SessionSettings{
+			Temperature:  0.7,
+			WebTools:     true,
+			Artifacts:    true,
+			DeepResearch: true,
+			NumCtxPct:    100,
+		})
+		srv.chatSessions.AppendUser(sess.ID, "Fail after max XML parse retries", nil)
+		srv.runSessionTurn(context.Background(), sess.ID)
+
+		got := srv.chatSessions.Get(sess.ID)
+		asst := got.Messages[len(got.Messages)-1]
+		if !strings.Contains(asst.Error, "malformed tool-call syntax 3 consecutive times") || !strings.Contains(asst.Error, "Resume the session") {
+			t.Fatalf("unexpected terminal error message: %q", asst.Error)
+		}
+		if reqCount != 3 {
+			t.Fatalf("reqCount = %d, want exact 3 without pre-stream retry amplification", reqCount)
 		}
 	})
 }

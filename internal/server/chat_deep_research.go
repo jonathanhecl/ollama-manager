@@ -447,11 +447,11 @@ func deepResearchToolDefinitions() []any {
 					"required": []string{"slug", "title", "markdown"},
 					"properties": map[string]any{
 						"slug":     map[string]any{"type": "string", "description": "URL-safe identifier (e.g. executive-summary, flux-vs-krea2)"},
-						"order":    map[string]any{"type": "integer", "description": "Display order starting at 1"},
-						"category": map[string]any{"type": "string", "description": "Section/topic badge (e.g. Overview, Methodology, Examples, Benchmarks)"},
-						"title":    map[string]any{"type": "string", "description": "Article headline"},
-						"summary":  map[string]any{"type": "string", "description": "1-3 sentence executive summary shown at the top of the article"},
-						"markdown": map[string]any{"type": "string", "description": "Full Markdown article body with ##/### sections, detailed explanations, concrete examples/code/templates, tables, and [1], [2] citations."},
+						"order":    map[string]any{"type": "integer", "description": "Display chapter order starting at 1 (1=Foundations/Overview, middle=Deep Mechanics/Comparison/Examples, final=Pitfalls/Playbook)"},
+						"category": map[string]any{"type": "string", "description": "Concise chapter category badge (e.g. Foundations, Architecture, Comparison, Cookbook, Pitfalls)"},
+						"title":    map[string]any{"type": "string", "description": "Specific, informative chapter headline"},
+						"summary":  map[string]any{"type": "string", "description": "2-3 sentence conclusion-first executive takeaway shown at the top of the chapter and in the Overview grid (state concrete conclusions, never meta-text like 'This article covers...')"},
+						"markdown": map[string]any{"type": "string", "description": "Structured Markdown body with scannable ##/### headings, focused 3-5 sentence paragraphs, Markdown comparison tables, worked code/examples, callout blocks (> [!IMPORTANT], > [!TIP], > [!WARNING], > [!NOTE]), and [1], [2] citations."},
 						"citations": map[string]any{
 							"type":        "array",
 							"description": "Optional explicit array of Source Ledger integer IDs referenced by this article",
@@ -746,7 +746,7 @@ RULES:
 - Use native structured tool calls ONLY (never write tool calls as prose, code blocks, or raw XML/reasoning tags).
 - Plan first with 'research_plan'.
 - Search with 'web_search', read pages with 'web_fetch' (saved to .research/sources/<id>.md), and re-read via 'research_read_source'. Cite ONLY valid Source Ledger [N] IDs.
-- Publish ONE article at a time: create a 400-600 word foundation with 'research_publish_article', then expand incrementally with 'research_append_section' (concrete prose, examples, tables, caveats).
+- Publish ONE article at a time in logical chapter progression (Foundations -> Deep Mechanics & Comparisons -> Practical Examples -> Pitfalls & Recommendations): create a 400-600 word foundation with 'research_publish_article', then expand with 'research_append_section' (use ##/### sections, concise conclusion-first summaries, Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING] callouts; match the Research Goal language).
 - Run 'finish_research' before giving your final chat summary.`,
 		goalID, goalPrompt, strings.ToUpper(profile.Level),
 		profile.MinSteps, profile.MinArticles, profile.MinWordsPerArticle, profile.MinHeadingsPerArticle, profile.MinEvidence)
@@ -913,6 +913,10 @@ MANDATORY RESEARCH PROTOCOL:
      3) Expand incrementally with 1–3 calls to 'research_append_section' (~350–500 words each) covering deep mechanics, worked examples/templates/code, comparative matrices, and failure modes/anti-patterns.
      4) Edit or refine one existing section surgically with 'research_edit_section' (use 'research_get_article' if you need to check exact section headings).
    - Keep working notes in 'notes/*.md' (using 'write_file', 'append_to_file', or 'patch_file') so your working memory stays clean. Do NOT use 'replace_in_file' on large files — use 'patch_file' or 'research_edit_section' / 'research_append_section' instead.
+   - **Editorial Organization & Visual Hierarchy**:
+     * Plan portal chapters as a cohesive narrative progression (no overlapping or repetitive chapters): Chapter 1 = Core Foundations & Architecture; middle chapters = Deep-Dive Mechanisms, Comparative Tradeoff Matrices, and Annotated Practical Examples/Templates; final chapter = Pitfalls, Anti-Patterns, Edge Cases & Actionable Playbook.
+     * Write conclusion-first 2–3 sentence 'summary' fields with concrete takeaways (avoid empty meta-descriptions like "In this article we discuss...").
+     * Inside 'markdown', favor scannable '##' and '###' subsections, focused 3–5 sentence paragraphs, Markdown comparison tables whenever contrasting options, and editorial callouts ('> [!IMPORTANT]', '> [!TIP]', '> [!WARNING]', '> [!NOTE]') to highlight key rules, tradeoffs, and caveats. Match the language of portal titles, summaries, and articles to the user's Research Goal.
    - DO NOT hand-write 'index.html' with 'write_file'—the server compiles 'index.html' automatically whenever you publish, append, or edit sections.
 
 5. **100%% Completion Gate ('finish_research')**:

@@ -3015,3 +3015,119 @@ func TestDeepResearchOllamaToolParseErrorRecovery(t *testing.T) {
 		}
 	})
 }
+
+func TestDeepResearchPortalRedesignRendering(t *testing.T) {
+	state := &researchState{
+		PortalTitle:    "Architecture & Performance Report",
+		PortalSubtitle: "Comprehensive analysis across engines",
+		UpdatedAt:      "2026-12-10T15:45:00Z",
+		Goals: []researchGoal{
+			{
+				ID:        1,
+				Depth:     "deep",
+				Prompt:    "Evaluate inference engines and quantization.",
+				Status:    "completed",
+				Summary:   "Engine A leads latency by 28% on batched prompts while Engine B preserves tail accuracy [1].",
+				ElapsedMs: 125000,
+				AuditNote: "Verified quantitative claims against primary docs.",
+				Steps: []researchStep{
+					{ID: "s1", Title: "Gather specs", Kind: "research", Status: "done", ElapsedMs: 30000},
+					{ID: "s2", Title: "Compare matrices", Kind: "write", Status: "done", ElapsedMs: 45000},
+				},
+				Experiments: []string{"python3 bench.py"},
+			},
+			{
+				ID:     2,
+				Depth:  "standard",
+				Prompt: "Verify deployment tradeoffs.",
+				Status: "active",
+				Steps: []researchStep{
+					{ID: "s3", Title: "Document caveats", Kind: "verify", Status: "in_progress"},
+				},
+			},
+		},
+		Articles: []researchArticle{
+			{
+				Slug:     "foundations",
+				GoalID:   1,
+				Order:    1,
+				Category: "Foundations",
+				Title:    "Core Inference Architecture",
+				Summary:  "Batch scheduling reduces tail latency under concurrent load [1].",
+				Markdown: "## Pipeline Overview\n\nDetailed architecture prose [1, 2].\n\n> [!IMPORTANT]\n> Always pin KV cache sizes before benchmarking.\n\n> [!TIP]\n> Prefer quantized cache only above 32K context.\n\n| Engine | TPS | Latency |\n| --- | --- | --- |\n| A | 120 | 18ms |\n| B | 92 | 24ms |\n\n- Parent bullet\n  - Child nested detail\n- [x] Verified baseline\n- [ ] Pending stress test\n\n```go\nfmt.Println(\"ok\")\n```\n",
+				Citations: []int{1, 2},
+				Benchmarks: []researchBenchmark{{
+					Title:  "Throughput",
+					Metric: "tok/s",
+					Better: "higher",
+					Series: []researchBenchmarkPoint{
+						{Label: "Engine A", Value: 120, Notes: "Q4_K_M"},
+						{Label: "Engine B", Value: 92},
+					},
+				}},
+			},
+			{
+				Slug:     "pitfalls",
+				GoalID:   1,
+				Order:    2,
+				Category: "Pitfalls",
+				Title:    "Operational Caveats & Edge Cases",
+				Summary:  "Context overflow triggers sudden OOM failures unless bounded [2].",
+				Markdown: "## Failure Modes\n\n> [!WARNING]\n> Exceeding VRAM causes fallback to host RAM.\n\n> [!NOTE]\n> Monitor memory fragmentation across long runs.\n\nDetailed mitigation steps [2].\n",
+				Citations: []int{2},
+			},
+		},
+		Sources: []researchSource{
+			{ID: 1, URL: "https://example.org/engine-a", Title: "Engine A Spec", Domain: "example.org", Fetched: true, Snippet: "Batching docs."},
+			{ID: 2, URL: "https://example.org/oom", Title: "Memory Limits Guide", Domain: "example.org", Fetched: false, Snippet: "Snippet preview."},
+		},
+	}
+
+	rendered := renderResearchPortalHTML(state)
+	for _, want := range []string{
+		`id="research-state" type="application/json"`,
+		`sourceById.has(n)`,
+		`data-nav-view="overview"`,
+		`id="read-progress"`,
+		`id="sidebar-backdrop"`,
+		`id="cite-popover"`,
+		`id="print-all-container"`,
+		`table-wrap`,
+		`callout--warning`,
+		`callout--tip`,
+		`callout--important`,
+		`callout--note`,
+		`Architecture &amp; Performance Report`,
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("renderResearchPortalHTML missing expected token %q", want)
+		}
+	}
+
+	startMarker := `<script id="research-state" type="application/json">`
+	startIdx := strings.Index(rendered, startMarker)
+	if startIdx < 0 {
+		t.Fatal("missing research-state script tag")
+	}
+	jsonStart := startIdx + len(startMarker)
+	jsonEnd := strings.Index(rendered[jsonStart:], `</script>`)
+	if jsonEnd < 0 {
+		t.Fatal("missing closing </script> for research-state")
+	}
+	var decoded researchState
+	if err := json.Unmarshal([]byte(rendered[jsonStart:jsonStart+jsonEnd]), &decoded); err != nil {
+		t.Fatalf("embedded research-state JSON invalid: %v", err)
+	}
+	if len(decoded.Articles) != 2 || len(decoded.Sources) != 2 || len(decoded.Goals) != 2 {
+		t.Fatalf("unexpected decoded state counts: %+v", decoded)
+	}
+
+	profile := deepResearchProfileFor("standard")
+	fullSys := buildDeepResearchSystemPrompt(t.TempDir(), state, &state.Goals[0], profile, false)
+	compactSys := buildCompactDeepResearchSystemPrompt(&state.Goals[0], profile)
+	for _, bad := range []string{"</think>", "<tool_call>", "<function>", "<parameter>"} {
+		if strings.Contains(fullSys, bad) || strings.Contains(compactSys, bad) {
+			t.Fatalf("prompt must not contain raw control token %q", bad)
+		}
+	}
+}

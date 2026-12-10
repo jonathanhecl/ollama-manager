@@ -36,165 +36,1066 @@ const researchPortalTemplate = `<!doctype html>
 <title>__PORTAL_TITLE__</title>
 <style>
 :root {
-  --bg: #0b1018;
-  --surface: #111824;
-  --surface-2: #172131;
-  --border: #243247;
-  --text: #e6edf7;
-  --muted: #8ea0b8;
-  --accent: #6aa2ff;
-  --accent-soft: rgba(106, 162, 255, 0.14);
+  --bg: #080d14;
+  --surface: #101723;
+  --surface-2: #162030;
+  --surface-3: #1c293d;
+  --border: #233248;
+  --border-strong: #314664;
+  --text: #e7eef8;
+  --text-dim: #b8c7dc;
+  --muted: #8a9db7;
+  --accent: #6aa4ff;
+  --accent-2: #38bdf8;
+  --accent-soft: rgba(106, 164, 255, 0.14);
   --good: #4ade80;
+  --good-soft: rgba(74, 222, 128, 0.14);
   --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.14);
   --bad: #f87171;
-  --code-bg: #090d14;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  --bad-soft: rgba(248, 113, 113, 0.14);
+  --purple: #a78bfa;
+  --purple-soft: rgba(167, 139, 250, 0.14);
+  --code-bg: #070b11;
+  --shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+  --radius: 12px;
 }
 html[data-theme="light"] {
-  --bg: #f5f7fb;
+  --bg: #f4f7fb;
   --surface: #ffffff;
   --surface-2: #eef2f8;
-  --border: #d7e0ec;
-  --text: #162032;
-  --muted: #5a6b82;
+  --surface-3: #e3eaf4;
+  --border: #d4deec;
+  --border-strong: #b7c6db;
+  --text: #141e30;
+  --text-dim: #314158;
+  --muted: #5b6d85;
   --accent: #2563eb;
+  --accent-2: #0284c7;
   --accent-soft: rgba(37, 99, 235, 0.1);
-  --good: #16a34a;
-  --warn: #d97706;
-  --bad: #dc2626;
+  --good: #15803d;
+  --good-soft: rgba(21, 128, 61, 0.1);
+  --warn: #b45309;
+  --warn-soft: rgba(180, 83, 9, 0.1);
+  --bad: #b91c1c;
+  --bad-soft: rgba(185, 28, 28, 0.1);
+  --purple: #6d28d9;
+  --purple-soft: rgba(109, 40, 217, 0.1);
   --code-bg: #f1f5f9;
-  --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+  --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; line-height: 1.65; }
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  line-height: 1.68;
+  font-variant-numeric: tabular-nums;
+}
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
+button { font-family: inherit; }
 
-.app-shell { display: grid; grid-template-columns: 290px minmax(0, 1fr); min-height: 100vh; }
-.sidebar { background: var(--surface); border-right: 1px solid var(--border); padding: 18px 16px; display: flex; flex-direction: column; gap: 14px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
-.brand-title { font-size: 1.08rem; font-weight: 700; margin: 0 0 4px; letter-spacing: -0.01em; }
-.brand-sub { font-size: 0.82rem; color: var(--muted); margin: 0; }
+.read-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 2.5px;
+  width: 0%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  z-index: 60;
+  transition: width 0.08s linear;
+  pointer-events: none;
+}
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 276px minmax(0, 1fr);
+  min-height: 100vh;
+}
+.app-shell.sidebar-collapsed {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+.app-shell.sidebar-collapsed .sidebar {
+  width: 0;
+  padding: 0;
+  border-right: none;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sidebar {
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 18px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  z-index: 45;
+  transition: opacity 0.15s ease;
+}
+.sidebar-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.brand-title {
+  font-size: 1.04rem;
+  font-weight: 750;
+  margin: 0 0 4px;
+  letter-spacing: -0.015em;
+  line-height: 1.28;
+}
+.brand-sub {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.45;
+}
+.sidebar-close-btn {
+  display: none;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 1.05rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.sidebar-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 8, 14, 0.62);
+  backdrop-filter: blur(2px);
+  z-index: 40;
+}
+.sidebar-backdrop.open { display: block; }
+
 .stats-row { display: flex; flex-wrap: wrap; gap: 6px; }
-.stat-pill { font-size: 0.74rem; padding: 3px 8px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
-.search-input { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.86rem; outline: none; }
-.search-input:focus { border-color: var(--accent); }
+.stat-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.search-wrap { position: relative; }
+.search-input {
+  width: 100%;
+  padding: 8px 30px 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.84rem;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.search-count {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 0.7rem;
+  color: var(--muted);
+  pointer-events: none;
+}
 
-.nav-section-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 10px 4px 6px; font-weight: 700; }
+.nav-section-label {
+  font-size: 0.69rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin: 12px 4px 5px;
+  font-weight: 700;
+}
 .nav-list { display: flex; flex-direction: column; gap: 4px; }
-.nav-btn { width: 100%; text-align: left; background: transparent; border: 1px solid transparent; color: var(--text); padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 0.86rem; display: flex; flex-direction: column; gap: 2px; transition: background 0.15s, border-color 0.15s; }
+.nav-btn {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text);
+  padding: 8px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: 0.84rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: background 0.15s, border-color 0.15s, transform 0.1s;
+}
 .nav-btn:hover { background: var(--surface-2); }
-.nav-btn.active { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
-.nav-btn-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 600; }
-.nav-cat { font-size: 0.71rem; color: var(--muted); }
-.nav-tools { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); display: flex; gap: 8px; flex-wrap: wrap; }
-.tool-btn { flex: 1; min-width: 90px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 0.8rem; cursor: pointer; }
-.tool-btn:hover { border-color: var(--accent); }
+.nav-btn.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.nav-btn-top {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-weight: 600;
+  line-height: 1.32;
+}
+.nav-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+.nav-cat {
+  font-size: 0.71rem;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+.nav-tools {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.tool-btn {
+  padding: 7px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s;
+}
+.tool-btn:hover { border-color: var(--accent); background: var(--surface-3); }
+.tool-btn--primary {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+}
 
 .main-wrap { display: flex; flex-direction: column; min-width: 0; }
-.topbar-mobile { display: none; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--surface); position: sticky; top: 0; z-index: 20; }
-.main-content { width: 100%; max-width: 960px; margin: 0 auto; padding: 28px 32px 64px; }
+.desktop-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 85%, transparent);
+  backdrop-filter: blur(8px);
+  position: sticky;
+  top: 0;
+  z-index: 25;
+}
+.desktop-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.bar-icon-btn {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.bar-icon-btn:hover { border-color: var(--accent); }
+.topbar-mobile {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  position: sticky;
+  top: 0;
+  z-index: 25;
+}
+.mobile-title {
+  font-size: 0.92rem;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
 
-.article-header { border-bottom: 1px solid var(--border); padding-bottom: 18px; margin-bottom: 22px; }
-.article-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 0.78rem; color: var(--muted); }
-.badge { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 0.74rem; font-weight: 600; background: var(--accent-soft); color: var(--accent); }
+.main-content {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 26px 30px 72px;
+}
+
+.breadcrumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.crumb-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  font-size: inherit;
+  cursor: pointer;
+}
+.crumb-link:hover { text-decoration: underline; }
+
+/* Overview Dashboard */
+.hero-card {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 26px 28px;
+  background:
+    radial-gradient(600px circle at 95% 0%, var(--accent-soft), transparent 55%),
+    linear-gradient(180deg, var(--surface), color-mix(in srgb, var(--surface) 80%, var(--bg)));
+  box-shadow: var(--shadow);
+  margin-bottom: 20px;
+}
+.hero-title {
+  font-size: clamp(1.55rem, 2.6vw, 2.2rem);
+  line-height: 1.18;
+  margin: 8px 0 10px;
+  letter-spacing: -0.025em;
+}
+.hero-sub {
+  color: var(--text-dim);
+  font-size: 1rem;
+  max-width: 72ch;
+  margin: 0 0 18px;
+}
+.hero-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.cta-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 16px;
+  border-radius: 9px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.86rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: filter 0.15s, transform 0.1s;
+}
+.cta-btn:hover { filter: brightness(1.08); }
+.cta-btn--ghost {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.cta-btn--ghost:hover { border-color: var(--accent); }
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 12px;
+  margin-bottom: 22px;
+}
+.kpi-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+.kpi-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 700;
+}
+.kpi-val {
+  font-size: 1.5rem;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  margin: 3px 0 2px;
+}
+.kpi-sub { font-size: 0.77rem; color: var(--muted); }
+.mini-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+  margin-top: 8px;
+}
+.mini-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--good));
+}
+
+.section-heading {
+  font-size: 1.12rem;
+  font-weight: 720;
+  margin: 24px 0 12px;
+  letter-spacing: -0.01em;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.synthesis-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 16px 20px;
+  margin-bottom: 22px;
+}
+.synthesis-card p { margin: 0 0 8px; color: var(--text-dim); font-size: 0.95rem; }
+.synthesis-card p:last-child { margin-bottom: 0; }
+
+.chapter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 14px;
+}
+.chapter-card {
+  text-align: left;
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.16s, transform 0.12s, box-shadow 0.16s;
+}
+.chapter-card:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow);
+}
+.chapter-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+.chapter-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--accent);
+}
+.chapter-card-title {
+  font-size: 1.03rem;
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 0;
+}
+.chapter-card-sum {
+  font-size: 0.86rem;
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.chapter-card-foot {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  width: 100%;
+}
+
+/* Article Layout + Right Rail TOC */
+.article-layout {
+  display: block;
+  max-width: 820px;
+  margin: 0 auto;
+}
+.toc-rail { display: none; }
+.toc-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 15px;
+  margin-bottom: 22px;
+}
+.toc-box summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 700;
+}
+.toc-list {
+  list-style: none;
+  margin: 10px 0 2px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.toc-list a {
+  display: block;
+  font-size: 0.83rem;
+  color: var(--text-dim);
+  padding: 2px 6px;
+  border-left: 2px solid transparent;
+  border-radius: 0 5px 5px 0;
+}
+.toc-list a:hover { color: var(--accent); text-decoration: none; }
+.toc-list a.active {
+  color: var(--accent);
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.toc-h3 { padding-left: 12px; opacity: 0.88; font-size: 0.8rem; }
+
+@media (min-width: 1280px) {
+  .article-layout.has-toc {
+    display: grid;
+    grid-template-columns: minmax(0, 820px) 220px;
+    gap: 30px;
+    max-width: 1070px;
+    align-items: start;
+  }
+  .article-layout.has-toc .toc-box { display: none; }
+  .article-layout.has-toc .toc-rail {
+    display: block;
+    position: sticky;
+    top: 64px;
+    max-height: calc(100vh - 88px);
+    overflow-y: auto;
+    padding: 12px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .toc-rail-title {
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--muted);
+    font-weight: 700;
+    margin: 0 0 8px;
+  }
+}
+
+.article-header {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 18px;
+  margin-bottom: 22px;
+}
+.article-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 10px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  font-weight: 650;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 .badge-muted { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
-.badge-good { background: rgba(74, 222, 128, 0.14); color: var(--good); }
-.badge-warn { background: rgba(251, 191, 36, 0.14); color: var(--warn); }
-.article-title { font-size: 1.85rem; line-height: 1.22; margin: 0 0 10px; letter-spacing: -0.02em; }
-.article-summary { background: var(--surface); border-left: 3px solid var(--accent); padding: 12px 16px; border-radius: 0 8px 8px 0; color: var(--text); font-size: 0.96rem; margin-top: 12px; }
+.badge-good { background: var(--good-soft); color: var(--good); }
+.badge-warn { background: var(--warn-soft); color: var(--warn); }
+.badge-bad { background: var(--bad-soft); color: var(--bad); }
+.article-title {
+  font-size: clamp(1.5rem, 2.4vw, 2rem);
+  line-height: 1.22;
+  margin: 0 0 10px;
+  letter-spacing: -0.02em;
+}
+.article-summary {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  padding: 13px 16px;
+  border-radius: 0 10px 10px 0;
+  color: var(--text-dim);
+  font-size: 0.96rem;
+  margin-top: 12px;
+}
+.article-summary-label {
+  display: block;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--accent);
+  font-weight: 700;
+  margin-bottom: 4px;
+}
 
-.toc-box { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; margin-bottom: 22px; }
-.toc-title { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 8px; font-weight: 700; }
-.toc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; }
-.toc-list a { font-size: 0.85rem; }
-.toc-h3 { opacity: 0.88; font-size: 0.81rem; }
+/* Markdown Body & Editorial Blocks */
+.md-body { font-size: 1rem; color: var(--text); }
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 {
+  margin: 1.65em 0 0.6em;
+  line-height: 1.3;
+  scroll-margin-top: 72px;
+  letter-spacing: -0.015em;
+}
+.md-body h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 7px;
+  font-size: 1.36rem;
+}
+.h2-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 1px 7px;
+  border-radius: 6px;
+  flex: 0 0 auto;
+}
+.h-anchor {
+  margin-left: auto;
+  font-size: 0.88rem;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.md-body h2:hover .h-anchor, .md-body h3:hover .h-anchor { opacity: 0.9; }
+.md-body h3 { font-size: 1.12rem; color: var(--text); }
+.md-body p { margin: 0 0 1.05em; max-width: 74ch; }
+.md-body ul, .md-body ol { margin: 0 0 1.05em; padding-left: 1.45em; max-width: 74ch; }
+.md-body ul ul, .md-body ol ol, .md-body ul ol, .md-body ol ul { margin: 0.35em 0 0.35em; }
+.md-body li { margin-bottom: 0.38em; }
+.md-body ul.task-list { list-style: none; padding-left: 0.4em; }
+.md-body li.task-item { display: flex; align-items: flex-start; gap: 8px; }
+.task-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  font-size: 0.72rem;
+  flex: 0 0 auto;
+}
+.task-box.checked { background: var(--good-soft); border-color: var(--good); color: var(--good); font-weight: 700; }
 
-.md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: 1.5em 0 0.55em; line-height: 1.3; scroll-margin-top: 20px; }
-.md-body h2 { border-bottom: 1px solid var(--border); padding-bottom: 6px; font-size: 1.35rem; }
-.md-body p { margin: 0 0 1em; }
-.md-body ul, .md-body ol { margin: 0 0 1em; padding-left: 1.45em; }
-.md-body li { margin-bottom: 0.35em; }
-.md-body blockquote { margin: 1em 0; padding: 10px 16px; border-left: 3px solid var(--border); background: var(--surface); border-radius: 0 8px 8px 0; color: var(--muted); }
-.md-body code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em; background: var(--surface-2); padding: 2px 5px; border-radius: 5px; }
-.md-body pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; margin: 1.1em 0; }
-.code-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 0.76rem; color: var(--muted); }
-.copy-btn { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 6px; padding: 2px 8px; font-size: 0.74rem; cursor: pointer; }
+.md-body blockquote {
+  margin: 1.15em 0;
+  padding: 11px 16px;
+  border-left: 3px solid var(--border-strong);
+  background: var(--surface);
+  border-radius: 0 10px 10px 0;
+  color: var(--text-dim);
+}
+.callout {
+  margin: 1.2em 0;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-left: 3.5px solid var(--accent);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.callout--note { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface)); }
+.callout--tip { border-left-color: var(--good); background: color-mix(in srgb, var(--good-soft) 45%, var(--surface)); }
+.callout--important { border-left-color: var(--purple); background: color-mix(in srgb, var(--purple-soft) 45%, var(--surface)); }
+.callout--warning { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn-soft) 45%, var(--surface)); }
+.callout--caution { border-left-color: var(--bad); background: color-mix(in srgb, var(--bad-soft) 45%, var(--surface)); }
+.callout-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.78rem;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-bottom: 5px;
+}
+.callout--note .callout-head { color: var(--accent); }
+.callout--tip .callout-head { color: var(--good); }
+.callout--important .callout-head { color: var(--purple); }
+.callout--warning .callout-head { color: var(--warn); }
+.callout--caution .callout-head { color: var(--bad); }
+.callout-body { font-size: 0.94rem; color: var(--text-dim); }
+.callout-body p:last-child { margin-bottom: 0; }
+
+.md-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.87em;
+  background: var(--surface-2);
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+.md-body pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  margin: 1.2em 0;
+}
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.code-meta { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.code-lines { font-size: 0.7rem; opacity: 0.8; }
+.copy-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 2px 9px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+}
 .copy-btn:hover { border-color: var(--accent); }
-.md-body pre code { display: block; background: transparent; padding: 12px 14px; overflow-x: auto; line-height: 1.5; }
-.md-body table { width: 100%; border-collapse: collapse; margin: 1.2em 0; font-size: 0.9rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.md-body th, .md-body td { padding: 9px 12px; border-bottom: 1px solid var(--border); text-align: left; }
-.md-body th { background: var(--surface-2); font-weight: 600; }
-.md-body img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
-.md-body hr { border: none; border-top: 1px solid var(--border); margin: 1.8em 0; }
+.md-body pre code {
+  display: block;
+  background: transparent;
+  padding: 13px 15px;
+  overflow-x: auto;
+  line-height: 1.52;
+}
 
-.cite-pill { display: inline-flex; align-items: center; padding: 0 5px; margin: 0 1px; border-radius: 5px; font-size: 0.76rem; font-weight: 600; background: var(--accent-soft); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); cursor: pointer; vertical-align: super; line-height: 1.3; }
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 1.25em 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.md-body table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.89rem;
+  min-width: 440px;
+}
+.md-body th, .md-body td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.md-body th {
+  background: var(--surface-2);
+  font-weight: 680;
+  white-space: nowrap;
+}
+.md-body tbody tr:nth-child(even) { background: color-mix(in srgb, var(--surface-2) 38%, transparent); }
+.md-body tbody tr:last-child td { border-bottom: none; }
+.md-body img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+.md-body hr { border: none; border-top: 1px solid var(--border); margin: 1.9em 0; }
+
+.cite-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  margin: 0 1px;
+  border-radius: 5px;
+  font-size: 0.74rem;
+  font-weight: 650;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  cursor: pointer;
+  vertical-align: super;
+  line-height: 1.3;
+}
 .cite-pill:hover { background: var(--accent); color: #fff; text-decoration: none; }
 
-.bench-section { margin-top: 28px; display: flex; flex-direction: column; gap: 18px; }
-.bench-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow); }
+.cite-popover {
+  position: fixed;
+  z-index: 70;
+  max-width: 340px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  font-size: 0.8rem;
+}
+.cite-popover[hidden] { display: none !important; }
+.cite-pop-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.cite-pop-title { font-weight: 700; color: var(--text); line-height: 1.3; margin-bottom: 4px; }
+.cite-pop-snip { color: var(--muted); font-size: 0.76rem; line-height: 1.4; }
+
+/* Benchmarks */
+.bench-section { margin-top: 30px; display: flex; flex-direction: column; gap: 16px; }
+.bench-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  box-shadow: var(--shadow);
+}
 .bench-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
-.bench-title { font-size: 1.02rem; font-weight: 700; margin: 0; }
-.bench-bars { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.bench-title { font-size: 1.02rem; font-weight: 720; margin: 0; }
+.bench-bars { display: flex; flex-direction: column; gap: 10px; }
 .bench-row { display: grid; grid-template-columns: minmax(120px, 210px) minmax(0, 1fr) auto; align-items: center; gap: 10px; }
-.bench-label { font-size: 0.86rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bench-label { font-size: 0.85rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bench-track { height: 14px; background: var(--surface-2); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
-.bench-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), #8b5cf6); transition: width 0.35s ease; }
+.bench-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--purple)); transition: width 0.35s ease; }
 .bench-row.best .bench-fill { background: linear-gradient(90deg, var(--good), #22d3ee); }
-.bench-val { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.84rem; font-weight: 600; }
-.bench-notes { font-size: 0.8rem; color: var(--muted); }
+.bench-val { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.83rem; font-weight: 650; }
+.bench-notes { font-size: 0.78rem; color: var(--muted); margin: -5px 0 4px 2px; }
 
-.refs-section { margin-top: 32px; padding-top: 20px; border-top: 1px solid var(--border); }
-.ref-item { display: flex; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); background: var(--surface); border-radius: 10px; margin-bottom: 8px; transition: border-color 0.25s, box-shadow 0.25s; }
+/* References & Appendix */
+.refs-section { margin-top: 34px; padding-top: 22px; border-top: 1px solid var(--border); }
+.filter-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.filter-tab {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.filter-tab.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+}
+.ref-item {
+  display: flex;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 10px;
+  margin-bottom: 9px;
+  transition: border-color 0.25s, box-shadow 0.25s;
+}
 .ref-item.highlight { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.ref-id { font-weight: 700; color: var(--accent); min-width: 34px; }
-.ref-meta { font-size: 0.78rem; color: var(--muted); margin-top: 2px; word-break: break-all; }
+.ref-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  color: var(--accent);
+  min-width: 36px;
+}
+.ref-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 600; }
+.ref-meta { font-size: 0.78rem; color: var(--muted); margin-top: 3px; word-break: break-word; }
+.ref-backlinks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.backlink-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.backlink-btn:hover { border-color: var(--accent); color: var(--accent); }
 
-.pager { display: flex; justify-content: space-between; gap: 12px; margin-top: 32px; padding-top: 18px; border-top: 1px solid var(--border); }
-.pager-btn { background: var(--surface); border: 1px solid var(--border); color: var(--text); padding: 10px 14px; border-radius: 10px; cursor: pointer; font-size: 0.88rem; max-width: 48%; text-align: left; }
+.pager {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: stretch;
+  gap: 10px;
+  margin-top: 36px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+.pager-btn {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 10px 14px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+}
 .pager-btn:hover { border-color: var(--accent); }
+.pager-btn--next { text-align: right; align-items: flex-end; }
+.pager-btn--home { text-align: center; justify-content: center; align-items: center; font-weight: 650; }
+.pager-dir { font-size: 0.71rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
 
-.goal-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; }
-.step-row { display: flex; align-items: flex-start; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 0.88rem; }
+.goal-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
+.step-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.88rem;
+}
 .step-row:last-child { border-bottom: none; }
+.exp-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.exp-chip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
 
-@media (max-width: 860px) {
-  .app-shell { grid-template-columns: 1fr; }
-  .sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: 290px; z-index: 40; transform: translateX(-105%); transition: transform 0.2s ease; }
+.print-all-container { display: none; }
+.print-chapter { margin-bottom: 28px; padding-bottom: 24px; border-bottom: 2px solid #d4deec; page-break-after: always; }
+.print-chapter:last-child { page-break-after: auto; border-bottom: none; }
+
+@media (max-width: 960px) {
+  .app-shell, .app-shell.sidebar-collapsed { grid-template-columns: 1fr; }
+  .sidebar, .app-shell.sidebar-collapsed .sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 288px;
+    padding: 18px 15px;
+    border-right: 1px solid var(--border);
+    z-index: 50;
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(-105%);
+    transition: transform 0.2s ease;
+  }
   .sidebar.open { transform: translateX(0); box-shadow: var(--shadow); }
+  .sidebar-close-btn { display: inline-flex; align-items: center; justify-content: center; }
+  .desktop-bar { display: none; }
   .topbar-mobile { display: flex; }
-  .main-content { padding: 20px 16px 48px; }
+  .main-content { padding: 18px 15px 56px; }
+  .hero-card { padding: 20px 18px; }
+  .pager { grid-template-columns: 1fr; }
+  .pager-btn--next { text-align: left; align-items: flex-start; }
   .bench-row { grid-template-columns: 1fr; gap: 4px; }
 }
 @media print {
-  .sidebar, .topbar-mobile, .pager, .copy-btn { display: none !important; }
-  .app-shell { display: block; }
-  html, body { background: #fff; color: #000; }
+  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .read-progress, .cite-popover, .hero-actions, .filter-tabs { display: none !important; }
+  .app-shell { display: block !important; }
+  .main-content { max-width: 100%; padding: 0; }
+  html, body { background: #fff !important; color: #111 !important; }
+  .hero-card, .kpi-card, .synthesis-card, .chapter-card, .article-summary, .callout, .bench-card, .ref-item, .goal-card, .table-wrap, pre {
+    background: #fff !important;
+    color: #111 !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: none !important;
+  }
+  body.print-full-report #main { display: none !important; }
+  body.print-full-report .print-all-container { display: block !important; }
 }
 </style>
 </head>
 <body>
-<div class="app-shell">
+<div id="read-progress" class="read-progress" aria-hidden="true"></div>
+<div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+<div id="app-shell" class="app-shell">
   <aside id="sidebar" class="sidebar">
-    <div>
-      <h1 id="portal-title" class="brand-title">__PORTAL_TITLE__</h1>
-      <p id="portal-sub" class="brand-sub"></p>
+    <div class="sidebar-head">
+      <div style="min-width:0;">
+        <h1 id="portal-title" class="brand-title">__PORTAL_TITLE__</h1>
+        <p id="portal-sub" class="brand-sub"></p>
+      </div>
+      <button id="sidebar-close-btn" type="button" class="sidebar-close-btn" aria-label="Close navigation">&times;</button>
     </div>
     <div id="portal-stats" class="stats-row"></div>
-    <input id="search-input" class="search-input" type="search" placeholder="Search articles &amp; sources...">
+    <div class="search-wrap">
+      <input id="search-input" class="search-input" type="search" placeholder="Search chapters &amp; sources...">
+      <span id="search-count" class="search-count"></span>
+    </div>
     <div id="nav-container"></div>
     <div class="nav-tools">
       <button id="theme-btn" type="button" class="tool-btn">Theme</button>
-      <button id="print-btn" type="button" class="tool-btn">Print / PDF</button>
+      <button id="print-btn" type="button" class="tool-btn">Print</button>
+      <button id="print-all-btn" type="button" class="tool-btn tool-btn--primary">Full PDF</button>
     </div>
   </aside>
   <div class="main-wrap">
+    <div class="desktop-bar">
+      <div class="desktop-bar-left">
+        <button id="sidebar-toggle-btn" type="button" class="bar-icon-btn" aria-label="Toggle sidebar">☰ Contents</button>
+        <span id="desktop-crumb" class="brand-sub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></span>
+      </div>
+      <button id="desktop-theme-btn" type="button" class="bar-icon-btn">Theme</button>
+    </div>
     <div class="topbar-mobile">
-      <button id="menu-btn" type="button" class="tool-btn" style="flex:0 0 auto;">Menu</button>
-      <strong id="mobile-title" style="font-size:0.95rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">__PORTAL_TITLE__</strong>
+      <button id="menu-btn" type="button" class="bar-icon-btn">☰ Menu</button>
+      <strong id="mobile-title" class="mobile-title">__PORTAL_TITLE__</strong>
+      <button id="mobile-theme-btn" type="button" class="bar-icon-btn">Theme</button>
     </div>
     <main id="main" class="main-content"></main>
+    <section id="print-all-container" class="print-all-container main-content"></section>
   </div>
 </div>
+<div id="cite-popover" class="cite-popover" hidden></div>
 
 <script id="research-state" type="application/json">__RESEARCH_STATE_JSON__</script>
 <script>
@@ -206,13 +1107,17 @@ a:hover { text-decoration: underline; }
     state = JSON.parse(rawEl ? rawEl.textContent : "{}") || state;
   } catch (e) {}
 
-  const articles = Array.isArray(state.articles) ? state.articles : [];
+  const articles = (Array.isArray(state.articles) ? state.articles : []).slice().sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
   const sources = Array.isArray(state.sources) ? state.sources : [];
   const goals = Array.isArray(state.goals) ? state.goals : [];
   const sourceById = new Map(sources.map((s) => [Number(s.id), s]));
 
-  let activeView = articles.length ? { type: "article", slug: articles[0].slug } : { type: "plan" };
+  let activeView = articles.length >= 2
+    ? { type: "overview" }
+    : (articles.length === 1 ? { type: "article", slug: articles[0].slug } : { type: "plan" });
   let searchQuery = "";
+  let sourceFilter = "all";
+  let tocObserver = null;
 
   const htmlEl = document.documentElement;
   try {
@@ -246,7 +1151,35 @@ a:hover { text-decoration: underline; }
     return String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "sec";
   }
 
-  function renderInline(raw, headingsOut) {
+  function pad2(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+
+  function wordCountOf(text) {
+    const t = String(text || "").trim();
+    return t ? t.split(/\s+/).filter(Boolean).length : 0;
+  }
+
+  function readMins(words) {
+    return Math.max(1, Math.round((Number(words) || 0) / 220));
+  }
+
+  function fmtElapsed(ms) {
+    const sec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+    if (sec < 60) return sec + "s";
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    if (m < 60) return m + "m" + (s ? " " + s + "s" : "");
+    const h = Math.floor(m / 60);
+    return h + "h " + (m % 60) + "m";
+  }
+
+  function domainOf(src) {
+    if (src && src.domain) return src.domain;
+    try { return new URL(src.url).hostname; } catch (e) { return ""; }
+  }
+
+  function renderInline(raw) {
     let out = esc(raw);
     const codeTokens = [];
     out = out.replace(/\x60([^\x60]+)\x60/g, function (_, code) {
@@ -264,6 +1197,7 @@ a:hover { text-decoration: underline; }
       if (!u) return label;
       return '<a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + label + "</a>";
     });
+    out = out.replace(/~~([^~]+)~~/g, "<del>$1</del>");
     out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
     out = out.replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, function (_, grp) {
@@ -273,7 +1207,7 @@ a:hover { text-decoration: underline; }
       }
       return nums.map((n) => {
         const src = sourceById.get(n);
-        const title = esc(src.title + " — " + src.url);
+        const title = esc((src.title || src.url) + " — " + src.url);
         return '<a class="cite-pill" href="#src-' + n + '" data-cite="' + n + '" title="' + title + '">[' + n + "]</a>";
       }).join("");
     });
@@ -283,10 +1217,61 @@ a:hover { text-decoration: underline; }
     return out;
   }
 
+  function calloutIconSVG(kind) {
+    if (kind === "tip") return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.7.5 1 1.3 1 2.3h6c0-1 .3-1.8 1-2.3A7 7 0 0 0 12 2z"/></svg>';
+    if (kind === "warning" || kind === "caution") return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+    if (kind === "important") return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+    return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>';
+  }
+
+  function parseListBlock(lines, startIdx) {
+    let i = startIdx;
+    const baseIndent = lines[i].match(/^(\s*)/)[1].length;
+    const ordered = /^\s*\d+\.\s+/.test(lines[i]);
+    const itemRe = ordered ? /^\s*\d+\.\s+(.*)$/ : /^\s*[-*]\s+(.*)$/;
+    const items = [];
+    let isTaskList = false;
+
+    while (i < lines.length) {
+      if (!lines[i].trim()) break;
+      const indent = lines[i].match(/^(\s*)/)[1].length;
+      if (indent < baseIndent) break;
+      if (indent > baseIndent) {
+        if (items.length) {
+          const sub = parseListBlock(lines, i);
+          if (sub.html) {
+            items[items.length - 1] += sub.html;
+            i = sub.nextIdx;
+            continue;
+          }
+        }
+        break;
+      }
+      const sameOrd = /^\s*\d+\.\s+/.test(lines[i]);
+      if (sameOrd !== ordered) break;
+      const m = lines[i].match(itemRe);
+      if (!m) break;
+      let text = m[1];
+      const taskM = !ordered ? text.match(/^\[(x|X| )\]\s+(.*)$/) : null;
+      if (taskM) {
+        isTaskList = true;
+        const checked = taskM[1].toLowerCase() === "x";
+        items.push('<li class="task-item"><span class="task-box' + (checked ? " checked" : "") + '">' + (checked ? "✓" : "") + '</span><span>' + renderInline(taskM[2]) + "</span></li>");
+      } else {
+        items.push("<li>" + renderInline(text) + "</li>");
+      }
+      i++;
+    }
+    const tag = ordered ? "ol" : "ul";
+    const cls = isTaskList ? ' class="task-list"' : "";
+    return { html: items.length ? "<" + tag + cls + ">" + items.join("") + "</" + tag + ">" : "", nextIdx: i };
+  }
+
   function renderMarkdown(md) {
     const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
     const headings = [];
     const blocks = [];
+    let h2Count = 0;
     let i = 0;
 
     while (i < lines.length) {
@@ -306,7 +1291,7 @@ a:hover { text-decoration: underline; }
         i++;
         const codeStr = codeLines.join("\n");
         blocks.push(
-          '<pre><div class="code-head"><span>' + esc(lang) + '</span><button type="button" class="copy-btn" data-copy="1">Copy</button></div><code>' +
+          '<pre><div class="code-head"><span class="code-meta"><span>' + esc(lang) + '</span><span class="code-lines">' + codeLines.length + ' lines</span></span><button type="button" class="copy-btn" data-copy="1">Copy</button></div><code>' +
           esc(codeStr) + "</code></pre>"
         );
         continue;
@@ -317,8 +1302,14 @@ a:hover { text-decoration: underline; }
         const level = hMatch[1].length;
         const rawText = hMatch[2].trim();
         const hid = slugifyHeading(rawText) + "-" + headings.length;
-        if (level >= 2 && level <= 3) headings.push({ level, id: hid, text: rawText });
-        blocks.push("<h" + level + ' id="' + esc(hid) + '">' + renderInline(rawText) + "</h" + level + ">");
+        if (level === 2) {
+          h2Count++;
+          headings.push({ level, id: hid, text: rawText, num: pad2(h2Count) });
+          blocks.push('<h2 id="' + esc(hid) + '"><span class="h2-num">' + pad2(h2Count) + '</span><span>' + renderInline(rawText) + '</span><a class="h-anchor" href="#' + esc(hid) + '" aria-label="Section link">#</a></h2>');
+        } else {
+          if (level === 3) headings.push({ level, id: hid, text: rawText });
+          blocks.push("<h" + level + ' id="' + esc(hid) + '">' + renderInline(rawText) + (level === 3 ? '<a class="h-anchor" href="#' + esc(hid) + '" aria-label="Section link">#</a>' : "") + "</h" + level + ">");
+        }
         i++;
         continue;
       }
@@ -335,7 +1326,25 @@ a:hover { text-decoration: underline; }
           qLines.push(lines[i].trim().replace(/^>\s?/, ""));
           i++;
         }
-        blocks.push("<blockquote>" + renderInline(qLines.join(" ")) + "</blockquote>");
+        const firstLine = qLines[0] || "";
+        const calloutMatch = firstLine.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i);
+        if (calloutMatch) {
+          const kind = calloutMatch[1].toLowerCase();
+          const bodyParts = [];
+          if (calloutMatch[2] && calloutMatch[2].trim()) bodyParts.push(calloutMatch[2].trim());
+          for (let qi = 1; qi < qLines.length; qi++) {
+            if (qLines[qi].trim()) bodyParts.push(qLines[qi].trim());
+          }
+          const bodyHtml = bodyParts.length ? "<p>" + bodyParts.map(renderInline).join("<br>") + "</p>" : "";
+          blocks.push(
+            '<aside class="callout callout--' + esc(kind) + '">' +
+              '<div class="callout-head">' + calloutIconSVG(kind) + "<span>" + esc(kind.toUpperCase()) + "</span></div>" +
+              '<div class="callout-body">' + bodyHtml + "</div>" +
+            "</aside>"
+          );
+        } else {
+          blocks.push("<blockquote>" + renderInline(qLines.join(" ")) + "</blockquote>");
+        }
         continue;
       }
 
@@ -348,33 +1357,22 @@ a:hover { text-decoration: underline; }
           rows.push(parseRow(lines[i]));
           i++;
         }
-        let tbl = "<table><thead><tr>" + headers.map((h) => "<th>" + renderInline(h) + "</th>").join("") + "</tr></thead><tbody>";
+        let tbl = '<div class="table-wrap"><table><thead><tr>' + headers.map((h) => "<th>" + renderInline(h) + "</th>").join("") + "</tr></thead><tbody>";
         for (const r of rows) {
           tbl += "<tr>" + headers.map((_, ci) => "<td>" + renderInline(r[ci] || "") + "</td>").join("") + "</tr>";
         }
-        tbl += "</tbody></table>";
+        tbl += "</tbody></table></div>";
         blocks.push(tbl);
         continue;
       }
 
-      if (/^\s*[-*]\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-          items.push("<li>" + renderInline(lines[i].replace(/^\s*[-*]\s+/, "")) + "</li>");
-          i++;
+      if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
+        const listRes = parseListBlock(lines, i);
+        if (listRes.html) {
+          blocks.push(listRes.html);
+          i = listRes.nextIdx;
+          continue;
         }
-        blocks.push("<ul>" + items.join("") + "</ul>");
-        continue;
-      }
-
-      if (/^\s*\d+\.\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-          items.push("<li>" + renderInline(lines[i].replace(/^\s*\d+\.\s+/, "")) + "</li>");
-          i++;
-        }
-        blocks.push("<ol>" + items.join("") + "</ol>");
-        continue;
       }
 
       const pLines = [];
@@ -406,11 +1404,11 @@ a:hover { text-decoration: underline; }
         const pct = Math.max(3, Math.round((val / maxVal) * 100));
         const isBest = val === bestVal;
         return '<div class="bench-row' + (isBest ? " best" : "") + '">' +
-          '<div class="bench-label" title="' + esc(p.label) + '">' + esc(p.label) + (isBest ? " ★" : "") + "</div>" +
+          '<div class="bench-label" title="' + esc(p.label) + '">' + esc(p.label) + (isBest ? ' <span class="badge badge-good">★ Best</span>' : "") + "</div>" +
           '<div class="bench-track"><div class="bench-fill" style="width:' + pct + '%"></div></div>' +
           '<div class="bench-val">' + esc(val) + esc(unit) + "</div>" +
         "</div>" +
-        (p.notes ? '<div class="bench-notes" style="margin:-6px 0 4px 2px;">' + esc(p.notes) + "</div>" : "");
+        (p.notes ? '<div class="bench-notes">' + esc(p.notes) + "</div>" : "");
       }).join("");
 
       return '<div class="bench-card">' +
@@ -421,33 +1419,79 @@ a:hover { text-decoration: underline; }
     }).join("") + "</section>";
   }
 
-  function renderSourceItem(src) {
+  function buildSourceBacklinksMap() {
+    const map = new Map();
+    articles.forEach((a, idx) => {
+      const cited = Array.isArray(a.citations) ? a.citations : [];
+      for (const rawId of cited) {
+        const sid = Number(rawId);
+        if (!sid) continue;
+        if (!map.has(sid)) map.set(sid, []);
+        map.get(sid).push({ slug: a.slug, num: pad2(idx + 1), title: a.title });
+      }
+    });
+    return map;
+  }
+
+  function renderSourceItem(src, backlinksMap) {
     const u = safeUrl(src.url, false);
     const link = u ? '<a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(src.title || src.url) + "</a>" : esc(src.title || src.url);
+    const dom = domainOf(src);
+    const refs = backlinksMap ? (backlinksMap.get(Number(src.id)) || []) : [];
+    const backlinkHtml = refs.length
+      ? '<div class="ref-backlinks">' + refs.map((r) => '<button type="button" class="backlink-btn" data-go="' + esc(r.slug) + '" title="' + esc(r.title) + '">Ch. ' + esc(r.num) + "</button>").join("") + "</div>"
+      : "";
     return '<div class="ref-item" id="src-' + Number(src.id) + '">' +
       '<div class="ref-id">[' + Number(src.id) + "]</div>" +
-      '<div><div>' + link + (src.fetched ? ' <span class="badge badge-good">fetched</span>' : "") + "</div>" +
-      '<div class="ref-meta">' + esc(src.url) + "</div>" +
-      (src.snippet ? '<div class="ref-meta">' + esc(src.snippet) + "</div>" : "") +
+      '<div style="min-width:0;flex:1;">' +
+        '<div class="ref-title-row">' + link +
+          (dom ? '<span class="badge badge-muted">' + esc(dom) + "</span>" : "") +
+          (src.fetched ? '<span class="badge badge-good">Verified</span>' : '<span class="badge badge-muted">Snippet</span>') +
+        "</div>" +
+        '<div class="ref-meta">' + esc(src.url) + "</div>" +
+        (src.snippet ? '<div class="ref-meta">' + esc(src.snippet) + "</div>" : "") +
+        backlinkHtml +
       "</div></div>";
   }
 
-  function renderSidebar() {
-    document.getElementById("portal-title").textContent = state.portal_title || "Deep Research Report";
-    document.getElementById("mobile-title").textContent = state.portal_title || "Deep Research Report";
-    document.getElementById("portal-sub").textContent = state.portal_subtitle || "";
-    document.getElementById("portal-stats").innerHTML =
-      '<span class="stat-pill">' + articles.length + " articles</span>" +
-      '<span class="stat-pill">' + sources.length + " sources</span>" +
-      '<span class="stat-pill">' + goals.length + " goal(s)</span>";
-
+  function filteredArticles() {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = !q ? articles : articles.filter((a) =>
+    if (!q) return articles;
+    return articles.filter((a) =>
       (a.title || "").toLowerCase().includes(q) ||
       (a.category || "").toLowerCase().includes(q) ||
       (a.summary || "").toLowerCase().includes(q) ||
       (a.markdown || "").toLowerCase().includes(q)
     );
+  }
+
+  function closeMobileDrawer() {
+    const sb = document.getElementById("sidebar");
+    const bd = document.getElementById("sidebar-backdrop");
+    if (sb) sb.classList.remove("open");
+    if (bd) bd.classList.remove("open");
+  }
+
+  function renderSidebar() {
+    const title = state.portal_title || "Deep Research Report";
+    document.getElementById("portal-title").textContent = title;
+    document.getElementById("mobile-title").textContent = title;
+    document.getElementById("portal-sub").textContent = state.portal_subtitle || "";
+    const fetchedCount = sources.filter((s) => s.fetched).length;
+    document.getElementById("portal-stats").innerHTML =
+      '<span class="stat-pill">' + articles.length + " chapters</span>" +
+      '<span class="stat-pill">' + fetchedCount + "/" + sources.length + " verified</span>" +
+      '<span class="stat-pill">' + goals.length + " goal(s)</span>";
+
+    const filtered = filteredArticles();
+    const countEl = document.getElementById("search-count");
+    if (countEl) countEl.textContent = searchQuery.trim() ? (filtered.length + "/" + articles.length) : "";
+
+    let html = '<div class="nav-list">' +
+      '<button type="button" class="nav-btn' + (activeView.type === "overview" ? " active" : "") + '" data-nav-view="overview">' +
+        '<span class="nav-btn-top"><span class="nav-num">00</span><span>Executive Overview</span></span>' +
+        '<span class="nav-cat"><span>Synthesis &amp; Key Findings</span><span>' + articles.length + " ch</span></span>" +
+      "</button></div>";
 
     const byGoal = new Map();
     for (const a of filtered) {
@@ -456,14 +1500,16 @@ a:hover { text-decoration: underline; }
       byGoal.get(gid).push(a);
     }
 
-    let html = "";
     for (const [gid, list] of [...byGoal.entries()].sort((x, y) => x[0] - y[0])) {
-      html += '<div class="nav-section-label">Goal #' + gid + "</div><div class=\"nav-list\">";
+      html += '<div class="nav-section-label">Goal #' + gid + '</div><div class="nav-list">';
       for (const a of list) {
+        const globalIdx = articles.indexOf(a);
+        const chNum = pad2(globalIdx >= 0 ? globalIdx + 1 : 1);
+        const mins = readMins(wordCountOf(a.markdown));
         const isActive = activeView.type === "article" && activeView.slug === a.slug;
         html += '<button type="button" class="nav-btn' + (isActive ? " active" : "") + '" data-nav-article="' + esc(a.slug) + '">' +
-          '<span class="nav-btn-top"><span>' + esc(a.title) + "</span></span>" +
-          '<span class="nav-cat">' + esc(a.category || "Research") + "</span>" +
+          '<span class="nav-btn-top"><span class="nav-num">' + chNum + "</span><span>" + esc(a.title) + "</span></span>" +
+          '<span class="nav-cat"><span>' + esc(a.category || "Research") + "</span><span>" + mins + "m</span></span>" +
         "</button>";
       }
       html += "</div>";
@@ -479,90 +1525,155 @@ a:hover { text-decoration: underline; }
     nav.querySelectorAll("[data-nav-article]").forEach((btn) => {
       btn.addEventListener("click", () => {
         activeView = { type: "article", slug: btn.getAttribute("data-nav-article") };
-        document.getElementById("sidebar").classList.remove("open");
+        closeMobileDrawer();
         render();
-        window.scrollTo({ top: 0, behavior: "smooth" });
+        if (window.scrollTo) window.scrollTo({ top: 0, behavior: "smooth" });
       });
     });
     nav.querySelectorAll("[data-nav-view]").forEach((btn) => {
       btn.addEventListener("click", () => {
         activeView = { type: btn.getAttribute("data-nav-view") };
-        document.getElementById("sidebar").classList.remove("open");
+        closeMobileDrawer();
         render();
-        window.scrollTo({ top: 0, behavior: "smooth" });
+        if (window.scrollTo) window.scrollTo({ top: 0, behavior: "smooth" });
       });
     });
   }
 
-  function renderMain() {
-    const main = document.getElementById("main");
-    if (activeView.type === "sources") {
-      main.innerHTML = '<header class="article-header"><h1 class="article-title">All Verified References</h1>' +
-        '<p class="brand-sub">Automatically captured from web_search and web_fetch during research.</p></header>' +
-        (sources.length ? sources.map(renderSourceItem).join("") : '<p class="brand-sub">No external URLs recorded (pure local experiment / computation).</p>');
-      return;
+  function renderOverviewHTML() {
+    const totalWords = articles.reduce((sum, a) => sum + wordCountOf(a.markdown), 0);
+    const totalSections = articles.reduce((sum, a) => {
+      const m = String(a.markdown || "").match(/^#{2,3}\s+/gm);
+      return sum + (m ? m.length : 0);
+    }, 0);
+    const fetchedCount = sources.filter((s) => s.fetched).length;
+    let stepsTotal = 0;
+    let stepsDone = 0;
+    let primaryGoal = goals.length ? goals[goals.length - 1] : null;
+    for (const g of goals) {
+      const st = Array.isArray(g.steps) ? g.steps : [];
+      stepsTotal += st.length;
+      stepsDone += st.filter((s) => s.status === "done").length;
     }
-    if (activeView.type === "plan") {
-      main.innerHTML = '<header class="article-header"><h1 class="article-title">Research Goals &amp; Methodology</h1></header>' +
-        goals.map((g) => {
-          const stepsHtml = (g.steps || []).map((st) =>
-            '<div class="step-row"><span class="badge ' + (st.status === "done" ? "badge-good" : st.status === "blocked" ? "badge-warn" : "badge-muted") + '">' + esc(st.status) + "</span>" +
-            '<div><strong>' + esc(st.title) + "</strong>" + (st.notes ? '<div class="ref-meta">' + esc(st.notes) + "</div>" : "") + "</div></div>"
-          ).join("");
-          const exps = (g.experiments || []).length ? '<div class="ref-meta" style="margin-top:10px;"><strong>Executed commands:</strong> ' + esc(g.experiments.join(" · ")) + "</div>" : "";
-          return '<section class="goal-card"><div class="article-meta"><span class="badge">Goal #' + g.id + '</span>' + (g.depth ? '<span class="badge badge-muted">' + esc(g.depth) + '</span>' : '') + '<span class="badge badge-muted">' + esc(g.status) + "</span></div>" +
-            '<p style="margin-top:4px;"><strong>' + esc(g.prompt) + "</strong></p>" + stepsHtml + exps + "</section>";
-        }).join("");
-      return;
+    const planPct = stepsTotal > 0 ? Math.round((stepsDone / stepsTotal) * 100) : 0;
+    const depthLabel = primaryGoal && primaryGoal.depth ? primaryGoal.depth.toUpperCase() : "RESEARCH";
+    const statusLabel = primaryGoal && primaryGoal.status ? primaryGoal.status : "active";
+    const statusBadgeCls = statusLabel === "completed" ? "badge-good" : "badge-muted";
+
+    const synthItems = [];
+    if (primaryGoal && primaryGoal.summary) synthItems.push(primaryGoal.summary);
+    if (!synthItems.length) {
+      for (const a of articles.slice(0, 4)) {
+        if (a.summary) synthItems.push("**" + a.title + "**: " + a.summary);
+      }
     }
-
-    const idx = articles.findIndex((a) => a.slug === activeView.slug);
-    const art = idx >= 0 ? articles[idx] : articles[0];
-    if (!art) {
-      main.innerHTML = '<div class="goal-card"><h2>Preparing Research Report…</h2><p class="brand-sub">Articles will appear here as the researcher publishes them.</p></div>';
-      return;
-    }
-
-    const rendered = renderMarkdown(art.markdown || "");
-    const tocHtml = rendered.headings.length >= 2
-      ? '<nav class="toc-box"><div class="toc-title">On This Page</div><ul class="toc-list">' +
-        rendered.headings.map((h) => '<li class="' + (h.level === 3 ? "toc-h3" : "") + '"><a href="#' + esc(h.id) + '">' + esc(h.text) + "</a></li>").join("") +
-        "</ul></nav>"
-      : "";
-
-    const citedIds = Array.isArray(art.citations) ? art.citations.map(Number) : [];
-    const artSources = citedIds.map((id) => sourceById.get(id)).filter(Boolean);
-    const refsHtml = artSources.length
-      ? '<section class="refs-section"><h2>References</h2>' + artSources.map(renderSourceItem).join("") + "</section>"
-      : "";
-
-    const prevArt = idx > 0 ? articles[idx - 1] : null;
-    const nextArt = idx >= 0 && idx + 1 < articles.length ? articles[idx + 1] : null;
-    const pagerHtml = (prevArt || nextArt)
-      ? '<div class="pager">' +
-        (prevArt ? '<button type="button" class="pager-btn" data-go="' + esc(prevArt.slug) + '">← ' + esc(prevArt.title) + "</button>" : "<span></span>") +
-        (nextArt ? '<button type="button" class="pager-btn" data-go="' + esc(nextArt.slug) + '" style="text-align:right;">' + esc(nextArt.title) + " →</button>" : "<span></span>") +
+    const synthHtml = synthItems.length
+      ? '<h2 class="section-heading">Executive Synthesis</h2><div class="synthesis-card">' +
+          synthItems.map((p) => "<p>" + renderInline(p) + "</p>").join("") +
         "</div>"
       : "";
 
-    const wordCount = String(art.markdown || "").trim().split(/\s+/).filter(Boolean).length;
-    main.innerHTML =
-      '<header class="article-header">' +
-        '<div class="article-meta"><span class="badge">' + esc(art.category || "Research") + '</span><span class="badge badge-muted">Goal #' + (art.goal_id || 1) + '</span><span class="badge badge-muted">~' + wordCount + " words</span></div>" +
-        '<h1 class="article-title">' + esc(art.title) + "</h1>" +
-        (art.summary ? '<div class="article-summary">' + renderInline(art.summary) + "</div>" : "") +
-      "</header>" +
-      tocHtml +
-      '<div class="md-body">' + rendered.html + "</div>" +
-      renderBenchmarks(art.benchmarks) +
-      refsHtml +
-      pagerHtml;
+    const cardsHtml = articles.length
+      ? '<h2 class="section-heading"><span>Report Chapters</span><span class="stat-pill">' + articles.length + ' sections total</span></h2><div class="chapter-grid">' +
+          articles.map((a, idx) => {
+            const wc = wordCountOf(a.markdown);
+            const secMatches = String(a.markdown || "").match(/^#{2,3}\s+/gm);
+            const sc = secMatches ? secMatches.length : 0;
+            const cc = Array.isArray(a.citations) ? a.citations.length : 0;
+            return '<button type="button" class="chapter-card" data-go="' + esc(a.slug) + '">' +
+              '<div class="chapter-card-top"><span class="chapter-num">CHAPTER ' + pad2(idx + 1) + '</span><span class="badge badge-muted">' + esc(a.category || "Research") + "</span></div>" +
+              '<h3 class="chapter-card-title">' + esc(a.title) + "</h3>" +
+              (a.summary ? '<p class="chapter-card-sum">' + esc(a.summary) + "</p>" : "") +
+              '<div class="chapter-card-foot"><span>~' + wc + " words</span><span>" + readMins(wc) + " min</span><span>" + sc + " sections</span><span>" + cc + " refs</span></div>" +
+            "</button>";
+          }).join("") +
+        "</div>"
+      : '<div class="goal-card"><h2>Preparing Research Report…</h2><p class="brand-sub">Chapters will appear here as soon as they are published.</p></div>';
 
+    return '<section class="hero-card">' +
+        '<div class="article-meta"><span class="badge">' + esc(depthLabel) + '</span><span class="badge ' + statusBadgeCls + '">' + esc(statusLabel) + '</span>' + (primaryGoal && primaryGoal.elapsed_ms ? '<span class="badge badge-muted">' + esc(fmtElapsed(primaryGoal.elapsed_ms)) + "</span>" : "") + "</div>" +
+        '<h1 class="hero-title">' + esc(state.portal_title || "Deep Research Report") + "</h1>" +
+        (state.portal_subtitle ? '<p class="hero-sub">' + esc(state.portal_subtitle) + "</p>" : "") +
+        '<div class="hero-actions">' +
+          (articles.length ? '<button type="button" class="cta-btn" data-go="' + esc(articles[0].slug) + '">Start Reading →</button>' : "") +
+          '<button type="button" class="cta-btn cta-btn--ghost" data-nav-view="plan">Methodology &amp; Plan</button>' +
+          '<button type="button" class="cta-btn cta-btn--ghost" data-print-all="1">Full Report PDF</button>' +
+        "</div>" +
+      "</section>" +
+      '<div class="kpi-grid">' +
+        '<div class="kpi-card"><div class="kpi-label">Chapters</div><div class="kpi-val">' + articles.length + '</div><div class="kpi-sub">' + totalSections + " structured sections</div></div>" +
+        '<div class="kpi-card"><div class="kpi-label">Verified Sources</div><div class="kpi-val">' + fetchedCount + '<span style="font-size:0.95rem;color:var(--muted);"> / ' + sources.length + '</span></div><div class="kpi-sub">Full-page evidence fetched</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Reading Volume</div><div class="kpi-val">' + totalWords + '</div><div class="kpi-sub">~' + readMins(totalWords) + " min total read time</div></div>" +
+        '<div class="kpi-card"><div class="kpi-label">Plan Progress</div><div class="kpi-val">' + planPct + '%</div><div class="kpi-sub">' + stepsDone + " of " + stepsTotal + ' steps completed</div><div class="mini-bar"><div class="mini-bar-fill" style="width:' + planPct + '%"></div></div></div>' +
+      "</div>" +
+      synthHtml +
+      cardsHtml;
+  }
+
+  function setupScrollspy(headings) {
+    if (tocObserver) {
+      tocObserver.disconnect();
+      tocObserver = null;
+    }
+    if (!headings.length || typeof IntersectionObserver === "undefined") return;
+    const links = new Map();
+    document.querySelectorAll("[data-toc-id]").forEach((a) => {
+      const id = a.getAttribute("data-toc-id");
+      if (!links.has(id)) links.set(id, []);
+      links.get(id).push(a);
+    });
+    const setActive = (id) => {
+      links.forEach((arr, key) => arr.forEach((el) => el.classList.toggle("active", key === id)));
+    };
+    setActive(headings[0].id);
+    tocObserver = new IntersectionObserver((entries) => {
+      for (const ent of entries) {
+        if (ent.isIntersecting) {
+          setActive(ent.target.id);
+          break;
+        }
+      }
+    }, { rootMargin: "-12% 0px -72% 0px" });
+    headings.forEach((h) => {
+      const el = document.getElementById(h.id);
+      if (el) tocObserver.observe(el);
+    });
+  }
+
+  function showCitePopover(anchor) {
+    const pop = document.getElementById("cite-popover");
+    if (!pop) return;
+    const id = Number(anchor.getAttribute("data-cite"));
+    const src = sourceById.get(id);
+    if (!src) return;
+    const dom = domainOf(src);
+    pop.innerHTML =
+      '<div class="cite-pop-head"><span class="badge">[' + id + ']</span>' +
+      (dom ? '<span class="badge badge-muted">' + esc(dom) + "</span>" : "") +
+      (src.fetched ? '<span class="badge badge-good">Verified</span>' : "") + "</div>" +
+      '<div class="cite-pop-title">' + esc(src.title || src.url) + "</div>" +
+      (src.snippet ? '<div class="cite-pop-snip">' + esc(src.snippet) + "</div>" : "");
+    pop.hidden = false;
+    if (anchor.getBoundingClientRect) {
+      const rect = anchor.getBoundingClientRect();
+      const top = Math.min(window.innerHeight - 160, rect.bottom + 8);
+      const left = Math.max(12, Math.min(window.innerWidth - 356, rect.left));
+      pop.style.top = Math.max(12, top) + "px";
+      pop.style.left = left + "px";
+    }
+  }
+
+  function hideCitePopover() {
+    const pop = document.getElementById("cite-popover");
+    if (pop) pop.hidden = true;
+  }
+
+  function bindMainInteractive(main) {
     main.querySelectorAll("[data-copy]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const code = btn.closest("pre")?.querySelector("code")?.textContent || "";
         if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
-        btn.textContent = "Copied";
+        btn.textContent = "Copied ✓";
         setTimeout(() => { btn.textContent = "Copy"; }, 1200);
       });
     });
@@ -570,16 +1681,38 @@ a:hover { text-decoration: underline; }
       btn.addEventListener("click", () => {
         activeView = { type: "article", slug: btn.getAttribute("data-go") };
         render();
-        window.scrollTo({ top: 0, behavior: "smooth" });
+        if (window.scrollTo) window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    });
+    main.querySelectorAll("[data-nav-view]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeView = { type: btn.getAttribute("data-nav-view") };
+        render();
+        if (window.scrollTo) window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    });
+    main.querySelectorAll("[data-print-all]").forEach((btn) => {
+      btn.addEventListener("click", printFullReport);
+    });
+    main.querySelectorAll("[data-src-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        sourceFilter = btn.getAttribute("data-src-filter") || "all";
+        renderMain();
       });
     });
     main.querySelectorAll("[data-cite]").forEach((a) => {
+      a.addEventListener("mouseenter", () => showCitePopover(a));
+      a.addEventListener("focus", () => showCitePopover(a));
+      a.addEventListener("mouseleave", hideCitePopover);
+      a.addEventListener("blur", hideCitePopover);
       a.addEventListener("click", (e) => {
+        hideCitePopover();
         const id = a.getAttribute("data-cite");
         let target = document.getElementById("src-" + id);
         if (!target) {
           e.preventDefault();
           activeView = { type: "sources" };
+          sourceFilter = "all";
           render();
           target = document.getElementById("src-" + id);
         }
@@ -587,30 +1720,231 @@ a:hover { text-decoration: underline; }
           target.classList.remove("highlight");
           void target.offsetWidth;
           target.classList.add("highlight");
-          target.scrollIntoView({ behavior: "smooth", block: "center" });
+          if (target.scrollIntoView) target.scrollIntoView({ behavior: "smooth", block: "center" });
         }
       });
     });
   }
 
+  function renderMain() {
+    const main = document.getElementById("main");
+    const crumb = document.getElementById("desktop-crumb");
+    hideCitePopover();
+    if (tocObserver) { tocObserver.disconnect(); tocObserver = null; }
+
+    if (activeView.type === "overview") {
+      if (crumb) crumb.textContent = "Executive Overview";
+      main.innerHTML = renderOverviewHTML();
+      bindMainInteractive(main);
+      return;
+    }
+
+    if (activeView.type === "sources") {
+      if (crumb) crumb.textContent = "Appendix / All References";
+      const q = searchQuery.trim().toLowerCase();
+      const backlinksMap = buildSourceBacklinksMap();
+      const list = sources.filter((s) => {
+        if (sourceFilter === "fetched" && !s.fetched) return false;
+        if (sourceFilter === "snippet" && s.fetched) return false;
+        if (q) {
+          const hay = ((s.title || "") + " " + (s.url || "") + " " + (s.snippet || "")).toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      const fetchedTotal = sources.filter((s) => s.fetched).length;
+      const tabsHtml =
+        '<div class="filter-tabs">' +
+          '<button type="button" class="filter-tab' + (sourceFilter === "all" ? " active" : "") + '" data-src-filter="all">All (' + sources.length + ")</button>" +
+          '<button type="button" class="filter-tab' + (sourceFilter === "fetched" ? " active" : "") + '" data-src-filter="fetched">Verified Fetched (' + fetchedTotal + ")</button>" +
+          '<button type="button" class="filter-tab' + (sourceFilter === "snippet" ? " active" : "") + '" data-src-filter="snippet">Search Only (' + (sources.length - fetchedTotal) + ")</button>" +
+        "</div>";
+      main.innerHTML =
+        '<div class="breadcrumbs"><button type="button" class="crumb-link" data-nav-view="overview">Overview</button><span>/</span><span>References</span></div>' +
+        '<header class="article-header"><h1 class="article-title">All Verified References</h1>' +
+        '<p class="brand-sub">Automatically captured from web search and full-page retrieval during research.</p></header>' +
+        tabsHtml +
+        (list.length ? list.map((s) => renderSourceItem(s, backlinksMap)).join("") : '<p class="brand-sub">No matching sources in this filter.</p>');
+      bindMainInteractive(main);
+      return;
+    }
+
+    if (activeView.type === "plan") {
+      if (crumb) crumb.textContent = "Appendix / Research Plan & Goals";
+      main.innerHTML =
+        '<div class="breadcrumbs"><button type="button" class="crumb-link" data-nav-view="overview">Overview</button><span>/</span><span>Research Plan</span></div>' +
+        '<header class="article-header"><h1 class="article-title">Research Goals &amp; Methodology</h1></header>' +
+        goals.map((g) => {
+          const steps = Array.isArray(g.steps) ? g.steps : [];
+          const done = steps.filter((s) => s.status === "done").length;
+          const pct = steps.length ? Math.round((done / steps.length) * 100) : 0;
+          const stepsHtml = steps.map((st) => {
+            const ic = st.status === "done" ? "✓" : st.status === "blocked" ? "!" : st.status === "in_progress" ? "◌" : "○";
+            const cls = st.status === "done" ? "badge-good" : st.status === "blocked" ? "badge-warn" : "badge-muted";
+            return '<div class="step-row"><span class="badge ' + cls + '">' + ic + " " + esc(st.status) + "</span>" +
+              '<div style="min-width:0;flex:1;"><div><strong>' + esc(st.title) + "</strong>" +
+                (st.kind ? ' <span class="badge badge-muted">' + esc(st.kind) + "</span>" : "") +
+                (st.elapsed_ms ? ' <span class="badge badge-muted">' + esc(fmtElapsed(st.elapsed_ms)) + "</span>" : "") +
+              "</div>" + (st.notes ? '<div class="ref-meta">' + esc(st.notes) + "</div>" : "") + "</div></div>";
+          }).join("");
+          const exps = (g.experiments || []).length
+            ? '<div class="exp-list"><span class="brand-sub" style="align-self:center;font-weight:600;">Executed:</span>' + g.experiments.map((ex) => '<span class="exp-chip">' + esc(ex) + "</span>").join("") + "</div>"
+            : "";
+          const audit = g.audit_note
+            ? '<div class="callout callout--note" style="margin-top:12px;"><div class="callout-head">Audit Note</div><div class="callout-body"><p>' + esc(g.audit_note) + "</p></div></div>"
+            : "";
+          return '<section class="goal-card">' +
+            '<div class="article-meta"><span class="badge">Goal #' + g.id + "</span>" +
+              (g.depth ? '<span class="badge badge-muted">' + esc(g.depth) + "</span>" : "") +
+              '<span class="badge ' + (g.status === "completed" ? "badge-good" : "badge-muted") + '">' + esc(g.status) + "</span>" +
+              (g.elapsed_ms ? '<span class="badge badge-muted">' + esc(fmtElapsed(g.elapsed_ms)) + "</span>" : "") +
+            "</div>" +
+            '<p style="margin:4px 0 8px;"><strong>' + esc(g.prompt) + "</strong></p>" +
+            '<div class="mini-bar" style="margin-bottom:12px;"><div class="mini-bar-fill" style="width:' + pct + '%"></div></div>' +
+            stepsHtml + exps + audit + "</section>";
+        }).join("");
+      bindMainInteractive(main);
+      return;
+    }
+
+    const idx = articles.findIndex((a) => a.slug === activeView.slug);
+    const art = idx >= 0 ? articles[idx] : articles[0];
+    if (!art) {
+      if (crumb) crumb.textContent = "Preparing Research Report";
+      main.innerHTML = '<div class="goal-card"><h2>Preparing Research Report…</h2><p class="brand-sub">Articles will appear here as the researcher publishes them.</p></div>';
+      return;
+    }
+
+    const chIdx = idx >= 0 ? idx : 0;
+    const chLabel = "Chapter " + pad2(chIdx + 1) + " of " + pad2(articles.length);
+    if (crumb) crumb.textContent = (art.category || "Research") + " / " + art.title;
+
+    const rendered = renderMarkdown(art.markdown || "");
+    const hasToc = rendered.headings.length >= 2;
+    const tocLinksHtml = rendered.headings.map((h) =>
+      '<li class="' + (h.level === 3 ? "toc-h3" : "") + '"><a href="#' + esc(h.id) + '" data-toc-id="' + esc(h.id) + '">' + (h.num ? '<span class="nav-num">' + h.num + "</span> " : "") + esc(h.text) + "</a></li>"
+    ).join("");
+    const tocMobileHtml = hasToc
+      ? '<details class="toc-box" open><summary>On This Page (' + rendered.headings.length + ')</summary><ul class="toc-list">' + tocLinksHtml + "</ul></details>"
+      : "";
+    const tocRailHtml = hasToc
+      ? '<aside class="toc-rail"><div class="toc-rail-title">On This Page</div><ul class="toc-list">' + tocLinksHtml + "</ul></aside>"
+      : "";
+
+    const citedIds = Array.isArray(art.citations) ? art.citations.map(Number) : [];
+    const artSources = citedIds.map((id) => sourceById.get(id)).filter(Boolean);
+    const refsHtml = artSources.length
+      ? '<section class="refs-section"><h2>Chapter References (' + artSources.length + ")</h2>" + artSources.map((s) => renderSourceItem(s, null)).join("") + "</section>"
+      : "";
+
+    const prevArt = chIdx > 0 ? articles[chIdx - 1] : null;
+    const nextArt = chIdx + 1 < articles.length ? articles[chIdx + 1] : null;
+    const pagerHtml =
+      '<div class="pager">' +
+        (prevArt ? '<button type="button" class="pager-btn" data-go="' + esc(prevArt.slug) + '"><span class="pager-dir">← Previous Chapter</span><strong>' + esc(prevArt.title) + "</strong></button>" : "<span></span>") +
+        '<button type="button" class="pager-btn pager-btn--home" data-nav-view="overview">Overview</button>' +
+        (nextArt ? '<button type="button" class="pager-btn pager-btn--next" data-go="' + esc(nextArt.slug) + '"><span class="pager-dir">Next Chapter →</span><strong>' + esc(nextArt.title) + "</strong></button>" : "<span></span>") +
+      "</div>";
+
+    const wordCount = wordCountOf(art.markdown);
+    main.innerHTML =
+      '<div class="article-layout' + (hasToc ? " has-toc" : "") + '">' +
+        '<div class="article-main">' +
+          '<div class="breadcrumbs"><button type="button" class="crumb-link" data-nav-view="overview">Overview</button><span>/</span><span>' + esc(art.category || "Research") + "</span><span>/</span><span>" + chLabel + "</span></div>" +
+          '<header class="article-header">' +
+            '<div class="article-meta"><span class="badge">' + esc(art.category || "Research") + '</span><span class="badge badge-muted">Goal #' + (art.goal_id || 1) + '</span><span class="badge badge-muted">~' + wordCount + ' words</span><span class="badge badge-muted">' + readMins(wordCount) + ' min read</span>' + (artSources.length ? '<span class="badge badge-muted">' + artSources.length + " refs</span>" : "") + "</div>" +
+            '<h1 class="article-title">' + esc(art.title) + "</h1>" +
+            (art.summary ? '<div class="article-summary"><span class="article-summary-label">Key Takeaway</span>' + renderInline(art.summary) + "</div>" : "") +
+          "</header>" +
+          tocMobileHtml +
+          '<div class="md-body">' + rendered.html + "</div>" +
+          renderBenchmarks(art.benchmarks) +
+          refsHtml +
+          pagerHtml +
+        "</div>" +
+        tocRailHtml +
+      "</div>";
+
+    bindMainInteractive(main);
+    setupScrollspy(rendered.headings);
+  }
+
+  function printFullReport() {
+    const host = document.getElementById("print-all-container");
+    if (!host) { window.print(); return; }
+    let html = '<div class="print-chapter">' + renderOverviewHTML() + "</div>";
+    articles.forEach((a, idx) => {
+      const rendered = renderMarkdown(a.markdown || "");
+      html += '<article class="print-chapter">' +
+        '<div class="article-meta"><span class="badge">Chapter ' + pad2(idx + 1) + '</span><span class="badge badge-muted">' + esc(a.category || "Research") + "</span></div>" +
+        '<h1 class="article-title">' + esc(a.title) + "</h1>" +
+        (a.summary ? '<div class="article-summary"><span class="article-summary-label">Key Takeaway</span>' + renderInline(a.summary) + "</div>" : "") +
+        '<div class="md-body">' + rendered.html + "</div>" +
+        renderBenchmarks(a.benchmarks) +
+      "</article>";
+    });
+    if (sources.length) {
+      html += '<section class="print-chapter"><h1>All Verified References</h1>' + sources.map((s) => renderSourceItem(s, null)).join("") + "</section>";
+    }
+    host.innerHTML = html;
+    document.body.classList.add("print-full-report");
+    const cleanup = () => {
+      document.body.classList.remove("print-full-report");
+      host.innerHTML = "";
+      window.removeEventListener("afterprint", cleanup);
+    };
+    window.addEventListener("afterprint", cleanup);
+    setTimeout(cleanup, 3000);
+    window.print();
+  }
+
+  function toggleTheme() {
+    const next = htmlEl.getAttribute("data-theme") === "light" ? "dark" : "light";
+    htmlEl.setAttribute("data-theme", next);
+    try { localStorage.setItem("deep_research_theme", next); } catch (e) {}
+  }
+
+  function updateReadProgress() {
+    const bar = document.getElementById("read-progress");
+    if (!bar) return;
+    const doc = document.documentElement;
+    const max = Math.max(0, (doc.scrollHeight || 0) - (window.innerHeight || doc.clientHeight || 0));
+    const pct = max > 0 ? Math.min(100, Math.max(0, Math.round((window.scrollY / max) * 100))) : 0;
+    bar.style.width = pct + "%";
+  }
+
   function render() {
     renderSidebar();
     renderMain();
+    updateReadProgress();
   }
 
   document.getElementById("search-input").addEventListener("input", (e) => {
     searchQuery = e.target.value || "";
     renderSidebar();
+    if (activeView.type === "sources") renderMain();
   });
-  document.getElementById("theme-btn").addEventListener("click", () => {
-    const next = htmlEl.getAttribute("data-theme") === "light" ? "dark" : "light";
-    htmlEl.setAttribute("data-theme", next);
-    try { localStorage.setItem("deep_research_theme", next); } catch (e) {}
-  });
+  document.getElementById("theme-btn").addEventListener("click", toggleTheme);
+  document.getElementById("desktop-theme-btn")?.addEventListener("click", toggleTheme);
+  document.getElementById("mobile-theme-btn")?.addEventListener("click", toggleTheme);
   document.getElementById("print-btn").addEventListener("click", () => window.print());
+  document.getElementById("print-all-btn")?.addEventListener("click", printFullReport);
   document.getElementById("menu-btn").addEventListener("click", () => {
-    document.getElementById("sidebar").classList.toggle("open");
+    document.getElementById("sidebar").classList.add("open");
+    document.getElementById("sidebar-backdrop")?.classList.add("open");
   });
+  document.getElementById("sidebar-close-btn")?.addEventListener("click", closeMobileDrawer);
+  document.getElementById("sidebar-backdrop")?.addEventListener("click", closeMobileDrawer);
+  document.getElementById("sidebar-toggle-btn")?.addEventListener("click", () => {
+    document.getElementById("app-shell")?.classList.toggle("sidebar-collapsed");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeMobileDrawer();
+      hideCitePopover();
+    }
+  });
+  window.addEventListener("scroll", updateReadProgress, { passive: true });
 
   render();
 })();

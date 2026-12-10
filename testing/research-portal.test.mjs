@@ -1,0 +1,386 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import vm from "node:vm";
+
+const portalGoPath = join(dirname(fileURLToPath(import.meta.url)), "..", "internal", "server", "chat_deep_research_portal.go");
+const portalGoSrc = readFileSync(portalGoPath, "utf8");
+
+function extractPortalTemplate(src) {
+  const marker = "const researchPortalTemplate = `";
+  const start = src.indexOf(marker);
+  assert.notEqual(start, -1, "researchPortalTemplate start not found");
+  const bodyStart = start + marker.length;
+  const end = src.lastIndexOf("`");
+  assert.ok(end > bodyStart, "researchPortalTemplate closing backtick not found");
+  return src.slice(bodyStart, end);
+}
+
+function extractPortalScript(tpl) {
+  const marker = '<script id="research-state" type="application/json">__RESEARCH_STATE_JSON__</script>';
+  const idx = tpl.indexOf(marker);
+  assert.notEqual(idx, -1, "research-state tag not found");
+  const scriptOpen = tpl.indexOf("<script>", idx);
+  assert.notEqual(scriptOpen, -1, "inline <script> not found");
+  const scriptClose = tpl.lastIndexOf("</script>");
+  assert.ok(scriptClose > scriptOpen, "closing </script> not found");
+  return tpl.slice(scriptOpen + "<script>".length, scriptClose);
+}
+
+function parseAttrs(str) {
+  const attrs = new Map();
+  const re = /([a-zA-Z0-9_:-]+)(?:\s*=\s*"([^"]*)")?/g;
+  let m;
+  while ((m = re.exec(str)) !== null) {
+    attrs.set(m[1].toLowerCase(), m[2] ?? "");
+  }
+  return attrs;
+}
+
+class MockClassList {
+  constructor() {
+    this.set = new Set();
+  }
+  _sync(str) {
+    this.set = new Set(String(str || "").split(/\s+/).filter(Boolean));
+  }
+  contains(c) { return this.set.has(c); }
+  add(...cs) { for (const c of cs) this.set.add(c); }
+  remove(...cs) { for (const c of cs) this.set.delete(c); }
+  toggle(c, force) {
+    const on = force !== undefined ? !!force : !this.set.has(c);
+    if (on) this.set.add(c); else this.set.delete(c);
+    return on;
+  }
+}
+
+class MockNode {
+  constructor(tag, doc) {
+    this.tagName = String(tag || "div").toLowerCase();
+    this.ownerDocument = doc;
+    this.id = "";
+    this.children = [];
+    this.parentNode = null;
+    this.attributes = new Map();
+    this.classList = new MockClassList();
+    this._className = "";
+    this._html = "";
+    this.textContent = "";
+    this.value = "";
+    this.hidden = false;
+    this.style = {};
+    this.listeners = {};
+    this.scrollHeight = 1000;
+    this.clientHeight = 500;
+  }
+  get className() { return this._className; }
+  set className(v) {
+    this._className = String(v || "");
+    this.classList._sync(this._className);
+  }
+  get innerHTML() { return this._html; }
+  set innerHTML(v) {
+    this._html = String(v ?? "");
+    this.children = [];
+    if (this._html) this._parseFragment(this._html);
+  }
+  _parseFragment(html) {
+    const stack = [this];
+    const re = /<\/?([a-zA-Z0-9-]+)([^>]*)>|([^<]+)/g;
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      if (m[3] !== undefined) {
+        stack[stack.length - 1].textContent += m[3];
+        continue;
+      }
+      const raw = m[0];
+      const tag = m[1].toLowerCase();
+      const attrStr = m[2] || "";
+      const isClose = raw.startsWith("</");
+      const isSelf = raw.endsWith("/>") || tag === "input" || tag === "br" || tag === "hr" || tag === "img" || tag === "line" || tag === "path" || tag === "circle" || tag === "polygon";
+      if (isClose) {
+        for (let i = stack.length - 1; i >= 1; i--) {
+          if (stack[i].tagName === tag) { stack.length = i; break; }
+        }
+        continue;
+      }
+      const el = new MockNode(tag, this.ownerDocument);
+      for (const [k, val] of parseAttrs(attrStr)) {
+        el.setAttribute(k, val);
+      }
+      el.parentNode = stack[stack.length - 1];
+      stack[stack.length - 1].children.push(el);
+      if (!isSelf) stack.push(el);
+    }
+  }
+  setAttribute(k, v) {
+    const kl = k.toLowerCase();
+    this.attributes.set(kl, String(v));
+    if (kl === "id") {
+      this.id = String(v);
+      this.ownerDocument.byId.set(this.id, this);
+    } else if (kl === "class") {
+      this.className = String(v);
+    }
+  }
+  getAttribute(k) {
+    return this.attributes.get(k.toLowerCase()) ?? null;
+  }
+  matches(sel) {
+    const s = sel.trim();
+    const attrMatch = s.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+    if (attrMatch) {
+      if (!this.attributes.has(attrMatch[1])) return false;
+      if (attrMatch[2] !== undefined) return this.attributes.get(attrMatch[1]) === attrMatch[2];
+      return true;
+    }
+    const idM = s.match(/#([a-zA-Z0-9_-]+)/);
+    if (idM && this.id !== idM[1]) return false;
+    const classes = [...s.matchAll(/\.([a-zA-Z0-9_-]+)/g)].map((x) => x[1]);
+    for (const c of classes) {
+      if (!this.classList.contains(c)) return false;
+    }
+    const tagM = s.match(/^([a-zA-Z0-9-]+)/);
+    if (tagM && this.tagName !== tagM[1].toLowerCase()) return false;
+    return true;
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (cur.matches && cur.matches(sel)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  querySelectorAll(selector) {
+    const out = [];
+    const parts = selector.split(",").map((x) => x.trim()).filter(Boolean);
+    const walk = (n) => {
+      for (const c of n.children) {
+        if (parts.some((p) => c.matches(p))) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+  addEventListener(ev, fn) {
+    (this.listeners[ev] ||= []).push(fn);
+  }
+  dispatch(ev, evObj = {}) {
+    const e = { target: this, preventDefault() {}, stopPropagation() {}, ...evObj };
+    for (const fn of this.listeners[ev] || []) fn(e);
+  }
+}
+
+class MockDoc {
+  constructor(stateObj) {
+    this.byId = new Map();
+    this.documentElement = new MockNode("html", this);
+    this.body = new MockNode("body", this);
+    this.listeners = {};
+    const ids = [
+      "read-progress", "sidebar-backdrop", "app-shell", "sidebar",
+      "portal-title", "portal-sub", "portal-stats", "search-input",
+      "search-count", "nav-container", "theme-btn", "print-btn",
+      "print-all-btn", "sidebar-close-btn", "desktop-crumb",
+      "sidebar-toggle-btn", "desktop-theme-btn", "menu-btn",
+      "mobile-title", "mobile-theme-btn", "main", "print-all-container",
+      "cite-popover",
+    ];
+    for (const id of ids) {
+      const el = new MockNode("div", this);
+      el.setAttribute("id", id);
+      this.body.children.push(el);
+    }
+    const stateNode = new MockNode("script", this);
+    stateNode.setAttribute("id", "research-state");
+    stateNode.textContent = JSON.stringify(stateObj);
+  }
+  getElementById(id) { return this.byId.get(id) || null; }
+  querySelectorAll(sel) { return this.body.querySelectorAll(sel); }
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+}
+
+function runPortal(stateObj) {
+  const tpl = extractPortalTemplate(portalGoSrc);
+  const jsCode = extractPortalScript(tpl);
+  // Assert portal JS compiles cleanly without syntax errors (including no literal backtick bugs).
+  const script = new vm.Script(jsCode, { filename: "research-portal.js" });
+
+  const doc = new MockDoc(stateObj);
+  const winListeners = {};
+  let printed = 0;
+  const storage = new Map();
+  const sandbox = {
+    document: doc,
+    window: {
+      innerHeight: 800,
+      innerWidth: 1280,
+      scrollY: 0,
+      scrollTo() {},
+      print() { printed++; },
+      addEventListener(ev, fn) { (winListeners[ev] ||= []).push(fn); },
+      removeEventListener() {},
+    },
+    navigator: {},
+    localStorage: {
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    URL,
+    Map,
+    Set,
+    Number,
+    String,
+    Boolean,
+    Array,
+    JSON,
+    Math,
+    RegExp,
+    setTimeout,
+  };
+  vm.createContext(sandbox);
+  script.runInContext(sandbox);
+  return {
+    doc,
+    main: doc.getElementById("main"),
+    nav: doc.getElementById("nav-container"),
+    printAll: doc.getElementById("print-all-container"),
+    getPrinted: () => printed,
+  };
+}
+
+const sampleState = {
+  portal_title: "Flux vs Krea2 Technical Study",
+  portal_subtitle: "Prompt engineering, architectures & edge cases",
+  goals: [{
+    id: 1,
+    depth: "exhaustive",
+    prompt: "Compare Flux and Krea2 prompting",
+    status: "completed",
+    summary: "Flux relies on natural prose over token weighting [1], while Krea2 uses LLM expansion presets [2].",
+    elapsed_ms: 95000,
+    steps: [
+      { id: "s1", title: "Inspect Flux", kind: "research", status: "done", elapsed_ms: 30000 },
+      { id: "s2", title: "Publish matrix", kind: "write", status: "done", elapsed_ms: 40000 },
+    ],
+  }],
+  articles: [
+    {
+      slug: "foundations",
+      goal_id: 1,
+      order: 1,
+      category: "Foundations",
+      title: "Architecture & Token Processing",
+      summary: "Dual text encoders split structure and style cleanly [1].",
+      markdown: [
+        "## Text Encoders",
+        "",
+        "Flux separates CLIP-L and T5-XXL [1], ignoring bogus cite [99].",
+        "",
+        "> [!WARNING]",
+        "> Avoid `(weight:1.4)` syntax in Flux prompts.",
+        "",
+        "> [!TIP]",
+        "> Put the primary subject first [1, 2].",
+        "",
+        "| Model | Encoder | Notes |",
+        "| --- | --- | --- |",
+        "| Flux | T5+CLIP | No weights |",
+        "| Krea2 | LLM | Presets |",
+        "",
+        "- Top item",
+        "  - Nested detail ~~deprecated~~",
+        "- [x] Validated spec",
+        "- [ ] Optional test",
+        "",
+        "Safe [guide](https://example.org/ok) and unsafe [xss](javascript:alert(1)).",
+      ].join("\n"),
+      citations: [1, 2],
+    },
+    {
+      slug: "caveats",
+      goal_id: 1,
+      order: 2,
+      category: "Pitfalls",
+      title: "Failure Modes & Recovery",
+      summary: "Prompt bloat degrades spatial coherence [2].",
+      markdown: "## Common Mistakes\n\nKeep clauses concrete [2].",
+      citations: [2],
+    },
+  ],
+  sources: [
+    { id: 1, url: "https://example.org/flux", title: "Flux Docs", domain: "example.org", fetched: true, snippet: "Primary docs" },
+    { id: 2, url: "https://example.org/krea2", title: "Krea2 Guide", domain: "example.org", fetched: false, snippet: "Preset reference" },
+  ],
+};
+
+test("multi-article portal opens Executive Overview, renders KPI & chapter cards, and navigates cleanly", () => {
+  const { doc, main, nav } = runPortal(sampleState);
+
+  assert.ok(main.innerHTML.includes("Executive Synthesis"));
+  assert.ok(main.innerHTML.includes("Report Chapters"));
+  assert.ok(main.innerHTML.includes("CHAPTER 01"));
+  assert.ok(main.innerHTML.includes("CHAPTER 02"));
+  assert.ok(main.innerHTML.includes("1<span style=\"font-size:0.95rem;color:var(--muted);\"> / 2</span>"));
+
+  // Navigate to Chapter 1 from sidebar
+  const ch1Btn = nav.querySelector('[data-nav-article="foundations"]');
+  assert.ok(ch1Btn);
+  ch1Btn.dispatch("click");
+
+  assert.ok(main.innerHTML.includes("Chapter 01 of 02"));
+  assert.ok(main.innerHTML.includes('<div class="table-wrap"><table>'));
+  assert.ok(main.innerHTML.includes('class="callout callout--warning"'));
+  assert.ok(main.innerHTML.includes('class="callout callout--tip"'));
+  assert.ok(main.innerHTML.includes("<del>deprecated</del>"));
+  assert.ok(main.innerHTML.includes('class="task-list"'));
+  assert.ok(main.innerHTML.includes('class="task-box checked"'));
+  // Valid citations [1], [2] become cite-pills; bogus [99] remains plain text.
+  assert.ok(main.innerHTML.includes('data-cite="1"'));
+  assert.ok(main.innerHTML.includes('data-cite="2"'));
+  assert.ok(!main.innerHTML.includes('data-cite="99"'));
+  assert.ok(main.innerHTML.includes("[99]"));
+  // Unsafe javascript: link neutralized
+  assert.ok(!main.innerHTML.includes("javascript:alert"));
+  assert.ok(main.innerHTML.includes('href="https://example.org/ok"'));
+
+  // Navigate to All References and filter by Verified Fetched
+  const srcNav = nav.querySelector('[data-nav-view="sources"]');
+  srcNav.dispatch("click");
+  assert.ok(main.innerHTML.includes("Flux Docs"));
+  assert.ok(main.innerHTML.includes("Krea2 Guide"));
+  assert.ok(main.innerHTML.includes("Ch. 01"));
+
+  const fetchedTab = main.querySelector('[data-src-filter="fetched"]');
+  fetchedTab.dispatch("click");
+  assert.ok(main.innerHTML.includes("Flux Docs"));
+  assert.ok(!main.innerHTML.includes("Krea2 Guide"));
+
+  // Test Full PDF print preparation
+  doc.getElementById("print-all-btn").dispatch("click");
+  const printHost = doc.getElementById("print-all-container");
+  assert.ok(printHost.innerHTML.includes("Architecture &amp; Token Processing"));
+  assert.ok(printHost.innerHTML.includes("Failure Modes &amp; Recovery"));
+});
+
+test("single-article portal lands directly on that chapter and search filters sidebar", () => {
+  const oneArticle = {
+    ...sampleState,
+    articles: [sampleState.articles[0]],
+  };
+  const { doc, main, nav } = runPortal(oneArticle);
+  assert.ok(main.innerHTML.includes("Architecture &amp; Token Processing"));
+
+  const search = doc.getElementById("search-input");
+  search.value = "nonexistent-term";
+  search.dispatch("input", { target: search });
+  assert.equal(nav.querySelector('[data-nav-article="foundations"]'), null);
+  assert.equal(doc.getElementById("search-count").textContent, "0/1");
+});

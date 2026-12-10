@@ -741,7 +741,7 @@ GOAL (#%d): %s
 
 DEPTH=%s: >= %d plan steps, >= %d articles, >= %d words and >= %d subsections per article, >= %d fetched/exec evidences.
 RULES:
-- Use native structured tool calls ONLY (never write tool calls inside code blocks, never emit '</think>').
+- Use native structured tool calls ONLY (never write tool calls as prose, code blocks, or raw XML/reasoning tags).
 - Plan first with 'research_plan'.
 - Search with 'web_search', read pages with 'web_fetch' (saved to .research/sources/<id>.md), and re-read via 'research_read_source'. Cite ONLY valid Source Ledger [N] IDs.
 - Publish ONE article at a time: create a 400-600 word foundation with 'research_publish_article', then expand incrementally with 'research_append_section' (concrete prose, examples, tables, caveats).
@@ -884,7 +884,7 @@ ACTIVE RESEARCH GOAL (#%d):
 
 MANDATORY RESEARCH PROTOCOL:
 0. **Tool Calling Format**:
-   - Always invoke tools via native structured tool calls—NEVER write tool calls inside Markdown/bash/python code blocks (never write syntax like web_search(query=...)), and NEVER emit raw '</think>' or '<tool_call>' tags in prose.
+   - Always invoke tools via the native structured tool interface—never write tool calls inside Markdown/code blocks, function-call text, or raw XML/reasoning tags.
 
 1. **Plan First ('research_plan')**:
    - Break the Goal into concrete, verifiable sub-goals (steps with kind: research | experiment | verify | write).
@@ -1236,7 +1236,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				}
 				for i, tc := range m.ToolCalls {
 					name := tc.Function.Name
-					if name == "" {
+					if name == "" || isTemplatePlaceholderToolName(name) {
 						continue
 					}
 					slot := tc.Function.Index
@@ -1415,15 +1415,38 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		if len(assistant.ToolCalls) == 0 && len(last.Message.ToolCalls) > 0 {
 			assistant.ToolCalls = last.Message.ToolCalls
 		}
+		allowedTools := allowedToolNamesMap(tools)
 		recoveredFromText := false
-		if !researchCompleted && len(assistant.ToolCalls) == 0 && strings.TrimSpace(assistant.Content) != "" {
-			if recovered := extractTextFallbackToolCalls(assistant.Content, allowedToolNamesMap(tools)); len(recovered) > 0 {
-				assistant.ToolCalls = recovered
-				recoveredFromText = true
+		hadTemplateToolHallucination := false
+		if !researchCompleted {
+			if len(assistant.ToolCalls) > 0 {
+				hasAllowed := false
+				hasPlaceholder := false
+				for _, tc := range assistant.ToolCalls {
+					if allowedTools[strings.TrimSpace(tc.Function.Name)] {
+						hasAllowed = true
+					} else if isTemplatePlaceholderToolName(tc.Function.Name) {
+						hasPlaceholder = true
+					}
+				}
+				if !hasAllowed {
+					if recovered := extractTextFallbackToolCalls(assistant.Content, allowedTools); len(recovered) > 0 {
+						assistant.ToolCalls = recovered
+						recoveredFromText = true
+					} else if hasPlaceholder || hasBrokenToolOrThinkLeak(assistant.Content) {
+						assistant.ToolCalls = nil
+						hadTemplateToolHallucination = true
+					}
+				}
+			} else if strings.TrimSpace(assistant.Content) != "" {
+				if recovered := extractTextFallbackToolCalls(assistant.Content, allowedTools); len(recovered) > 0 {
+					assistant.ToolCalls = recovered
+					recoveredFromText = true
+				}
 			}
 		}
 		historyAssistant := sanitizeDeepResearchAssistantForHistory(assistant)
-		if recoveredFromText {
+		if recoveredFromText || hadTemplateToolHallucination {
 			historyAssistant.Content = ""
 		}
 		msgs = append(msgs, historyAssistant)
@@ -1471,8 +1494,8 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 
 			if strings.EqualFold(strings.TrimSpace(last.DoneReason), "length") {
 				lastFailureNote = "Previous turn hit the output token limit (finish_reason=length) before completing its tool call. Keep each turn concise and emit ONLY ONE tool call (one article foundation or one 'research_append_section' call)."
-			} else if hasBrokenToolOrThinkLeak(assistant.Content) {
-				lastFailureNote = "Previous turn leaked raw '</think>' or wrote a malformed tool call as plain text/code block instead of a native structured tool call. Do NOT emit '</think>' in your answer and do NOT write bash/python code blocks like web_search(...); invoke ONE tool using native structured tool calling."
+			} else if hadTemplateToolHallucination || hasBrokenToolOrThinkLeak(assistant.Content) {
+				lastFailureNote = "Previous turn emitted raw reasoning/XML markup or wrote a tool call as plain text instead of using the native tool interface. Do NOT copy template placeholder names or emit raw XML/code-block calls; invoke ONE real tool now through the native tool-calling interface."
 			} else if lastFailureNote == "" {
 				lastFailureNote = "Previous turn emitted plain text without any tool call. Call a concrete tool now instead of narrating what you plan to do."
 			}
@@ -1744,7 +1767,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			}
 		}
 		if recoveredFromText && len(msgs) > 0 && msgs[len(msgs)-1].Role == "tool" {
-			msgs[len(msgs)-1].Content += "\n\n[TOOL FORMAT NOTE]: Your tool call was recovered from plain text/code block. Always invoke tools via native structured tool calls—never inside bash/markdown code blocks or raw tags."
+			msgs[len(msgs)-1].Content += "\n\n[TOOL FORMAT NOTE]: Your tool call was recovered from plain text/code block. Always invoke tools via native structured tool calls—never as plain text, code blocks, or raw XML markup."
 		}
 
 		if roundProgress {
@@ -3059,7 +3082,7 @@ func writeResearchPortalAndMeta(artifactDir string, state *researchState) error 
 	return nil
 }
 
-var reDeepResearchControlHTMLTag = regexp.MustCompile(`(?i)<\s*(/?\s*(?:think|thinking|tool_call)\b[^>]*)>`)
+var reDeepResearchControlHTMLTag = regexp.MustCompile(`(?i)<\s*(/?\s*(?:think|thinking|tool_call)\b[^>]*|function\s*=[^>]*|/\s*function\s*|parameter\s*=[^>]*|/\s*parameter\s*)>`)
 var reDeepResearchControlPipe = regexp.MustCompile(`<\|([^|\r\n]{1,32})\|>`)
 
 func sanitizeDeepResearchControlTokens(s string) string {
@@ -4084,13 +4107,26 @@ func appendUniqueInt(slice []int, v int) []int {
 }
 
 var (
-	reThinkingBlockFull   = regexp.MustCompile(`(?is)<\s*(?:think|thinking)\b[^>]*>.*?<\s*/\s*(?:think|thinking)\s*>`)
-	reToolCallTagBlock    = regexp.MustCompile(`(?is)<\s*tool_call\b[^>]*>(.*?)<\s*/\s*tool_call\s*>`)
-	reQwenFunctionBlock   = regexp.MustCompile(`(?is)<\s*function\s*=\s*([a-zA-Z0-9_.-]+)\s*>(.*?)<\s*/\s*function\s*>`)
-	reQwenParameterBlock  = regexp.MustCompile(`(?is)<\s*parameter\s*=\s*([a-zA-Z0-9_.-]+)\s*>(.*?)<\s*/\s*parameter\s*>`)
-	rePythonCallStart     = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*\(`)
-	reBrokenToolOrThinkRe = regexp.MustCompile(`(?is)<\s*/?\s*(?:think|thinking|tool_call)\b|<\s*function\s*=|` + "```" + `[^\n]*\n[\s\S]*?\b(?:web_search|web_fetch|research_[a-z_]+|finish_research)\s*\(`)
+	reThinkingBlockFull    = regexp.MustCompile(`(?is)<\s*(?:think|thinking)\b[^>]*>.*?<\s*/\s*(?:think|thinking)\s*>`)
+	reToolCallTagBlock     = regexp.MustCompile(`(?is)<\s*tool_call\b[^>]*>(.*?)<\s*/\s*tool_call\s*>`)
+	reQwenFunctionBlock    = regexp.MustCompile(`(?is)<\s*function\s*=\s*([a-zA-Z0-9_.-]+)\s*>(.*?)<\s*/\s*function\s*>`)
+	reQwenFunctionUnclosed = regexp.MustCompile(`(?is)<\s*function\s*=\s*([a-zA-Z0-9_.-]+)\s*>(.*)$`)
+	reQwenParameterBlock   = regexp.MustCompile(`(?is)<\s*parameter\s*=\s*([a-zA-Z0-9_.-]+)\s*>(.*?)<\s*/\s*parameter\s*>`)
+	reOrphanToolXMLTag     = regexp.MustCompile(`(?is)<\s*(?:tool_call\b[^>]*|/\s*tool_call\s*|function\s*=[^>]*|/\s*function\s*|parameter\s*=[^>]*|/\s*parameter\s*)>`)
+	rePythonCallStart      = regexp.MustCompile(`(['"` + "`" + `]?)([a-zA-Z_][a-zA-Z0-9_]*)(['"` + "`" + `]?)\s*\(`)
+	reBrokenToolOrThinkRe  = regexp.MustCompile(`(?is)<\s*/?\s*(?:think|thinking|tool_call)\b|<\s*(?:function|parameter)\s*=|<\s*/\s*(?:function|parameter)\s*>|` + "```" + `[^\n]*\n[\s\S]*?\b(?:web_search|web_fetch|research_[a-z_]+|finish_research)\s*\(|['"` + "`" + `](?:web_search|web_fetch|research_[a-z_]+|finish_research)['"` + "`" + `]\s*\(`)
 )
+
+func isTemplatePlaceholderToolName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+	if lower == "example_function_name" || lower == "example_tool" || lower == "function_name" || lower == "tool_name" {
+		return true
+	}
+	return strings.HasPrefix(lower, "example_")
+}
 
 func allowedToolNamesMap(tools []any) map[string]bool {
 	out := make(map[string]bool, len(tools))
@@ -4136,6 +4172,9 @@ func sanitizeDeepResearchAssistantForHistory(msg ollama.ChatMessage) ollama.Chat
 	cp.Thinking = ""
 	cleaned, _ := stripLeakedThinkingFromContent(cp.Content)
 	cleaned = reToolCallTagBlock.ReplaceAllString(cleaned, "")
+	cleaned = reQwenFunctionBlock.ReplaceAllString(cleaned, "")
+	cleaned = reQwenParameterBlock.ReplaceAllString(cleaned, "")
+	cleaned = reOrphanToolXMLTag.ReplaceAllString(cleaned, "")
 	cleaned = strings.TrimSpace(cleaned)
 	if len(cp.ToolCalls) > 0 {
 		if idx := strings.Index(cleaned, "```"); idx >= 0 {
@@ -4339,7 +4378,7 @@ func parsePythonCallKwargs(argText string) (map[string]any, bool) {
 		}
 		key := trimmed[keyStart:i]
 		i = skipPythonWS(trimmed, i)
-		if i >= len(trimmed) || trimmed[i] != '=' {
+		if i >= len(trimmed) || (trimmed[i] != '=' && trimmed[i] != ':') {
 			return nil, false
 		}
 		i++
@@ -4533,6 +4572,31 @@ func extractTextFallbackToolCalls(content string, allowed map[string]bool) []oll
 			appendRecoveredToolCall(&out, allowed, fnName, b)
 		}
 	}
+	if len(out) == 0 {
+		for _, fm := range reQwenFunctionUnclosed.FindAllStringSubmatch(cleaned, -1) {
+			if len(fm) < 3 {
+				continue
+			}
+			fnName := strings.TrimSpace(fm[1])
+			if !allowed[fnName] {
+				continue
+			}
+			params := make(map[string]any)
+			for _, pm := range reQwenParameterBlock.FindAllStringSubmatch(fm[2], -1) {
+				if len(pm) >= 3 {
+					key := strings.TrimSpace(pm[1])
+					if key != "" {
+						params[key] = coerceQwenXMLParamValue(key, pm[2])
+					}
+				}
+			}
+			if len(params) > 0 {
+				if b, err := json.Marshal(params); err == nil {
+					appendRecoveredToolCall(&out, allowed, fnName, b)
+				}
+			}
+		}
+	}
 	if len(out) > 0 {
 		return out
 	}
@@ -4545,23 +4609,26 @@ func extractTextFallbackToolCalls(content string, allowed map[string]bool) []oll
 		return out
 	}
 
-	// 4. Python/bash call syntax: tool_name(key="val", ...).
+	// 4. Python/bash/quoted call syntax: tool_name(key="val", ...) or 'tool_name' (key="val", ...).
 	pos := 0
 	for pos < len(cleaned) {
 		loc := rePythonCallStart.FindStringSubmatchIndex(cleaned[pos:])
 		if loc == nil {
 			break
 		}
-		nameStart := pos + loc[2]
-		nameEnd := pos + loc[3]
+		matchStart := pos + loc[0]
+		openQ := cleaned[pos+loc[2] : pos+loc[3]]
+		nameStart := pos + loc[4]
+		nameEnd := pos + loc[5]
+		closeQ := cleaned[pos+loc[6] : pos+loc[7]]
 		openIdx := pos + loc[1] - 1
 		fnName := cleaned[nameStart:nameEnd]
-		if !allowed[fnName] {
+		if openQ != closeQ || !allowed[fnName] {
 			pos = nameEnd
 			continue
 		}
-		if nameStart > 0 {
-			prev, _ := utf8.DecodeLastRuneInString(cleaned[:nameStart])
+		if matchStart > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(cleaned[:matchStart])
 			if unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_' || prev == '.' {
 				pos = nameEnd
 				continue

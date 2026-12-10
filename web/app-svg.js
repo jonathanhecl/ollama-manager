@@ -3980,6 +3980,32 @@ function renderSingleChatMessageHTML(m, i, lastUserMsgIdx) {
 
   let bodyHTML = "";
   const isImageModel = m.role === "assistant" && m.model && modelCaps(m.model).has("image");
+  const oomHintHtml = (m.role === "assistant" && m.isError && m.isOom && m.suggestedPct > 0)
+    ? (() => {
+      const curTokens = m.effectiveCtx > 0 ? ` (${fmtCtx(m.effectiveCtx)})` : "";
+      const sugTokens = m.suggestedCtx > 0 ? ` (${fmtCtx(m.suggestedCtx)})` : "";
+      return `<div class="chat-oom-hint">
+        <p class="chat-oom-hint-text">${escapeHtml(t("chat.oom_reduce_hint", {
+          pct: m.effectivePct,
+          tokens: curTokens,
+          suggestedPct: m.suggestedPct,
+          suggestedTokens: sugTokens,
+        }))}</p>
+        <button type="button" class="chat-oom-retry-btn" data-msg-id="${escapeHtml(m.id)}" data-suggested-pct="${m.suggestedPct}">${escapeHtml(t("chat.oom_retry", { pct: m.suggestedPct }))}</button>
+      </div>`;
+    })()
+    : "";
+  const errorText = m.error ? t("chat.error_reply", { msg: m.error }) : "";
+  const hasSeparateErrorBanner = Boolean(
+    m.role === "assistant" &&
+    !isImageModel &&
+    m.isError &&
+    (hasTl || (errorText && String(m.content || "").trim() !== "" && String(m.content || "").trim() !== errorText))
+  );
+  const errorBannerBlock = hasSeparateErrorBanner
+    ? `<div class="chat-msg-error"><span class="chat-msg-error-icon">⚠️</span><div class="chat-msg-error-text">${renderMarkdownSafe(errorText || t("chat.error_reply", { msg: String(m.content || "").trim() || "failed" }))}</div></div>${oomHintHtml}`
+    : "";
+
   if (m.role === "assistant") {
     if (isImageModel) {
       if (m.streaming) {
@@ -4024,21 +4050,8 @@ function renderSingleChatMessageHTML(m, i, lastUserMsgIdx) {
           bodyHTML = `<p class="muted">${escapeHtml(t("state.error_prefix"))} Empty response</p>`;
         }
       }
-    } else if (m.isError) {
-      bodyHTML = `<div class="chat-msg-error"><span class="chat-msg-error-icon">⚠️</span><div class="chat-msg-error-text">${renderMarkdownSafe(m.content || "")}</div></div>`;
-      if (m.isOom && m.suggestedPct > 0) {
-        const curTokens = m.effectiveCtx > 0 ? ` (${fmtCtx(m.effectiveCtx)})` : "";
-        const sugTokens = m.suggestedCtx > 0 ? ` (${fmtCtx(m.suggestedCtx)})` : "";
-        bodyHTML += `<div class="chat-oom-hint">
-          <p class="chat-oom-hint-text">${escapeHtml(t("chat.oom_reduce_hint", {
-            pct: m.effectivePct,
-            tokens: curTokens,
-            suggestedPct: m.suggestedPct,
-            suggestedTokens: sugTokens,
-          }))}</p>
-          <button type="button" class="chat-oom-retry-btn" data-msg-id="${escapeHtml(m.id)}" data-suggested-pct="${m.suggestedPct}">${escapeHtml(t("chat.oom_retry", { pct: m.suggestedPct }))}</button>
-        </div>`;
-      }
+    } else if (m.isError && !hasSeparateErrorBanner) {
+      bodyHTML = `<div class="chat-msg-error"><span class="chat-msg-error-icon">⚠️</span><div class="chat-msg-error-text">${renderMarkdownSafe(errorText || m.content || "")}</div></div>${oomHintHtml}`;
     } else {
       bodyHTML = renderMarkdownSafe(m.content || "");
     }
@@ -4161,6 +4174,7 @@ function renderSingleChatMessageHTML(m, i, lastUserMsgIdx) {
       </header>
       ${meta.length ? `<div class="chat-msg-meta-line"><span class="chat-meta mono">${escapeHtml(meta.join(" · "))}</span></div>` : ""}
       ${contentBlock}
+      ${errorBannerBlock}
       ${stopFixBlock}
       ${files ? `<div class="chat-file-list">${files}</div>` : ""}
       ${speechBlock}
@@ -6264,6 +6278,7 @@ async function runChatRequest(assistantMsg) {
       assistantMsg.streaming = false;
       assistantMsg.isError = true;
       const errMsg = (e && e.message) || "failed";
+      assistantMsg.error = errMsg;
       if (!assistantMsg.content) {
         assistantMsg.content = t("chat.error_reply", { msg: errMsg });
       }
@@ -6445,8 +6460,9 @@ async function runChatRequest(assistantMsg) {
         assistantMsg.suggestedCtx = suggested;
       }
       assistantMsg.isError = true;
+      assistantMsg.error = errMsg;
       const isImg = assistantMsg.model && modelCaps(assistantMsg.model).has("image");
-      if (!assistantMsg.content || isImg) {
+      if ((!String(assistantMsg.content || "").trim() && !(assistantMsg.timeline && assistantMsg.timeline.length)) || isImg) {
         assistantMsg.content = t("chat.error_reply", { msg: errMsg });
       }
       toast(t("toast.error", { msg: errMsg }), "error");

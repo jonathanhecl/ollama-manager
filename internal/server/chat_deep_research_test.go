@@ -2172,6 +2172,32 @@ func TestDeepResearchControlTokenSanitizationAndHistoryCleanup(t *testing.T) {
 	if len(clean.ToolCalls) != 1 || string(clean.ToolCalls[0].Function.Arguments) != "{}" {
 		t.Fatalf("expected invalid ToolCall arguments normalized to {}, got %+v", clean.ToolCalls)
 	}
+
+	rawXML := "Doc with <function=example_function_name><parameter=example_parameter_1>x</parameter></function></tool_call>"
+	escapedXML := sanitizeDeepResearchControlTokens(rawXML)
+	for _, tok := range []string{"<function=example_function_name>", "<parameter=example_parameter_1>", "</parameter>", "</function>", "</tool_call>"} {
+		if strings.Contains(escapedXML, tok) {
+			t.Fatalf("sanitizeDeepResearchControlTokens left raw tag %q:\n%s", tok, escapedXML)
+		}
+	}
+
+	dirtyOrphan := ollama.ChatMessage{
+		Role:    "assistant",
+		Content: "<parameter=example_parameter_1>\nval\n</parameter>\n</function>\n</tool_call>Useful fact.",
+	}
+	cleanOrphan := sanitizeDeepResearchAssistantForHistory(dirtyOrphan)
+	if cleanOrphan.Content != "Useful fact." {
+		t.Fatalf("cleanOrphan.Content = %q, want %q", cleanOrphan.Content, "Useful fact.")
+	}
+
+	profile := deepResearchProfileFor("standard")
+	fullSys := buildDeepResearchSystemPrompt(dir, state, goal, profile, false)
+	compactSys := buildCompactDeepResearchSystemPrompt(goal, profile)
+	for _, tok := range []string{"</think>", "<tool_call>"} {
+		if strings.Contains(fullSys, tok) || strings.Contains(compactSys, tok) {
+			t.Fatalf("deep research system prompt must not contain literal %q", tok)
+		}
+	}
 }
 
 func TestDeepResearchTextFallbackToolCallRecovery(t *testing.T) {
@@ -2214,6 +2240,41 @@ func TestDeepResearchTextFallbackToolCallRecovery(t *testing.T) {
 			wantArgV: float64(2),
 		},
 		{
+			name:     "recovers single-quoted call after orphan template parameter block",
+			content:  "<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>'research_read_source' (id=2, query=\"Subcategories, production styles, and classification systems\")",
+			wantName: "research_read_source",
+			wantArgK: "query",
+			wantArgV: "Subcategories, production styles, and classification systems",
+		},
+		{
+			name:     "recovers backtick-quoted tool call",
+			content:  "`web_search` (query=\"flux architecture\")",
+			wantName: "web_search",
+			wantArgK: "query",
+			wantArgV: "flux architecture",
+		},
+		{
+			name:     "recovers double-quoted tool call",
+			content:  "\"web_fetch\" (url=\"https://example.org\")",
+			wantName: "web_fetch",
+			wantArgK: "url",
+			wantArgV: "https://example.org",
+		},
+		{
+			name:     "recovers colon kwargs on quoted call",
+			content:  `'research_read_source' (id: 3, query: "architecture")`,
+			wantName: "research_read_source",
+			wantArgK: "id",
+			wantArgV: float64(3),
+		},
+		{
+			name:     "recovers unclosed qwen function block with parameter tags",
+			content:  `<function=research_read_source><parameter=id>4</parameter>`,
+			wantName: "research_read_source",
+			wantArgK: "id",
+			wantArgV: float64(4),
+		},
+		{
 			name:     "ignores unknown disallowed tools",
 			content:  "```bash\nrm_rf(path=\"/\")\n```",
 			wantZero: true,
@@ -2242,84 +2303,185 @@ func TestDeepResearchTextFallbackToolCallRecovery(t *testing.T) {
 		})
 	}
 
-	// End-to-end loop recovery: model emits unpaired </think> + ```bash\nweb_fetch(url=...)``` in text.
-	fake := newFakeOllamaRAGAgent()
-	defer fake.Close()
-	srv := newTestServer(t, fake.srv.URL)
-	t.Chdir(t.TempDir())
+	t.Run("e2e_unpaired_think_bash_recovery", func(t *testing.T) {
+		fake := newFakeOllamaRAGAgent()
+		defer fake.Close()
+		srv := newTestServer(t, fake.srv.URL)
+		t.Chdir(t.TempDir())
 
-	const fetchURL = "http://93.184.216.34/recovered"
-	pageText := "Recovered source content for Flux and Krea2."
-	stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
+		const fetchURL = "http://93.184.216.34/recovered"
+		pageText := "Recovered source content for Flux and Krea2."
+		stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
 
-	steps := []ragAgentChatStep{
-		{toolName: "research_plan", toolArgs: map[string]any{
-			"steps": []map[string]any{
-				{"id": "s1", "title": "Fetch recovered source", "kind": "research", "status": "done"},
-				{"id": "s2", "title": "Publish report", "kind": "write", "status": "done"},
-			},
-		}},
-		// Text-mode tool leak with unpaired </think>
-		{content: "Thinking leaked\n</think>\n\n```bash\nweb_fetch(url=\"" + fetchURL + "\")\n```\n"},
-		{toolName: "research_publish_article", toolArgs: map[string]any{
-			"slug": "recovered-report", "order": 1, "title": "Recovered Report", "markdown": testSubstantiveMarkdown(230, "[1]"),
-		}},
-		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Recovered and finished."}},
-		{content: "Done after text tool recovery."},
-	}
+		steps := []ragAgentChatStep{
+			{toolName: "research_plan", toolArgs: map[string]any{
+				"steps": []map[string]any{
+					{"id": "s1", "title": "Fetch recovered source", "kind": "research", "status": "done"},
+					{"id": "s2", "title": "Publish report", "kind": "write", "status": "done"},
+				},
+			}},
+			// Text-mode tool leak with unpaired </think>
+			{content: "Thinking leaked\n</think>\n\n```bash\nweb_fetch(url=\"" + fetchURL + "\")\n```\n"},
+			{toolName: "research_publish_article", toolArgs: map[string]any{
+				"slug": "recovered-report", "order": 1, "title": "Recovered Report", "markdown": testSubstantiveMarkdown(230, "[1]"),
+			}},
+			{toolName: "finish_research", toolArgs: map[string]any{"summary": "Recovered and finished."}},
+			{content: "Done after text tool recovery."},
+		}
 
-	idx := 0
-	var sawFormatNote bool
-	var historyHadStrayThink bool
-	fake.mu.Lock()
-	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
-		for _, m := range req.Messages {
-			if m.Role == "tool" && strings.Contains(m.Content, "[TOOL FORMAT NOTE]") {
-				sawFormatNote = true
+		idx := 0
+		var sawFormatNote bool
+		var historyHadStrayThink bool
+		fake.mu.Lock()
+		fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+			for _, m := range req.Messages {
+				if m.Role == "tool" && strings.Contains(m.Content, "[TOOL FORMAT NOTE]") {
+					sawFormatNote = true
+				}
+				if m.Role == "assistant" && (strings.Contains(m.Content, "</think>") || m.Thinking != "") {
+					historyHadStrayThink = true
+				}
 			}
-			if m.Role == "assistant" && (strings.Contains(m.Content, "</think>") || m.Thinking != "") {
-				historyHadStrayThink = true
+			if isAuditorRequest(req) {
+				return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
 			}
+			if idx >= len(steps) {
+				return ragAgentChatStep{content: "done"}
+			}
+			s := steps[idx]
+			idx++
+			return s
 		}
-		if isAuditorRequest(req) {
-			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
-		}
-		if idx >= len(steps) {
-			return ragAgentChatStep{content: "done"}
-		}
-		s := steps[idx]
-		idx++
-		return s
-	}
-	fake.mu.Unlock()
+		fake.mu.Unlock()
 
-	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
-		WebTools:     true,
-		Artifacts:    true,
-		DeepResearch: true,
-		NumCtxPct:    25,
+		sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+			WebTools:     true,
+			Artifacts:    true,
+			DeepResearch: true,
+			NumCtxPct:    25,
+		})
+		srv.chatSessions.AppendUser(sess.ID, "Recover from leaked </think> and bash tool call", nil)
+		srv.runSessionTurn(context.Background(), sess.ID)
+
+		got := srv.chatSessions.Get(sess.ID)
+		if got.Status != chatSessionIdle {
+			t.Fatalf("status = %q, want idle", got.Status)
+		}
+		asst := got.Messages[len(got.Messages)-1]
+		if asst.Error != "" {
+			t.Fatalf("unexpected error: %q", asst.Error)
+		}
+		if !sawFormatNote {
+			t.Fatal("expected [TOOL FORMAT NOTE] appended after text-mode tool recovery")
+		}
+		if historyHadStrayThink {
+			t.Fatal("expected assistant history messages sanitized of </think> and Thinking")
+		}
+		st := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
+		if len(st.Goals) != 1 || st.Goals[0].Status != "completed" || len(st.Sources) == 0 {
+			t.Fatalf("unexpected final research state: %+v", st)
+		}
 	})
-	srv.chatSessions.AppendUser(sess.ID, "Recover from leaked </think> and bash tool call", nil)
-	srv.runSessionTurn(context.Background(), sess.ID)
 
-	got := srv.chatSessions.Get(sess.ID)
-	if got.Status != chatSessionIdle {
-		t.Fatalf("status = %q, want idle", got.Status)
-	}
-	asst := got.Messages[len(got.Messages)-1]
-	if asst.Error != "" {
-		t.Fatalf("unexpected error: %q", asst.Error)
-	}
-	if !sawFormatNote {
-		t.Fatal("expected [TOOL FORMAT NOTE] appended after text-mode tool recovery")
-	}
-	if historyHadStrayThink {
-		t.Fatal("expected assistant history messages sanitized of </think> and Thinking")
-	}
-	st := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
-	if len(st.Goals) != 1 || st.Goals[0].Status != "completed" || len(st.Sources) == 0 {
-		t.Fatalf("unexpected final research state: %+v", st)
-	}
+	// End-to-end recovery from hallucinated template placeholder tool_call (example_function_name)
+	// plus quoted text-mode 'research_read_source' in content.
+	t.Run("e2e_template_placeholder_recovery", func(t *testing.T) {
+		fake2 := newFakeOllamaRAGAgent()
+		defer fake2.Close()
+		srv2 := newTestServer(t, fake2.srv.URL)
+		t.Chdir(t.TempDir())
+
+		const srcURL = "http://93.184.216.34/classification"
+		srcBody := "Subcategories, production styles, and classification systems: taxonomy details."
+		stubbedWebTransport(t, fake2.srv.URL, srcURL, &srcBody)
+
+		steps2 := []ragAgentChatStep{
+			{toolName: "research_plan", toolArgs: map[string]any{
+				"steps": []map[string]any{
+					{"id": "s1", "title": "Fetch & read source", "kind": "research", "status": "done"},
+					{"id": "s2", "title": "Publish report", "kind": "write", "status": "done"},
+				},
+			}},
+			{toolName: "web_fetch", toolArgs: map[string]any{"url": srcURL}},
+			{
+				toolName: "example_function_name",
+				toolArgs: map[string]any{"example_parameter_1": "value_1"},
+				content:  "<parameter=example_parameter_1>\nvalue_1\n</parameter>\n</function>\n</tool_call>'research_read_source' (id=1, query=\"classification\")",
+			},
+			{toolName: "research_publish_article", toolArgs: map[string]any{
+				"slug": "taxonomy-report", "order": 1, "title": "Taxonomy Report", "markdown": testSubstantiveMarkdown(230, "[1]"),
+			}},
+			{toolName: "finish_research", toolArgs: map[string]any{"summary": "Recovered from example_function_name hallucination."}},
+			{content: "Finished after template placeholder recovery."},
+		}
+		idx2 := 0
+		var historyHadOrphanXML bool
+		var historyHadPlaceholderTool bool
+		fake2.mu.Lock()
+		fake2.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+			for _, m := range req.Messages {
+				if m.Role == "assistant" {
+					if strings.Contains(m.Content, "<parameter=") || strings.Contains(m.Content, "</function>") || strings.Contains(m.Content, "</tool_call>") {
+						historyHadOrphanXML = true
+					}
+					for _, tc := range m.ToolCalls {
+						if tc.Function.Name == "example_function_name" {
+							historyHadPlaceholderTool = true
+						}
+					}
+				}
+			}
+			if isAuditorRequest(req) {
+				return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
+			}
+			if idx2 >= len(steps2) {
+				return ragAgentChatStep{content: "done"}
+			}
+			s := steps2[idx2]
+			idx2++
+			return s
+		}
+		fake2.mu.Unlock()
+
+		sess2 := srv2.chatSessions.Create("chat-model:latest", SessionSettings{
+			WebTools:     true,
+			Artifacts:    true,
+			DeepResearch: true,
+			NumCtxPct:    25,
+		})
+		srv2.chatSessions.AppendUser(sess2.ID, "Research taxonomy and recover from template placeholder", nil)
+		srv2.runSessionTurn(context.Background(), sess2.ID)
+
+		got2 := srv2.chatSessions.Get(sess2.ID)
+		if got2.Status != chatSessionIdle {
+			t.Fatalf("status = %q, want idle", got2.Status)
+		}
+		asst2 := got2.Messages[len(got2.Messages)-1]
+		if asst2.Error != "" {
+			t.Fatalf("unexpected error: %q", asst2.Error)
+		}
+		if historyHadOrphanXML {
+			t.Fatal("expected orphan XML tags stripped from assistant history")
+		}
+		if historyHadPlaceholderTool {
+			t.Fatal("expected placeholder tool call example_function_name replaced before appending to history")
+		}
+		var executedReadSource, executedExample bool
+		for _, tl := range asst2.ToolLog {
+			if tl.Name == "research_read_source" && tl.Status == "ok" {
+				executedReadSource = true
+			}
+			if tl.Name == "example_function_name" {
+				executedExample = true
+			}
+		}
+		if !executedReadSource {
+			t.Fatalf("expected research_read_source recovered and executed, toolLog=%+v", asst2.ToolLog)
+		}
+		if executedExample {
+			t.Fatalf("expected example_function_name never executed, toolLog=%+v", asst2.ToolLog)
+		}
+	})
 }
 
 func TestDeepResearchOllamaNumCtxFloorAndPromptTooLongRecovery(t *testing.T) {

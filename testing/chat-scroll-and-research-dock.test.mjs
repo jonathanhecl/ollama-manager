@@ -732,3 +732,76 @@ test("research dock lives outside #chat-messages, defaults compact on mobile, pr
   desktop.sandbox.renderChatMessages();
   assert.equal(desktop.dock.hidden, true);
 });
+
+test("renderSingleChatMessageHTML always renders actual error banner separately from partial content", () => {
+  const errSandbox = {
+    Math,
+    String,
+    Boolean,
+    Array,
+    Number,
+    chatEditingMessageId: "",
+    chatEditingDraft: "",
+    chatEditingAttachments: [],
+    chatStreamLock: false,
+    chatMessages: [],
+    speakingMsgId: "",
+    escapeHtml: (s) =>
+      String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;"),
+    t: (key, vars = {}) => {
+      if (key === "chat.error_reply") return `Error: ${vars.msg ?? ""}`;
+      return key;
+    },
+    formatMetaElapsedSecondsTitle: () => "",
+    thinkLabel: () => "Thinking",
+    modelCaps: () => new Set(),
+    isImageGenerationOnlyCaps: () => false,
+    modelByName: () => null,
+    fmtCtx: (n) => String(n),
+    splitThink: (s) => ({ think: "", inThink: false, answer: String(s || "") }),
+    renderMarkdownSafe: (s) => `<p>${String(s ?? "").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>`,
+    renderAssistantToolLog: () => "",
+    renderAssistantTimeline: () => `<div class="chat-timeline"><div class="chat-md"><p>Timeline item</p></div></div>`,
+    renderMessageSpeechHTML: () => "",
+    renderEditAttachmentsHTML: () => "",
+    attachmentImageSrc: () => "",
+    attachmentAudioSrc: () => "",
+    attachmentTextPreview: () => "",
+    assistantMetricHTML: () => "",
+  };
+  vm.createContext(errSandbox);
+  vm.runInContext(extractFunction(svgSrc, "renderSingleChatMessageHTML"), errSandbox);
+
+  // Simple mode with partial leaked model text + explicit error string:
+  const simpleErrHtml = errSandbox.renderSingleChatMessageHTML({
+    id: "m1",
+    role: "assistant",
+    content: "<parameter=example_parameter_1>\nvalue_1\n</parameter>",
+    isError: true,
+    error: "deep research stopped: model stopped calling tools",
+    streaming: false,
+  }, 0, -1);
+  assert.ok(simpleErrHtml.includes('<div class="chat-msg-error">'));
+  assert.ok(simpleErrHtml.includes("Error: deep research stopped: model stopped calling tools"));
+  const errBoxStart = simpleErrHtml.indexOf('<div class="chat-msg-error">');
+  const errBoxText = simpleErrHtml.slice(errBoxStart);
+  assert.ok(!errBoxText.includes("example_parameter_1"));
+
+  // Timeline mode with error:
+  const tlErrHtml = errSandbox.renderSingleChatMessageHTML({
+    id: "m2",
+    role: "assistant",
+    timeline: [{ type: "md", content: "Working notes" }],
+    content: "",
+    isError: true,
+    error: "model stream stalled",
+    streaming: false,
+  }, 0, -1);
+  assert.ok(tlErrHtml.includes('<div class="chat-msg-error">'));
+  assert.ok(tlErrHtml.includes("Error: model stream stalled"));
+});

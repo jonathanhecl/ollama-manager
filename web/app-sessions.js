@@ -704,10 +704,11 @@ function handleChatSessionStreamEvent(name, ev) {
   } catch (e) {
     msg.streaming = false;
     msg.isError = true;
-    if (!String(msg.content || "").trim()) {
-      msg.content = t("chat.error_reply", { msg: e.message });
+    msg.error = (e && e.message) || "stream error";
+    if (!String(msg.content || "").trim() && !(msg.timeline && msg.timeline.length)) {
+      msg.content = t("chat.error_reply", { msg: msg.error });
     }
-    void toast(t("toast.error", { msg: e.message }), "error");
+    void toast(t("toast.error", { msg: msg.error }), "error");
   }
   if (name === "done" || name === "error") {
     msg.streaming = false;
@@ -892,7 +893,8 @@ async function sendChatSessionMessage(text, attachments, opts = {}) {
     }
     if (assistantMsg) {
       assistantMsg.isError = true;
-      assistantMsg.content = t("chat.error_reply", { msg: e.message });
+      assistantMsg.error = (e && e.message) || "failed";
+      assistantMsg.content = t("chat.error_reply", { msg: assistantMsg.error });
     }
     void toast(t("toast.error", { msg: e.message }), "error");
   }

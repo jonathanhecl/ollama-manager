@@ -374,6 +374,9 @@ function resetChatState() {
   chatEditingAttachments = [];
   chatDndDepth = 0;
   if (typeof chatResearchStepsOpen !== "undefined") chatResearchStepsOpen = null;
+  if (typeof chatUserScrolledUp !== "undefined") chatUserScrolledUp = false;
+  if (typeof chatLastScrollTop !== "undefined") chatLastScrollTop = 0;
+  if (typeof chatLastUpwardIntentAt !== "undefined") chatLastUpwardIntentAt = 0;
   stopThinkTicker();
   updateStreamBar();
   closeImagePreview();
@@ -390,6 +393,8 @@ function resetChatState() {
   }
   renderChatQueue();
   if ($("chat-messages")) $("chat-messages").innerHTML = `<div class="chat-empty muted">${escapeHtml(t("chat.empty"))}</div>`;
+  if (typeof renderChatResearchDock === "function") renderChatResearchDock();
+  if (typeof updateChatScrollBottomBtn === "function") updateChatScrollBottomBtn();
   if ($("chat-input")) $("chat-input").value = "";
   if (typeof updateChatSendEnabled === "function") {
     updateChatSendEnabled();

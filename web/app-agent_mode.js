@@ -1112,33 +1112,8 @@ function bindChatEvents() {
     const ok = await copyTextToClipboard(text);
     toast(ok ? t("chat.copied") : t("chat.copy_failed"), ok ? "success" : "error");
   });
-  const chatScrollHost = $("chat-scroll-shell") || $("chat-messages");
-  if (chatScrollHost) {
-    let isUserTouching = false;
-    chatScrollHost.addEventListener("wheel", (e) => {
-      if (e.deltaY < -2) {
-        // User actively scrolled UP with wheel
-        chatUserScrolledUp = true;
-      } else if (e.deltaY > 2) {
-        // User actively scrolled DOWN with wheel
-        const distFromBottom = chatScrollHost.scrollHeight - chatScrollHost.clientHeight - chatScrollHost.scrollTop;
-        if (distFromBottom < 100) {
-          chatUserScrolledUp = false;
-        }
-      }
-    }, { passive: true });
-
-    chatScrollHost.addEventListener("touchstart", () => { isUserTouching = true; }, { passive: true });
-    chatScrollHost.addEventListener("touchend", () => { isUserTouching = false; }, { passive: true });
-
-    chatScrollHost.addEventListener("scroll", () => {
-      const distFromBottom = chatScrollHost.scrollHeight - chatScrollHost.clientHeight - chatScrollHost.scrollTop;
-      if (distFromBottom < 60) {
-        chatUserScrolledUp = false;
-      } else if (isUserTouching && distFromBottom > 120) {
-        chatUserScrolledUp = true;
-      }
-    }, { passive: true });
+  if (typeof bindChatScrollHandlers === "function") {
+    bindChatScrollHandlers();
   }
   ($("chat-scroll-shell") || $("chat-messages"))?.addEventListener("input", (e) => {
     const ta = e.target.closest(".chat-edit-textarea");

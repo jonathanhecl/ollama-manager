@@ -445,8 +445,9 @@ function applySessionTranscript(detail) {
   updateChatCapabilityUI();
   updateChatContextMeter();
   updateChatSendEnabled();
+  if (typeof chatResearchStepsOpen !== "undefined") chatResearchStepsOpen = null;
   renderChatMessages();
-  scrollChatToBottom(false);
+  scrollChatToBottom(true);
 }
 
 // ---------- open / close ----------
@@ -614,8 +615,9 @@ function ensureSessionLiveMessage() {
   msg.model = sum.model || ($("chat-model")?.value || "");
   msg.streamStartedAt = sum.last_active_at ? new Date(sum.last_active_at).getTime() : Date.now();
   chatMessages.push(msg);
+  if (typeof chatResearchStepsOpen !== "undefined") chatResearchStepsOpen = null;
   renderChatMessages();
-  scrollChatToBottom(false);
+  scrollChatToBottom(true);
   return msg;
 }
 
@@ -684,7 +686,7 @@ function handleChatSessionStreamEvent(name, ev) {
     } else {
       chatMessages.push(sessionMessageToChatMessage(m));
       renderChatMessages();
-      scrollChatToBottom(true);
+      scrollChatToBottom(false);
     }
     ensureSessionLiveMessage();
     // The server already started the turn, so the barrier stands for its pending
@@ -718,7 +720,7 @@ function handleChatSessionStreamEvent(name, ev) {
     // "I received it" would swallow the badge the user is waiting for.
     if (chatSessionId && currentView === "chat") markChatSessionSeen(chatSessionId);
   } else {
-    flushChatRender();
+    scheduleRenderChatMessages();
   }
 }
 

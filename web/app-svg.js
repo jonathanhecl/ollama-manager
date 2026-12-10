@@ -3739,6 +3739,13 @@ function bindMessageDetails(el, m) {
 
 let chatResearchStepsOpen = null;
 
+function isResearchDockOpen(phase) {
+  if (chatResearchStepsOpen !== null) return Boolean(chatResearchStepsOpen);
+  if (phase === "completed") return false;
+  const isCompact = typeof window !== "undefined" && Number(window.innerWidth) > 0 && window.innerWidth <= 900;
+  return !isCompact;
+}
+
 function latestChatResearchProgress() {
   for (let k = chatMessages.length - 1; k >= 0; k--) {
     const m = chatMessages[k];
@@ -3757,24 +3764,50 @@ function renderResearchProgressCard(rp) {
   const total = Math.max(0, Number(rp.steps_total) || 0);
   const done = Math.max(0, Number(rp.steps_done) || 0);
   const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : (phase === "completed" ? 100 : 10);
-  const stats = [];
   const recvAt = phase !== "completed" && rp._receivedAt ? Number(rp._receivedAt) : 0;
   const roundNum = Number(rp.round) || 0;
   const roundMs = Number(rp.round_elapsed_ms) || 0;
-  if (roundNum > 0) {
-    const roundText = roundMs > 0
-      ? t("chat.research.round_time", { n: roundNum, time: formatMetaElapsed(roundMs) })
-      : t("chat.research.round", { n: roundNum });
-    stats.push(`<span data-research-round-base="${roundMs}" data-research-round-num="${roundNum}" data-research-round-received="${recvAt}">${escapeHtml(roundText)}</span>`);
-  }
+  const totalMs = Number(rp.elapsed_ms) || 0;
+
+  const roundStatSpan = roundNum > 0
+    ? (() => {
+      const roundText = roundMs > 0
+        ? t("chat.research.round_time", { n: roundNum, time: formatMetaElapsed(roundMs) })
+        : t("chat.research.round", { n: roundNum });
+      return `<span data-research-round-base="${roundMs}" data-research-round-num="${roundNum}" data-research-round-received="${recvAt}">${escapeHtml(roundText)}</span>`;
+    })()
+    : "";
+  const totalStatSpan = (totalMs > 0 || recvAt > 0)
+    ? `<span class="chat-research-total-time" data-research-total-base="${totalMs}" data-research-received="${recvAt}">${escapeHtml(t("chat.research.total_time", { time: formatMetaElapsed(totalMs) }))}</span>`
+    : "";
+
+  const stats = [];
+  if (roundStatSpan) stats.push(roundStatSpan);
   if (total > 0) stats.push(`<span>${escapeHtml(t("chat.research.steps", { done, total }))}</span>`);
   if (Number(rp.sources_count) > 0) stats.push(`<span>${escapeHtml(t("chat.research.sources", { n: rp.sources_count }))}</span>`);
   if (Number(rp.articles_count) > 0) stats.push(`<span>${escapeHtml(t("chat.research.articles", { n: rp.articles_count }))}</span>`);
   if (Number(rp.experiments_count) > 0) stats.push(`<span>${escapeHtml(t("chat.research.experiments", { n: rp.experiments_count }))}</span>`);
-  const totalMs = Number(rp.elapsed_ms) || 0;
-  if (totalMs > 0 || recvAt > 0) {
-    stats.push(`<span class="chat-research-total-time" data-research-total-base="${totalMs}" data-research-received="${recvAt}">${escapeHtml(t("chat.research.total_time", { time: formatMetaElapsed(totalMs) }))}</span>`);
+  if (totalStatSpan) stats.push(totalStatSpan);
+
+  const isOpen = isResearchDockOpen(phase);
+  const toggleLabel = t("chat.research.toggle_plan");
+  const compactParts = [];
+  if (!isOpen) {
+    if (roundStatSpan) compactParts.push(roundStatSpan);
+    if (totalStatSpan) compactParts.push(totalStatSpan);
+    if (Number(rp.sources_count) > 0) compactParts.push(`<span>${escapeHtml(t("chat.research.sources", { n: rp.sources_count }))}</span>`);
+    if (Number(rp.articles_count) > 0) compactParts.push(`<span>${escapeHtml(t("chat.research.articles", { n: rp.articles_count }))}</span>`);
+    if (Number(rp.experiments_count) > 0) compactParts.push(`<span>${escapeHtml(t("chat.research.experiments", { n: rp.experiments_count }))}</span>`);
+    if (phase !== "completed") {
+      const snippetRaw = String(rp.activity || rp.current_step || "").trim();
+      if (snippetRaw) {
+        const snippet = snippetRaw.length > 72 ? `${snippetRaw.slice(0, 69)}...` : snippetRaw;
+        compactParts.push(`<span class="chat-research-compact-snippet">${escapeHtml(snippet)}</span>`);
+      }
+    }
   }
+  const compactLineHtml = compactParts.join(" · ");
+
   const currentStepHtml = rp.current_step && phase !== "completed"
     ? `<div class="chat-research-current-step">▸ ${escapeHtml(rp.current_step)}</div>`
     : "";
@@ -3782,18 +3815,14 @@ function renderResearchProgressCard(rp) {
     ? `<div class="chat-research-activity"><span class="chat-research-activity-dot" aria-hidden="true"></span><span>${escapeHtml(rp.activity)}</span></div>`
     : "";
   const stepsList = Array.isArray(rp.steps) ? rp.steps : [];
-  const detailsOpen = chatResearchStepsOpen !== null ? chatResearchStepsOpen : phase !== "completed";
   const stepsHtml = stepsList.length
-    ? `<details class="chat-research-steps" ${detailsOpen ? "open" : ""}>
-        <summary>${escapeHtml(t("chat.research.steps", { done, total }))}</summary>
-        <ul>${stepsList.map((s) => {
-          const ic = s.status === "done" ? "✓" : s.status === "in_progress" ? "◌" : s.status === "blocked" ? "!" : "○";
-          const durSpan = Number(s.elapsed_ms) > 0
-            ? `<span class="chat-research-step-dur mono">${escapeHtml(formatMetaElapsed(s.elapsed_ms))}</span>`
-            : "";
-          return `<li class="chat-research-step--${escapeHtml(s.status || "pending")}"><span class="chat-research-step-ic">${ic}</span><span class="chat-research-step-title">${escapeHtml(s.title || s.id)}</span>${durSpan}</li>`;
-        }).join("")}</ul>
-      </details>`
+    ? `<ul class="chat-research-steps-list">${stepsList.map((s) => {
+      const ic = s.status === "done" ? "✓" : s.status === "in_progress" ? "◌" : s.status === "blocked" ? "!" : "○";
+      const durSpan = Number(s.elapsed_ms) > 0
+        ? `<span class="chat-research-step-dur mono">${escapeHtml(formatMetaElapsed(s.elapsed_ms))}</span>`
+        : "";
+      return `<li class="chat-research-step--${escapeHtml(s.status || "pending")}"><span class="chat-research-step-ic">${ic}</span><span class="chat-research-step-title">${escapeHtml(s.title || s.id)}</span>${durSpan}</li>`;
+    }).join("")}</ul>`
     : "";
   const auditHtml = rp.audit_note
     ? `<div class="chat-research-audit muted">${escapeHtml(t("chat.research.audit_note", { note: rp.audit_note }))}</div>`
@@ -3802,46 +3831,70 @@ function renderResearchProgressCard(rp) {
   const depthKey = depth ? `chat.deep_research_depth.short.${depth}` : "";
   const depthLabel = depth ? (t(depthKey) !== depthKey ? t(depthKey) : depth) : "";
   const depthPill = depthLabel ? `<span class="chat-research-depth">${escapeHtml(depthLabel)}</span>` : "";
-  return `<div class="chat-research-card chat-research-card--${escapeHtml(phase)}">
-    <div class="chat-research-head">
-      <span class="chat-research-title">${escapeHtml(t("chat.research.title", { id: rp.goal_id || 1 }))}</span>
-      <span class="chat-research-head-badges">${depthPill}<span class="chat-research-phase">${escapeHtml(phaseLabel)}</span></span>
-    </div>
-    <div class="chat-research-bar"><div class="chat-research-bar-fill" style="width:${pct}%"></div></div>
-    ${stats.length ? `<div class="chat-research-stats mono">${stats.join(" · ")}</div>` : ""}
-    ${currentStepHtml}
-    ${activityHtml}
-    ${auditHtml}
-    ${stepsHtml}
+
+  return `<div class="chat-research-card chat-research-card--${escapeHtml(phase)} ${isOpen ? "is-open" : "is-collapsed"}">
+    <button type="button" class="chat-research-summary-btn" aria-expanded="${isOpen ? "true" : "false"}" aria-label="${escapeHtml(toggleLabel)}" title="${escapeHtml(toggleLabel)}">
+      <div class="chat-research-head">
+        <span class="chat-research-title-wrap">
+          <span class="chat-research-status-dot" aria-hidden="true"></span>
+          <span class="chat-research-title">${escapeHtml(t("chat.research.title", { id: rp.goal_id || 1 }))}</span>
+        </span>
+        <span class="chat-research-head-badges">
+          ${depthPill}
+          <span class="chat-research-phase">${escapeHtml(phaseLabel)}</span>
+          <span class="chat-research-toggle-pill mono">${total > 0 ? `${done}/${total}` : ""}<span class="chat-research-chevron" aria-hidden="true">▾</span></span>
+        </span>
+      </div>
+      <div class="chat-research-bar"><div class="chat-research-bar-fill" style="width:${pct}%"></div></div>
+      ${!isOpen && compactLineHtml ? `<div class="chat-research-compact-line mono">${compactLineHtml}</div>` : ""}
+    </button>
+    ${isOpen ? `<div class="chat-research-body">
+      ${stats.length ? `<div class="chat-research-stats mono">${stats.join(" · ")}</div>` : ""}
+      ${currentStepHtml}
+      ${activityHtml}
+      ${auditHtml}
+      ${stepsHtml}
+    </div>` : ""}
   </div>`;
 }
 
 function renderChatResearchDock(host) {
-  if (!host) return;
-  let dock = host.querySelector(":scope > #chat-research-dock");
+  const msgHost = host || $("chat-messages");
+  if (msgHost) {
+    const legacyDock = msgHost.querySelector(":scope > #chat-research-dock");
+    if (legacyDock) legacyDock.remove();
+  }
+  const dock = $("chat-research-dock") || document.getElementById("chat-research-dock");
+  if (!dock) return;
+  if (!dock.dataset.bound) {
+    dock.dataset.bound = "1";
+    dock.addEventListener("click", (e) => {
+      const btn = e.target && typeof e.target.closest === "function" ? e.target.closest(".chat-research-summary-btn") : null;
+      if (!btn) return;
+      const rpCur = latestChatResearchProgress();
+      const curOpen = isResearchDockOpen(String(rpCur?.phase || "planning"));
+      chatResearchStepsOpen = !curOpen;
+      renderChatResearchDock();
+    });
+  }
   const rp = latestChatResearchProgress();
   if (!rp) {
-    if (dock) dock.remove();
+    dock.hidden = true;
+    dock.innerHTML = "";
+    dock.dataset.renderedHtml = "";
     return;
   }
+  dock.hidden = false;
   const html = renderResearchProgressCard(rp);
-  if (!dock) {
-    dock = document.createElement("div");
-    dock.id = "chat-research-dock";
-    dock.className = "chat-research-dock";
-  }
   if (dock.dataset.renderedHtml !== html) {
+    const prevBodyTop = dock.querySelector(".chat-research-body")?.scrollTop || 0;
+    const prevStepsTop = dock.querySelector(".chat-research-steps-list")?.scrollTop || 0;
     dock.innerHTML = html;
     dock.dataset.renderedHtml = html;
-    const dt = dock.querySelector("details.chat-research-steps");
-    if (dt) {
-      dt.addEventListener("toggle", () => {
-        chatResearchStepsOpen = dt.open;
-      });
-    }
-  }
-  if (host.lastElementChild !== dock) {
-    host.appendChild(dock);
+    const nextBody = dock.querySelector(".chat-research-body");
+    if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
+    const nextSteps = dock.querySelector(".chat-research-steps-list");
+    if (nextSteps && prevStepsTop > 0) nextSteps.scrollTop = prevStepsTop;
   }
 }
 
@@ -4128,10 +4181,18 @@ function autoResizeEditTextarea(ta) {
 
 function renderChatMessages() {
   const host = $("chat-messages");
+  if (!host) return;
   if (!chatMessages.length) {
     host.innerHTML = `<div class="chat-empty muted">${escapeHtml(t("chat.empty"))}</div>`;
+    renderChatResearchDock(host);
+    updateChatScrollBottomBtn();
     return;
   }
+
+  const scrollHost = getChatScrollHost();
+  syncChatScrollIntentFromHost(scrollHost);
+  const shouldPreserveScroll = Boolean(scrollHost && (chatUserScrolledUp || chatIsUserTouching));
+  const savedScrollTop = shouldPreserveScroll ? scrollHost.scrollTop : 0;
 
   const emptyEl = host.querySelector(".chat-empty");
   if (emptyEl) emptyEl.remove();
@@ -4162,7 +4223,6 @@ function renderChatMessages() {
   });
 
   const tempContainer = document.createElement("div");
-  const dockEl = host.querySelector(":scope > #chat-research-dock");
 
   chatMessages.forEach((m, i) => {
     const newHtml = renderSingleChatMessageHTML(m, i, lastUserMsgIdx).trim();
@@ -4174,17 +4234,16 @@ function renderChatMessages() {
       if (newEl) {
         newEl.dataset.renderedHtml = newHtml;
         const msgNodes = host.querySelectorAll(":scope > article.chat-msg");
-        const nextSibling = msgNodes[i] || dockEl || null;
+        const nextSibling = msgNodes[i] || null;
         host.insertBefore(newEl, nextSibling);
         existingElements.set(m.id, newEl);
         bindMessageDetails(newEl, m);
         renderChatMath(newEl);
       }
     } else {
-      const isStreaming = Boolean(m.role === "assistant" && m.streaming);
       const htmlChanged = existingEl.dataset.renderedHtml !== newHtml;
 
-      if (isStreaming || htmlChanged) {
+      if (htmlChanged) {
         tempContainer.innerHTML = newHtml;
         const newEl = tempContainer.firstElementChild;
         if (newEl) {
@@ -4198,13 +4257,23 @@ function renderChatMessages() {
 
       const msgNodes = host.querySelectorAll(":scope > article.chat-msg");
       if (msgNodes[i] !== existingElements.get(m.id)) {
-        host.insertBefore(existingElements.get(m.id), msgNodes[i] || dockEl || null);
+        host.insertBefore(existingElements.get(m.id), msgNodes[i] || null);
       }
     }
   });
 
   renderChatResearchDock(host);
   host.querySelectorAll(".chat-edit-textarea").forEach((ta) => autoResizeEditTextarea(ta));
+
+  if (shouldPreserveScroll && scrollHost) {
+    if (Math.abs(scrollHost.scrollTop - savedScrollTop) > 0.5) {
+      chatRestoringScrollTop = true;
+      scrollHost.scrollTop = savedScrollTop;
+      chatLastScrollTop = chatScrollMetrics(scrollHost).clampedTop;
+      chatRestoringScrollTop = false;
+    }
+  }
+  updateChatScrollBottomBtn();
 
   if (typeof saveActiveChatSession === "function") {
     saveActiveChatSession();
@@ -5562,6 +5631,9 @@ function updateStreamBar() {
       sendBtn.title = chatStreamLock ? t("chat.queue_send") : t("chat.send");
     }
   }
+  if (typeof updateChatScrollBottomBtn === "function") {
+    updateChatScrollBottomBtn();
+  }
 }
 
 function stopChatGeneration() {
@@ -5608,33 +5680,185 @@ function newAssistantMessage() {
   };
 }
 
-/** Keep the chat pane pinned to the latest content (streaming + layout). */
+/** Keep the chat pane pinned to the latest content unless the user scrolled up. */
+const CHAT_SCROLL_UP_DELTA_PX = 2;
+const CHAT_SCROLL_DETACH_MIN_DIST_PX = 8;
+const CHAT_SCROLL_REATTACH_PX = 24;
+const CHAT_SCROLL_BTN_MIN_DIST_PX = 48;
+const CHAT_SCROLL_UPWARD_GRACE_MS = 250;
+
 let chatUserScrolledUp = false;
+let chatIsUserTouching = false;
+let chatLastScrollTop = 0;
+let chatLastUpwardIntentAt = 0;
+let chatRestoringScrollTop = false;
+
+function getChatScrollHost() {
+  return $("chat-scroll-shell") || $("chat-messages");
+}
+
+function chatScrollMetrics(host) {
+  if (!host) return { maxTop: 0, clampedTop: 0, distFromBottom: 0 };
+  const maxTop = Math.max(0, (host.scrollHeight || 0) - (host.clientHeight || 0));
+  const clampedTop = Math.max(0, Math.min(host.scrollTop || 0, maxTop));
+  const distFromBottom = Math.max(0, maxTop - clampedTop);
+  return { maxTop, clampedTop, distFromBottom };
+}
+
+function syncChatScrollIntentFromHost(host) {
+  if (!host || chatRestoringScrollTop) return;
+  const { maxTop, clampedTop, distFromBottom } = chatScrollMetrics(host);
+  if (maxTop <= 4) {
+    chatUserScrolledUp = false;
+  } else if (clampedTop < chatLastScrollTop - CHAT_SCROLL_UP_DELTA_PX && distFromBottom > CHAT_SCROLL_DETACH_MIN_DIST_PX) {
+    chatUserScrolledUp = true;
+    chatLastUpwardIntentAt = Date.now();
+  }
+  chatLastScrollTop = clampedTop;
+}
+
+function updateChatScrollBottomBtn() {
+  const btn = $("chat-scroll-bottom-btn");
+  if (!btn) return;
+  const host = getChatScrollHost();
+  const { distFromBottom } = chatScrollMetrics(host);
+  const shouldShow = Boolean(host && chatMessages.length > 0 && chatUserScrolledUp && distFromBottom > CHAT_SCROLL_BTN_MIN_DIST_PX);
+  btn.hidden = !shouldShow;
+  const isStreaming = Boolean(chatStreamLock || chatMessages.some((m) => m && m.role === "assistant" && m.streaming));
+  btn.classList.toggle("is-streaming", shouldShow && isStreaming);
+}
+
 function scrollChatToBottom(force = false) {
-  const host = $("chat-scroll-shell") || $("chat-messages");
+  const host = getChatScrollHost();
   if (!host) return;
-  
+
   if (force) {
     chatUserScrolledUp = false;
+    chatLastUpwardIntentAt = 0;
+    chatRestoringScrollTop = true;
     host.scrollTop = host.scrollHeight;
+    chatLastScrollTop = chatScrollMetrics(host).clampedTop;
+    chatRestoringScrollTop = false;
+    updateChatScrollBottomBtn();
     return;
   }
 
-  // If the user has explicitly scrolled up to read previous messages, do NOT auto-scroll down
-  if (chatUserScrolledUp) return;
+  if (chatUserScrolledUp || chatIsUserTouching) {
+    updateChatScrollBottomBtn();
+    return;
+  }
 
+  syncChatScrollIntentFromHost(host);
+  if (chatUserScrolledUp) {
+    updateChatScrollBottomBtn();
+    return;
+  }
+
+  chatRestoringScrollTop = true;
   host.scrollTop = host.scrollHeight;
+  chatLastScrollTop = chatScrollMetrics(host).clampedTop;
+  chatRestoringScrollTop = false;
+  updateChatScrollBottomBtn();
 }
 
-/** Scroll thinking blocks of the currently streaming message to bottom without jumping. */
+function bindChatScrollHandlers() {
+  const chatScrollHost = getChatScrollHost();
+  if (chatScrollHost && !chatScrollHost.dataset.scrollBound) {
+    chatScrollHost.dataset.scrollBound = "1";
+    let lastTouchY = null;
+    chatLastScrollTop = chatScrollMetrics(chatScrollHost).clampedTop;
+
+    chatScrollHost.addEventListener("wheel", (e) => {
+      if (e.deltaY < 0) {
+        chatUserScrolledUp = true;
+        chatLastUpwardIntentAt = Date.now();
+        updateChatScrollBottomBtn();
+      } else if (e.deltaY > 0) {
+        chatLastUpwardIntentAt = 0;
+        const { distFromBottom } = chatScrollMetrics(chatScrollHost);
+        if (distFromBottom <= CHAT_SCROLL_REATTACH_PX) {
+          chatUserScrolledUp = false;
+          updateChatScrollBottomBtn();
+        }
+      }
+    }, { passive: true });
+
+    chatScrollHost.addEventListener("touchstart", (e) => {
+      chatIsUserTouching = true;
+      lastTouchY = e?.touches && e.touches.length ? e.touches[0].clientY : (typeof e?.clientY === "number" ? e.clientY : null);
+    }, { passive: true });
+
+    chatScrollHost.addEventListener("touchmove", (e) => {
+      const y = e?.touches && e.touches.length ? e.touches[0].clientY : (typeof e?.clientY === "number" ? e.clientY : null);
+      if (typeof y === "number" && typeof lastTouchY === "number") {
+        if (y > lastTouchY + 4) {
+          chatUserScrolledUp = true;
+          chatLastUpwardIntentAt = Date.now();
+          lastTouchY = y;
+          updateChatScrollBottomBtn();
+        } else if (y < lastTouchY - 4) {
+          chatLastUpwardIntentAt = 0;
+          lastTouchY = y;
+        }
+      }
+    }, { passive: true });
+
+    const onTouchEnd = () => {
+      chatIsUserTouching = false;
+      lastTouchY = null;
+      const { distFromBottom } = chatScrollMetrics(chatScrollHost);
+      if (chatUserScrolledUp && distFromBottom <= CHAT_SCROLL_REATTACH_PX && (Date.now() - chatLastUpwardIntentAt > 150)) {
+        chatUserScrolledUp = false;
+      }
+      updateChatScrollBottomBtn();
+    };
+    chatScrollHost.addEventListener("touchend", onTouchEnd, { passive: true });
+    chatScrollHost.addEventListener("touchcancel", onTouchEnd, { passive: true });
+
+    chatScrollHost.addEventListener("scroll", () => {
+      if (chatRestoringScrollTop) {
+        chatLastScrollTop = chatScrollMetrics(chatScrollHost).clampedTop;
+        return;
+      }
+      const { maxTop, clampedTop, distFromBottom } = chatScrollMetrics(chatScrollHost);
+      const prevTop = chatLastScrollTop;
+      if (maxTop <= 4) {
+        chatUserScrolledUp = false;
+      } else if (clampedTop < prevTop - CHAT_SCROLL_UP_DELTA_PX && distFromBottom > CHAT_SCROLL_DETACH_MIN_DIST_PX) {
+        chatUserScrolledUp = true;
+        chatLastUpwardIntentAt = Date.now();
+      } else if (
+        chatUserScrolledUp &&
+        !chatIsUserTouching &&
+        distFromBottom <= CHAT_SCROLL_REATTACH_PX &&
+        (Date.now() - chatLastUpwardIntentAt > CHAT_SCROLL_UPWARD_GRACE_MS)
+      ) {
+        chatUserScrolledUp = false;
+      }
+      chatLastScrollTop = clampedTop;
+      updateChatScrollBottomBtn();
+    }, { passive: true });
+  }
+
+  const jumpBtn = $("chat-scroll-bottom-btn");
+  if (jumpBtn && !jumpBtn.dataset.scrollBound) {
+    jumpBtn.dataset.scrollBound = "1";
+    jumpBtn.addEventListener("click", () => {
+      scrollChatToBottom(true);
+    });
+  }
+}
+
+/** Scroll already-open thinking blocks of the currently streaming message to bottom without jumping. */
 function scrollActiveBlocks() {
+  if (chatUserScrolledUp || chatIsUserTouching) return;
   const streamingMsg = document.querySelector("article.chat-msg.chat-streaming");
   if (!streamingMsg) return;
 
   streamingMsg.querySelectorAll("details.chat-think").forEach((details) => {
-    if (!details.open) details.open = true;
+    if (!details.open) return;
     const pre = details.querySelector("pre");
-    if (pre && !chatUserScrolledUp) {
+    if (pre) {
       pre.scrollTop = pre.scrollHeight;
     }
   });

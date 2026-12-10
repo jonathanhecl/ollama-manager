@@ -476,7 +476,11 @@ func deepResearchToolDefinitions() []any {
 							"type":  "array",
 							"items": map[string]any{"type": "integer"},
 						},
-						"benchmarks": benchmarkSchema,
+						"benchmarks": map[string]any{
+							"type":        "array",
+							"description": "Optional benchmark series",
+							"items":       map[string]any{"type": "object"},
+						},
 					},
 				},
 			},
@@ -497,7 +501,11 @@ func deepResearchToolDefinitions() []any {
 							"type":  "array",
 							"items": map[string]any{"type": "integer"},
 						},
-						"benchmarks": benchmarkSchema,
+						"benchmarks": map[string]any{
+							"type":        "array",
+							"description": "Optional benchmark series",
+							"items":       map[string]any{"type": "object"},
+						},
 					},
 				},
 			},
@@ -562,6 +570,225 @@ func deepResearchToolDefinitions() []any {
 			},
 		},
 	}
+}
+
+func toolDefName(def any) string {
+	m, ok := def.(map[string]any)
+	if !ok {
+		return ""
+	}
+	fn, ok := m["function"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	name, _ := fn["name"].(string)
+	return name
+}
+
+func deepResearchWorkspaceToolDefinitions(compact bool) []any {
+	all := artifactWorkspaceToolDefinitions()
+	out := make([]any, 0, len(all))
+	for _, def := range all {
+		name := toolDefName(def)
+		if name == "" || name == "create_artifact" {
+			continue
+		}
+		if compact {
+			if name != "write_file" && name != "read_file" && name != "exec" {
+				continue
+			}
+			if m, ok := def.(map[string]any); ok {
+				if fn, ok := m["function"].(map[string]any); ok {
+					cpFn := make(map[string]any, len(fn))
+					for k, v := range fn {
+						cpFn[k] = v
+					}
+					switch name {
+					case "write_file":
+						cpFn["description"] = "Write a workspace note or script file."
+					case "read_file":
+						cpFn["description"] = "Read a workspace file."
+					case "exec":
+						cpFn["description"] = "Run a workspace command."
+					}
+					out = append(out, map[string]any{"type": "function", "function": cpFn})
+					continue
+				}
+			}
+		}
+		out = append(out, def)
+	}
+	return out
+}
+
+func compactDeepResearchToolDefinitions() []any {
+	return []any{
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "research_plan",
+				"description": "Create or update Goal steps.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"steps"},
+					"properties": map[string]any{
+						"portal_title": map[string]any{"type": "string"},
+						"steps": map[string]any{
+							"type": "array",
+							"items": map[string]any{
+								"type":     "object",
+								"required": []string{"title", "status"},
+								"properties": map[string]any{
+									"id":     map[string]any{"type": "string"},
+									"title":  map[string]any{"type": "string"},
+									"kind":   map[string]any{"type": "string"},
+									"status": map[string]any{"type": "string"},
+									"notes":  map[string]any{"type": "string"},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "research_publish_article",
+				"description": "Publish one portal article with prose, examples, and [N] citations.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"slug", "title", "markdown"},
+					"properties": map[string]any{
+						"slug":     map[string]any{"type": "string"},
+						"order":    map[string]any{"type": "integer"},
+						"title":    map[string]any{"type": "string"},
+						"summary":  map[string]any{"type": "string"},
+						"markdown": map[string]any{"type": "string"},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "research_append_section",
+				"description": "Append one ## section to an existing article.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"slug", "heading", "markdown"},
+					"properties": map[string]any{
+						"slug":     map[string]any{"type": "string"},
+						"heading":  map[string]any{"type": "string"},
+						"markdown": map[string]any{"type": "string"},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "research_get_article",
+				"description": "Read an existing article by slug.",
+				"parameters": map[string]any{
+					"type":       "object",
+					"required":   []string{"slug"},
+					"properties": map[string]any{"slug": map[string]any{"type": "string"}},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "research_read_source",
+				"description": "Read or search saved Source Ledger text by id.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"id"},
+					"properties": map[string]any{
+						"id":     map[string]any{"type": "integer"},
+						"query":  map[string]any{"type": "string"},
+						"offset": map[string]any{"type": "integer"},
+						"limit":  map[string]any{"type": "integer"},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "finish_research",
+				"description": "Verify 100% completion and publish final portal.",
+				"parameters": map[string]any{
+					"type":       "object",
+					"required":   []string{"summary"},
+					"properties": map[string]any{"summary": map[string]any{"type": "string"}},
+				},
+			},
+		},
+	}
+}
+
+func buildCompactDeepResearchSystemPrompt(activeGoal *researchGoal, profile deepResearchProfile) string {
+	goalID := 1
+	goalPrompt := ""
+	if activeGoal != nil {
+		goalID = activeGoal.ID
+		goalPrompt = activeGoal.Prompt
+	}
+	return fmt.Sprintf(`You are an autonomous Deep Research Engineer inside workspace '.'.
+GOAL (#%d): %s
+
+DEPTH=%s: >= %d plan steps, >= %d articles, >= %d words and >= %d subsections per article, >= %d fetched/exec evidences.
+RULES:
+- Use native structured tool calls ONLY (never write tool calls inside code blocks, never emit '</think>').
+- Plan first with 'research_plan'.
+- Search with 'web_search', read pages with 'web_fetch' (saved to .research/sources/<id>.md), and re-read via 'research_read_source'. Cite ONLY valid Source Ledger [N] IDs.
+- Publish ONE article at a time: create a 400-600 word foundation with 'research_publish_article', then expand incrementally with 'research_append_section' (concrete prose, examples, tables, caveats).
+- Run 'finish_research' before giving your final chat summary.`,
+		goalID, goalPrompt, strings.ToUpper(profile.Level),
+		profile.MinSteps, profile.MinArticles, profile.MinWordsPerArticle, profile.MinHeadingsPerArticle, profile.MinEvidence)
+}
+
+func (s *Server) buildDeepResearchTools(
+	compact bool,
+	artifactDir string,
+	body chatRequestBody,
+	hasVision, webOn, ragOn, skillsOn bool,
+	mcpTurn *mcpTurnSession,
+	comfyOn bool,
+) []any {
+	tools := make([]any, 0, 18)
+	if compact {
+		tools = append(tools, compactDeepResearchToolDefinitions()...)
+		tools = append(tools, deepResearchWorkspaceToolDefinitions(true)...)
+	} else {
+		tools = append(tools, deepResearchToolDefinitions()...)
+		tools = append(tools, deepResearchWorkspaceToolDefinitions(false)...)
+		if hasArtifactPreview(artifactDir) {
+			previewTools := artifactPreviewToolDefinitions(hasVision)
+			if !body.browserToolsAllowed() {
+				previewTools = filterArtifactToolDefinitions(previewTools, false)
+			}
+			tools = append(tools, previewTools...)
+		}
+	}
+	if webOn {
+		tools = append(tools, webToolDefinitions()...)
+	}
+	if ragOn {
+		tools = append(tools, s.ragToolDefinitions(body)...)
+	}
+	if skillsOn && !compact {
+		tools = append(tools, skillToolDefinitions()...)
+	}
+	if mcpTurn != nil && mcpTurn.HasTools() && !compact {
+		tools = append(tools, mcpTurn.Tools()...)
+	}
+	if comfyOn && !compact {
+		tools = append(tools, s.comfyToolDefinitions(body.ComfyWorkflow)...)
+	}
+	return tools
 }
 
 func deepResearchToolStartPayload(name string, args json.RawMessage) map[string]any {
@@ -656,6 +883,9 @@ ACTIVE RESEARCH GOAL (#%d):
 %s
 
 MANDATORY RESEARCH PROTOCOL:
+0. **Tool Calling Format**:
+   - Always invoke tools via native structured tool calls—NEVER write tool calls inside Markdown/bash/python code blocks (never write syntax like web_search(query=...)), and NEVER emit raw '</think>' or '<tool_call>' tags in prose.
+
 1. **Plan First ('research_plan')**:
    - Break the Goal into concrete, verifiable sub-goals (steps with kind: research | experiment | verify | write).
    - Update step statuses ('in_progress' -> 'done' or 'blocked') and record concise findings in 'notes' as you progress. Add new steps whenever investigation or Audit feedback uncovers gaps.
@@ -663,7 +893,7 @@ MANDATORY RESEARCH PROTOCOL:
 2. **Investigate & Cross-Check (Web Research)**:
    - Use 'web_search' with varied queries to find primary documentation, papers, guides, or authoritative sources.
    - Use 'web_fetch' on key URLs—do NOT rely solely on search snippets.
-   - Every 'web_fetch' automatically saves its full cleaned text to '.research/sources/<id>.md'. Before authoring or expanding an article, call 'research_read_source(id=N, query="...")' on key fetched sources so you extract exact mechanisms, specs, numbers, quotes, and examples rather than writing from vague memory.
+   - Every 'web_fetch' automatically saves its full cleaned text to '.research/sources/<id>.md'. Before authoring or expanding an article, use the 'research_read_source' tool (passing 'id' and optional 'query') on key fetched sources so you extract exact mechanisms, specs, numbers, quotes, and examples rather than writing from vague memory.
    - Prefer **interleaved research-and-authoring**: research one sub-topic cluster (3–6 fetched sources), immediately publish or expand its dedicated portal article while details are fresh, then move to the next sub-topic cluster—do NOT hoard dozens of sources before writing.
    - If a site times out, returns HTTP 403/404/429/5xx, or blocks access, NEVER retry or wait on it—immediately skip it and move on to the next candidate URL or an alternative search query.
    - Cross-check important claims across at least 2 independent sources and explicitly highlight consensus, caveats, or contradictions.
@@ -860,18 +1090,52 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		anchorGoalPrompt = g.Prompt
 	}
 
+	body.Options = cloneOptionsMap(body.Options)
+	isExternal := s.externalModels != nil && s.externalModels.IsExternal(body.Model)
+	modelMaxCtx := 0
+	if isExternal {
+		if rec, ok := s.externalModels.Get(body.Model); ok && rec.ContextLength > 0 {
+			modelMaxCtx = int(rec.ContextLength)
+		}
+	} else if s.ollama != nil {
+		if show, err := s.ollama.Show(ctx, body.Model); err == nil && show != nil {
+			modelMaxCtx = int(extractContextLength(show))
+		}
+	}
+
+	compactToolsMode := false
+	activeSysPrompt := baseSysPrompt
+
 	var msgs []ollama.ChatMessage
 	lastFailureNote := ""
 	if resumedGoal {
-		msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, 0, "resume", lastFailureNote)
+		msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, 0, "resume", lastFailureNote)
 	} else {
 		msgs = make([]ollama.ChatMessage, 0, len(filteredMessages)+1)
-		msgs = append(msgs, ollama.ChatMessage{Role: "system", Content: baseSysPrompt})
+		msgs = append(msgs, ollama.ChatMessage{Role: "system", Content: activeSysPrompt})
 		msgs = append(msgs, filteredMessages...)
+	}
+
+	initTools := s.buildDeepResearchTools(compactToolsMode, artifactDir, body, hasVision, webOn, ragOn, skillsOn, mcpTurn, comfyOn)
+	if !isExternal {
+		estToks := estimateDeepResearchRequestTokens(msgs, initTools)
+		explicitNumCtx := int(numFromAny(body.Options["num_ctx"]))
+		chosenNumCtx := computeInitialDeepResearchOllamaNumCtx(explicitNumCtx, modelMaxCtx, estToks)
+		if chosenNumCtx > 0 && chosenNumCtx != explicitNumCtx {
+			body.Options["num_ctx"] = chosenNumCtx
+			log.Printf("[deep-research] set Ollama num_ctx=%d (explicit=%d, model_max=%d, est_prompt_tokens=%d)",
+				chosenNumCtx, explicitNumCtx, modelMaxCtx, estToks)
+		}
 	}
 
 	modelNumCtx := s.resolveDeepResearchNumCtx(ctx, body)
 	maxWorkingChars, _ := computeDeepResearchWorkingBudget(modelNumCtx)
+	if !resumedGoal && len(filteredMessages) > 1 && estimateDeepResearchRequestTokens(msgs, initTools) > modelNumCtx*75/100 {
+		msgs = []ollama.ChatMessage{
+			{Role: "system", Content: activeSysPrompt},
+			{Role: "user", Content: anchorGoalPrompt},
+		}
+	}
 
 	roundStartedAt := startedAt
 	emitProgress := func(phase string, round int, activity string) {
@@ -891,6 +1155,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	researchCompleted := false
 	consecutiveNoToolRounds := 0
 	consecutiveStreamStalls := 0
+	consecutiveCtxOverflows := 0
 	consecutiveWebOnlyRounds := 0
 	roundsSinceProgress := 0
 	recentCallCounts := make(map[string]int)
@@ -908,7 +1173,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		if round > 0 {
 			msgs = compactDeepResearchMessages(msgs, modelNumCtx)
 			if shouldCheckpointDeepResearch(msgs, maxWorkingChars) {
-				msgs = checkpointDeepResearchPreservingLatestTools(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "context_refresh", lastFailureNote, msgs)
+				msgs = checkpointDeepResearchPreservingLatestTools(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "context_refresh", lastFailureNote, msgs)
 			}
 		}
 		curPhase := inferResearchPhase(activeGoal(), state, researchCompleted)
@@ -917,31 +1182,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			send("research_progress", baseWaitRP)
 		}
 
-		tools := make([]any, 0, 18)
-		tools = append(tools, deepResearchToolDefinitions()...)
-		tools = append(tools, artifactWorkspaceToolDefinitions()...)
-		if hasArtifactPreview(artifactDir) {
-			previewTools := artifactPreviewToolDefinitions(hasVision)
-			if !body.browserToolsAllowed() {
-				previewTools = filterArtifactToolDefinitions(previewTools, false)
-			}
-			tools = append(tools, previewTools...)
-		}
-		if webOn {
-			tools = append(tools, webToolDefinitions()...)
-		}
-		if ragOn {
-			tools = append(tools, s.ragToolDefinitions(body)...)
-		}
-		if skillsOn {
-			tools = append(tools, skillToolDefinitions()...)
-		}
-		if mcpTurn != nil && mcpTurn.HasTools() {
-			tools = append(tools, mcpTurn.Tools()...)
-		}
-		if comfyOn {
-			tools = append(tools, s.comfyToolDefinitions(body.ComfyWorkflow)...)
-		}
+		tools := s.buildDeepResearchTools(compactToolsMode, artifactDir, body, hasVision, webOn, ragOn, skillsOn, mcpTurn, comfyOn)
 
 		req := ollama.ChatRequest{
 			Model:    body.Model,
@@ -1095,6 +1336,55 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		})
 		stopWaitHB()
 		if err != nil {
+			if isPromptTooLongError(err) && ctx.Err() == nil {
+				consecutiveCtxOverflows++
+				estToks := estimateDeepResearchRequestTokens(msgs, tools)
+				if !isExternal && consecutiveCtxOverflows <= 3 {
+					curCtx := int(numFromAny(body.Options["num_ctx"]))
+					if curCtx <= 0 {
+						curCtx = 4096
+					}
+					targetCtx := roundUpCtx4096(max(curCtx*2, estToks+4096))
+					if modelMaxCtx > 0 && targetCtx > modelMaxCtx {
+						targetCtx = modelMaxCtx
+					} else if modelMaxCtx == 0 && targetCtx > 65536 {
+						targetCtx = 65536
+					}
+					if targetCtx > curCtx {
+						body.Options["num_ctx"] = targetCtx
+						modelNumCtx = targetCtx
+						maxWorkingChars, _ = computeDeepResearchWorkingBudget(modelNumCtx)
+						log.Printf("[deep-research] prompt exceeded context at round %d; expanding Ollama num_ctx from %d to %d (est_tokens=%d, model_max=%d)",
+							round+1, curCtx, targetCtx, estToks, modelMaxCtx)
+						emitProgress(curPhase, round+1, fmt.Sprintf("Expanding context length to %d tokens...", targetCtx))
+						continue
+					}
+				}
+				if consecutiveCtxOverflows <= 3 && (!compactToolsMode || len(msgs) > 2) {
+					if !compactToolsMode {
+						compactToolsMode = true
+						activeSysPrompt = buildCompactDeepResearchSystemPrompt(activeGoal(), profile)
+					}
+					if round == 0 && !resumedGoal {
+						msgs = []ollama.ChatMessage{
+							{Role: "system", Content: activeSysPrompt},
+							{Role: "user", Content: anchorGoalPrompt},
+						}
+					} else {
+						msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "context_refresh", lastFailureNote)
+					}
+					log.Printf("[deep-research] prompt exceeded context at round %d; switched to compact prompt/tools (est_tokens=%d, model_max=%d)",
+						round+1, estToks, modelMaxCtx)
+					emitProgress(curPhase, round+1, "Compacting prompt & tools to fit model context...")
+					continue
+				}
+				curCtx := int(numFromAny(body.Options["num_ctx"]))
+				errMsg := fmt.Sprintf("deep research could not fit inside model context: prompt+tools require ~%d tokens, exceeding available context (num_ctx=%d, model_max=%d). Increase Context length in settings or choose a model with a larger context window.",
+					estToks, curCtx, modelMaxCtx)
+				log.Printf("[deep-research] %s", errMsg)
+				send("error", map[string]any{"error": errMsg})
+				return
+			}
 			if errors.Is(err, errDeepResearchStreamStall) && ctx.Err() == nil {
 				consecutiveStreamStalls++
 				if consecutiveStreamStalls >= deepResearchMaxConsecutiveStalls {
@@ -1110,13 +1400,14 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 					round+1, consecutiveStreamStalls, deepResearchMaxConsecutiveStalls, err)
 				emitProgress(curPhase, round+1, fmt.Sprintf("Stream stalled — rebuilding checkpoint (%d/%d)...", consecutiveStreamStalls, deepResearchMaxConsecutiveStalls))
 				lastFailureNote = "Previous model stream stalled mid-generation (likely while generating a very large tool call or multiple articles at once). Emit ONLY ONE compact tool call per turn: publish a 400-600 word foundation with 'research_publish_article', then add sections one at a time with 'research_append_section'."
-				msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stream_stall", lastFailureNote)
+				msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stream_stall", lastFailureNote)
 				continue
 			}
 			send("error", map[string]any{"error": err.Error()})
 			return
 		}
 		consecutiveStreamStalls = 0
+		consecutiveCtxOverflows = 0
 		if acc.Role == "" {
 			acc.Role = "assistant"
 		}
@@ -1124,7 +1415,18 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		if len(assistant.ToolCalls) == 0 && len(last.Message.ToolCalls) > 0 {
 			assistant.ToolCalls = last.Message.ToolCalls
 		}
-		msgs = append(msgs, assistant)
+		recoveredFromText := false
+		if !researchCompleted && len(assistant.ToolCalls) == 0 && strings.TrimSpace(assistant.Content) != "" {
+			if recovered := extractTextFallbackToolCalls(assistant.Content, allowedToolNamesMap(tools)); len(recovered) > 0 {
+				assistant.ToolCalls = recovered
+				recoveredFromText = true
+			}
+		}
+		historyAssistant := sanitizeDeepResearchAssistantForHistory(assistant)
+		if recoveredFromText {
+			historyAssistant.Content = ""
+		}
+		msgs = append(msgs, historyAssistant)
 		accComp += last.EvalCount
 		accEvalNS += last.EvalDuration
 
@@ -1169,12 +1471,14 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 
 			if strings.EqualFold(strings.TrimSpace(last.DoneReason), "length") {
 				lastFailureNote = "Previous turn hit the output token limit (finish_reason=length) before completing its tool call. Keep each turn concise and emit ONLY ONE tool call (one article foundation or one 'research_append_section' call)."
+			} else if hasBrokenToolOrThinkLeak(assistant.Content) {
+				lastFailureNote = "Previous turn leaked raw '</think>' or wrote a malformed tool call as plain text/code block instead of a native structured tool call. Do NOT emit '</think>' in your answer and do NOT write bash/python code blocks like web_search(...); invoke ONE tool using native structured tool calling."
 			} else if lastFailureNote == "" {
 				lastFailureNote = "Previous turn emitted plain text without any tool call. Call a concrete tool now instead of narrating what you plan to do."
 			}
 
 			// Reset working memory to a crisp 3-message checkpoint focused on the next step/gap.
-			msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "premature_stop", lastFailureNote)
+			msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "premature_stop", lastFailureNote)
 			emitProgress(inferResearchPhase(activeGoal(), state, false), round+1, "Refocusing next research step...")
 			continue
 		}
@@ -1439,6 +1743,9 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				roundProgress = false
 			}
 		}
+		if recoveredFromText && len(msgs) > 0 && msgs[len(msgs)-1].Role == "tool" {
+			msgs[len(msgs)-1].Content += "\n\n[TOOL FORMAT NOTE]: Your tool call was recovered from plain text/code block. Always invoke tools via native structured tool calls—never inside bash/markdown code blocks or raw tags."
+		}
 
 		if roundProgress {
 			roundsSinceProgress = 0
@@ -1450,7 +1757,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 
 		if auditRejectedThisRound && !researchCompleted {
-			msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "audit_feedback", lastFailureNote)
+			msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "audit_feedback", lastFailureNote)
 		} else if roundsSinceProgress >= deepResearchMaxStallRounds {
 			doneSteps, totalSteps := countResearchStepProgress(activeGoal())
 			errMsg := fmt.Sprintf("deep research stalled: %d consecutive rounds without advancing plan, sources, or articles (%d/%d steps completed). Resume the session to continue from saved progress.",
@@ -1461,9 +1768,9 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			return
 		} else if roundsSinceProgress > 0 && roundsSinceProgress%5 == 0 {
 			if hadReadOnlyResearchLookup {
-				msgs = checkpointDeepResearchPreservingLatestTools(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stall_recovery", lastFailureNote, msgs)
+				msgs = checkpointDeepResearchPreservingLatestTools(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stall_recovery", lastFailureNote, msgs)
 			} else {
-				msgs = buildDeepResearchCheckpointMessages(baseSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stall_recovery", lastFailureNote)
+				msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stall_recovery", lastFailureNote)
 			}
 		}
 
@@ -1615,7 +1922,7 @@ func (s *Server) chatWithModelWithRetry(ctx context.Context, req ollama.ChatRequ
 			return nil
 		}
 		lastErr = err
-		if ctx.Err() != nil || chunkSeen || errors.Is(err, errDeepResearchStreamStall) || attempt >= len(deepResearchRetryDelays) {
+		if ctx.Err() != nil || chunkSeen || errors.Is(err, errDeepResearchStreamStall) || isPromptTooLongError(err) || attempt >= len(deepResearchRetryDelays) {
 			return err
 		}
 		delay := deepResearchRetryDelays[attempt]
@@ -2275,7 +2582,7 @@ func (s *Server) runDeepResearchTool(
 		header := fmt.Sprintf("Source [%d] (%s) — showing chars %d..%d of %d:\n\n",
 			foundSrc.ID, foundSrc.URL, offset, end, len(runes))
 		if end < len(runes) {
-			slice += fmt.Sprintf("\n\n[Truncated at %d/%d chars — call research_read_source(id=%d, offset=%d) for more or pass query=\"...\"]",
+			slice += fmt.Sprintf("\n\n[Truncated at %d/%d chars — use 'research_read_source' with id=%d and offset=%d for more, or pass 'query']",
 				end, len(runes), foundSrc.ID, end)
 		}
 		return header + slice, false, false, false, nil
@@ -2752,7 +3059,20 @@ func writeResearchPortalAndMeta(artifactDir string, state *researchState) error 
 	return nil
 }
 
+var reDeepResearchControlHTMLTag = regexp.MustCompile(`(?i)<\s*(/?\s*(?:think|thinking|tool_call)\b[^>]*)>`)
+var reDeepResearchControlPipe = regexp.MustCompile(`<\|([^|\r\n]{1,32})\|>`)
+
+func sanitizeDeepResearchControlTokens(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = reDeepResearchControlHTMLTag.ReplaceAllString(s, "&lt;$1&gt;")
+	s = reDeepResearchControlPipe.ReplaceAllString(s, "< |$1| >")
+	return s
+}
+
 func (s *Server) recordDeepResearchWebSources(artifactDir string, state *researchState, activeGoal *researchGoal, toolName string, rawArgs json.RawMessage, output string) string {
+	output = sanitizeDeepResearchControlTokens(output)
 	if state == nil {
 		return output
 	}
@@ -3055,13 +3375,89 @@ func (s *Server) resolveDeepResearchNumCtx(ctx context.Context, body chatRequest
 	return 32768
 }
 
+func isPromptTooLongError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "prompt is longer than the context length") ||
+		strings.Contains(low, "longer than the context") ||
+		strings.Contains(low, "exceeds the context") ||
+		strings.Contains(low, "maximum context length") ||
+		strings.Contains(low, "too many tokens")
+}
+
+func roundUpCtx4096(n int) int {
+	if n <= 4096 {
+		return 4096
+	}
+	rem := n % 4096
+	if rem == 0 {
+		return n
+	}
+	return n + (4096 - rem)
+}
+
+func cloneOptionsMap(src map[string]any) map[string]any {
+	dst := make(map[string]any, len(src)+1)
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func estimateDeepResearchRequestTokens(msgs []ollama.ChatMessage, tools []any) int {
+	totalChars := 0
+	for _, m := range msgs {
+		totalChars += estimateMessageRunes(m) + 16
+	}
+	if len(tools) > 0 {
+		if b, err := json.Marshal(tools); err == nil {
+			totalChars += len(b)
+		}
+	}
+	return int(float64(totalChars)/3.2) + 64
+}
+
+func computeInitialDeepResearchOllamaNumCtx(explicitNumCtx, modelMaxCtx, estimatedPromptTokens int) int {
+	minNeeded := roundUpCtx4096(estimatedPromptTokens + 4096)
+	if explicitNumCtx <= 0 {
+		target := 32768
+		if minNeeded > target {
+			target = minNeeded
+		}
+		if modelMaxCtx > 0 && target > modelMaxCtx {
+			target = modelMaxCtx
+		}
+		return target
+	}
+	if explicitNumCtx >= minNeeded {
+		return explicitNumCtx
+	}
+	target := minNeeded
+	if modelMaxCtx > 0 && target > modelMaxCtx {
+		target = modelMaxCtx
+	}
+	if target > explicitNumCtx {
+		return target
+	}
+	return explicitNumCtx
+}
+
 func computeDeepResearchWorkingBudget(modelNumCtx int) (maxWorkingChars, maxWorkingMsgs int) {
 	if modelNumCtx <= 0 {
 		modelNumCtx = 32768
 	}
 	maxWorkingChars = int(float64(modelNumCtx) * 1.8)
-	if maxWorkingChars < 24000 {
-		maxWorkingChars = 24000
+	minFloor := 24000
+	if modelNumCtx < 8192 {
+		minFloor = modelNumCtx * 2
+		if minFloor < 8000 {
+			minFloor = 8000
+		}
+	}
+	if maxWorkingChars < minFloor {
+		maxWorkingChars = minFloor
 	}
 	if maxWorkingChars > 240000 {
 		maxWorkingChars = 240000
@@ -3351,7 +3747,7 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 	}
 
 	if len(state.Sources) > 0 {
-		sb.WriteString("VERIFIED SOURCE LEDGER (fetched sources prioritized; full text saved in .research/sources/<id>.md — call 'research_read_source' (id, query) before drafting to cite exact details):\n")
+		sb.WriteString("VERIFIED SOURCE LEDGER (fetched sources prioritized; full text saved in .research/sources/<id>.md — use 'research_read_source' with id and optional query before drafting to cite exact details):\n")
 		var ordered []researchSource
 		for i := len(state.Sources) - 1; i >= 0; i-- {
 			if state.Sources[i].Fetched {
@@ -3685,4 +4081,503 @@ func appendUniqueInt(slice []int, v int) []int {
 		}
 	}
 	return append(slice, v)
+}
+
+var (
+	reThinkingBlockFull   = regexp.MustCompile(`(?is)<\s*(?:think|thinking)\b[^>]*>.*?<\s*/\s*(?:think|thinking)\s*>`)
+	reToolCallTagBlock    = regexp.MustCompile(`(?is)<\s*tool_call\b[^>]*>(.*?)<\s*/\s*tool_call\s*>`)
+	reQwenFunctionBlock   = regexp.MustCompile(`(?is)<\s*function\s*=\s*([a-zA-Z0-9_.-]+)\s*>(.*?)<\s*/\s*function\s*>`)
+	reQwenParameterBlock  = regexp.MustCompile(`(?is)<\s*parameter\s*=\s*([a-zA-Z0-9_.-]+)\s*>(.*?)<\s*/\s*parameter\s*>`)
+	rePythonCallStart     = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*\(`)
+	reBrokenToolOrThinkRe = regexp.MustCompile(`(?is)<\s*/?\s*(?:think|thinking|tool_call)\b|<\s*function\s*=|` + "```" + `[^\n]*\n[\s\S]*?\b(?:web_search|web_fetch|research_[a-z_]+|finish_research)\s*\(`)
+)
+
+func allowedToolNamesMap(tools []any) map[string]bool {
+	out := make(map[string]bool, len(tools))
+	for _, t := range tools {
+		m, ok := t.(map[string]any)
+		if !ok {
+			continue
+		}
+		fn, ok := m["function"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, _ := fn["name"].(string); strings.TrimSpace(name) != "" {
+			out[strings.TrimSpace(name)] = true
+		}
+	}
+	return out
+}
+
+func stripLeakedThinkingFromContent(content string) (string, bool) {
+	if content == "" {
+		return "", false
+	}
+	hadLeak := false
+	cleaned := reThinkingBlockFull.ReplaceAllStringFunc(content, func(string) string {
+		hadLeak = true
+		return ""
+	})
+	if locs := reSessionThinkCloseTag.FindAllStringIndex(cleaned, -1); len(locs) > 0 {
+		last := locs[len(locs)-1]
+		cleaned = cleaned[last[1]:]
+		hadLeak = true
+	}
+	if reSessionThinkOpenTag.MatchString(cleaned) {
+		cleaned = reSessionThinkOpenTag.ReplaceAllString(cleaned, "")
+		hadLeak = true
+	}
+	return strings.TrimSpace(cleaned), hadLeak
+}
+
+func sanitizeDeepResearchAssistantForHistory(msg ollama.ChatMessage) ollama.ChatMessage {
+	cp := msg
+	cp.Thinking = ""
+	cleaned, _ := stripLeakedThinkingFromContent(cp.Content)
+	cleaned = reToolCallTagBlock.ReplaceAllString(cleaned, "")
+	cleaned = strings.TrimSpace(cleaned)
+	if len(cp.ToolCalls) > 0 {
+		if idx := strings.Index(cleaned, "```"); idx >= 0 {
+			cleaned = strings.TrimSpace(cleaned[:idx])
+		}
+		tcs := make([]ollama.ToolCall, len(cp.ToolCalls))
+		copy(tcs, cp.ToolCalls)
+		for i := range tcs {
+			rawArgs := bytes.TrimSpace(tcs[i].Function.Arguments)
+			if len(rawArgs) == 0 || !json.Valid(rawArgs) {
+				tcs[i].Function.Arguments = json.RawMessage("{}")
+			} else {
+				tcs[i].Function.Arguments = append(json.RawMessage(nil), rawArgs...)
+			}
+		}
+		cp.ToolCalls = tcs
+	}
+	cp.Content = cleaned
+	return cp
+}
+
+func hasBrokenToolOrThinkLeak(content string) bool {
+	if strings.TrimSpace(content) == "" {
+		return false
+	}
+	return reBrokenToolOrThinkRe.MatchString(content)
+}
+
+func appendRecoveredToolCall(out *[]ollama.ToolCall, allowed map[string]bool, name string, argsBytes []byte) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || !allowed[name] {
+		return false
+	}
+	trimmed := bytes.TrimSpace(argsBytes)
+	if len(trimmed) == 0 {
+		trimmed = []byte("{}")
+	}
+	if !json.Valid(trimmed) {
+		return false
+	}
+	var tc ollama.ToolCall
+	tc.Type = "function"
+	tc.Function.Index = len(*out)
+	tc.Function.Name = name
+	tc.Function.Arguments = append(json.RawMessage(nil), trimmed...)
+	*out = append(*out, tc)
+	return true
+}
+
+func parseJSONToolCallPayload(raw string, allowed map[string]bool, out *[]ollama.ToolCall) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return
+	}
+	var obj struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj.Name == "" {
+		return
+	}
+	args := bytes.TrimSpace(obj.Arguments)
+	if len(args) > 0 && args[0] == '"' {
+		var nested string
+		if err := json.Unmarshal(args, &nested); err == nil {
+			args = []byte(strings.TrimSpace(nested))
+		}
+	}
+	appendRecoveredToolCall(out, allowed, obj.Name, args)
+}
+
+func coerceQwenXMLParamValue(key, val string) any {
+	v := strings.TrimSpace(val)
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "id", "order", "offset", "limit", "max_results", "start_line", "end_line", "line":
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	case "replace", "overwrite", "replace_all":
+		if strings.EqualFold(v, "true") {
+			return true
+		}
+		if strings.EqualFold(v, "false") {
+			return false
+		}
+	}
+	return v
+}
+
+func extractBalancedJSONObjects(s string) []string {
+	var objs []string
+	inStr := false
+	escaped := false
+	depth := 0
+	start := -1
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && inStr {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			inStr = !inStr
+			continue
+		}
+		if inStr {
+			continue
+		}
+		if ch == '{' {
+			if depth == 0 {
+				start = i
+			}
+			depth++
+		} else if ch == '}' && depth > 0 {
+			depth--
+			if depth == 0 && start >= 0 {
+				objs = append(objs, s[start:i+1])
+				start = -1
+			}
+		}
+	}
+	return objs
+}
+
+func skipPythonWS(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	return i
+}
+
+func parsePythonStringLiteral(s string, i int) (string, int, bool) {
+	if i >= len(s) || (s[i] != '"' && s[i] != '\'') {
+		return "", i, false
+	}
+	quote := s[i]
+	// Support triple-quoted strings ("""...""" or '''...''').
+	if i+2 < len(s) && s[i+1] == quote && s[i+2] == quote {
+		delim := s[i : i+3]
+		end := strings.Index(s[i+3:], delim)
+		if end < 0 {
+			return "", i, false
+		}
+		return s[i+3 : i+3+end], i + 3 + end + 3, true
+	}
+	var sb strings.Builder
+	i++
+	for i < len(s) {
+		ch := s[i]
+		if ch == '\\' {
+			if i+1 >= len(s) {
+				return "", i, false
+			}
+			next := s[i+1]
+			switch next {
+			case 'n':
+				sb.WriteByte('\n')
+			case 'r':
+				sb.WriteByte('\r')
+			case 't':
+				sb.WriteByte('\t')
+			case '\\', '"', '\'':
+				sb.WriteByte(next)
+			default:
+				sb.WriteByte(next)
+			}
+			i += 2
+			continue
+		}
+		if ch == quote {
+			return sb.String(), i + 1, true
+		}
+		sb.WriteByte(ch)
+		i++
+	}
+	return "", i, false
+}
+
+func parsePythonCallKwargs(argText string) (map[string]any, bool) {
+	trimmed := strings.TrimSpace(argText)
+	if trimmed == "" {
+		return map[string]any{}, true
+	}
+	args := make(map[string]any)
+	i := 0
+	for {
+		i = skipPythonWS(trimmed, i)
+		if i >= len(trimmed) {
+			break
+		}
+		keyStart := i
+		for i < len(trimmed) && (unicode.IsLetter(rune(trimmed[i])) || unicode.IsDigit(rune(trimmed[i])) || trimmed[i] == '_') {
+			i++
+		}
+		if i == keyStart {
+			return nil, false
+		}
+		key := trimmed[keyStart:i]
+		i = skipPythonWS(trimmed, i)
+		if i >= len(trimmed) || trimmed[i] != '=' {
+			return nil, false
+		}
+		i++
+		i = skipPythonWS(trimmed, i)
+		if i >= len(trimmed) {
+			return nil, false
+		}
+
+		var val any
+		switch {
+		case trimmed[i] == '"' || trimmed[i] == '\'':
+			strVal, nextIdx, ok := parsePythonStringLiteral(trimmed, i)
+			if !ok {
+				return nil, false
+			}
+			val = strVal
+			i = nextIdx
+		case trimmed[i] == '[' || trimmed[i] == '{':
+			openCh := trimmed[i]
+			closeCh := byte(']')
+			if openCh == '{' {
+				closeCh = '}'
+			}
+			depth := 0
+			inStr := false
+			strQuote := byte(0)
+			esc := false
+			start := i
+			for i < len(trimmed) {
+				ch := trimmed[i]
+				if esc {
+					esc = false
+					i++
+					continue
+				}
+				if inStr {
+					if ch == '\\' {
+						esc = true
+					} else if ch == strQuote {
+						inStr = false
+					}
+					i++
+					continue
+				}
+				if ch == '"' || ch == '\'' {
+					inStr = true
+					strQuote = ch
+				} else if ch == openCh {
+					depth++
+				} else if ch == closeCh {
+					depth--
+					if depth == 0 {
+						i++
+						break
+					}
+				}
+				i++
+			}
+			if depth != 0 {
+				return nil, false
+			}
+			if err := json.Unmarshal([]byte(trimmed[start:i]), &val); err != nil {
+				return nil, false
+			}
+		default:
+			valStart := i
+			for i < len(trimmed) && trimmed[i] != ',' {
+				i++
+			}
+			tok := strings.TrimSpace(trimmed[valStart:i])
+			switch {
+			case tok == "true" || tok == "True":
+				val = true
+			case tok == "false" || tok == "False":
+				val = false
+			case tok == "null" || tok == "None":
+				val = nil
+			default:
+				if n, err := strconv.ParseInt(tok, 10, 64); err == nil {
+					val = n
+				} else if f, err := strconv.ParseFloat(tok, 64); err == nil {
+					val = f
+				} else {
+					return nil, false
+				}
+			}
+		}
+		args[key] = val
+		i = skipPythonWS(trimmed, i)
+		if i < len(trimmed) {
+			if trimmed[i] != ',' {
+				return nil, false
+			}
+			i++
+		}
+	}
+	return args, len(args) > 0
+}
+
+func findBalancedParenBody(s string, openParenIdx int) (string, int, bool) {
+	if openParenIdx < 0 || openParenIdx >= len(s) || s[openParenIdx] != '(' {
+		return "", 0, false
+	}
+	depth := 0
+	inStr := false
+	tripleQuote := ""
+	strQuote := byte(0)
+	esc := false
+	for i := openParenIdx; i < len(s); i++ {
+		ch := s[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if tripleQuote != "" {
+			if strings.HasPrefix(s[i:], tripleQuote) {
+				tripleQuote = ""
+				i += 2
+			}
+			continue
+		}
+		if inStr {
+			if ch == '\\' {
+				esc = true
+			} else if ch == strQuote {
+				inStr = false
+			}
+			continue
+		}
+		if i+2 < len(s) && (s[i:i+3] == `"""` || s[i:i+3] == `'''`) {
+			tripleQuote = s[i : i+3]
+			i += 2
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inStr = true
+			strQuote = ch
+			continue
+		}
+		if ch == '(' {
+			depth++
+		} else if ch == ')' {
+			depth--
+			if depth == 0 {
+				return s[openParenIdx+1 : i], i + 1, true
+			}
+		}
+	}
+	return "", 0, false
+}
+
+func extractTextFallbackToolCalls(content string, allowed map[string]bool) []ollama.ToolCall {
+	if len(allowed) == 0 || strings.TrimSpace(content) == "" {
+		return nil
+	}
+	cleaned, _ := stripLeakedThinkingFromContent(content)
+	if cleaned == "" {
+		return nil
+	}
+
+	// 1. JSON inside <tool_call>...</tool_call> tags.
+	var out []ollama.ToolCall
+	for _, m := range reToolCallTagBlock.FindAllStringSubmatch(cleaned, -1) {
+		if len(m) >= 2 {
+			parseJSONToolCallPayload(m[1], allowed, &out)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+
+	// 2. Qwen3.5/3.6 XML <function=NAME><parameter=K>V</parameter></function>.
+	for _, fm := range reQwenFunctionBlock.FindAllStringSubmatch(cleaned, -1) {
+		if len(fm) < 3 {
+			continue
+		}
+		fnName := strings.TrimSpace(fm[1])
+		if !allowed[fnName] {
+			continue
+		}
+		params := make(map[string]any)
+		for _, pm := range reQwenParameterBlock.FindAllStringSubmatch(fm[2], -1) {
+			if len(pm) >= 3 {
+				key := strings.TrimSpace(pm[1])
+				if key != "" {
+					params[key] = coerceQwenXMLParamValue(key, pm[2])
+				}
+			}
+		}
+		if b, err := json.Marshal(params); err == nil {
+			appendRecoveredToolCall(&out, allowed, fnName, b)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+
+	// 3. Fenced or standalone JSON object {"name":"...", "arguments":{...}}.
+	for _, objStr := range extractBalancedJSONObjects(cleaned) {
+		parseJSONToolCallPayload(objStr, allowed, &out)
+	}
+	if len(out) > 0 {
+		return out
+	}
+
+	// 4. Python/bash call syntax: tool_name(key="val", ...).
+	pos := 0
+	for pos < len(cleaned) {
+		loc := rePythonCallStart.FindStringSubmatchIndex(cleaned[pos:])
+		if loc == nil {
+			break
+		}
+		nameStart := pos + loc[2]
+		nameEnd := pos + loc[3]
+		openIdx := pos + loc[1] - 1
+		fnName := cleaned[nameStart:nameEnd]
+		if !allowed[fnName] {
+			pos = nameEnd
+			continue
+		}
+		if nameStart > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(cleaned[:nameStart])
+			if unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_' || prev == '.' {
+				pos = nameEnd
+				continue
+			}
+		}
+		body, nextPos, ok := findBalancedParenBody(cleaned, openIdx)
+		if !ok {
+			pos = openIdx + 1
+			continue
+		}
+		if parsedArgs, ok := parsePythonCallKwargs(body); ok {
+			if b, err := json.Marshal(parsedArgs); err == nil {
+				appendRecoveredToolCall(&out, allowed, fnName, b)
+			}
+		}
+		pos = nextPos
+	}
+	return out
 }

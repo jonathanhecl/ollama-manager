@@ -461,7 +461,10 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, onChunk func(ChatChu
 	if !req.Stream {
 		req.Stream = true
 	}
-	body, _ := json.Marshal(req)
+	body, err := json.Marshal(req)
+	if err != nil {
+		return fmt.Errorf("marshal chat request: %w", err)
+	}
 	resp, err := c.do(ctx, http.MethodPost, "/api/chat", bytes.NewReader(body), "application/json")
 	if err != nil {
 		return err

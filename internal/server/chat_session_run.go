@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 
@@ -1178,6 +1179,57 @@ func (k *sessionSink) applyLocked(event string, payload any, msg *SessionMessage
 	}
 }
 
+var (
+	reSessionThinkTag      = regexp.MustCompile(`(?is)<\s*/?\s*(?:think|thinking)\b[^>]*>`)
+	reSessionThinkOpenTag  = regexp.MustCompile(`(?is)<\s*(?:think|thinking)\b[^>]*>`)
+	reSessionThinkCloseTag = regexp.MustCompile(`(?is)<\s*/\s*(?:think|thinking)\s*>`)
+)
+
+func stripThinkTags(s string) string {
+	if s == "" {
+		return ""
+	}
+	return reSessionThinkTag.ReplaceAllString(s, "")
+}
+
+func splitUnpairedThinkClose(s string) (thinkPart, answerPart string, ok bool) {
+	closeLoc := reSessionThinkCloseTag.FindStringIndex(s)
+	if closeLoc == nil {
+		return "", s, false
+	}
+	openLoc := reSessionThinkOpenTag.FindStringIndex(s)
+	if openLoc != nil && openLoc[0] < closeLoc[0] {
+		return "", s, false
+	}
+	return strings.TrimRight(s[:closeLoc[0]], "\r\n"), strings.TrimLeft(s[closeLoc[1]:], "\r\n"), true
+}
+
+func (k *sessionSink) appendThinkTextLocked(think string) {
+	if think == "" {
+		return
+	}
+	// A model can answer a few words and then start thinking again. Every
+	// block needs its own fence, otherwise the client splitter reads the
+	// second one as part of the answer. The browser does this with its
+	// thinkBlockClosed flag; the raw text has to match it byte for byte
+	// because this is what gets persisted and replayed.
+	started := false
+	if !k.thinkOpen {
+		k.raw += "<think>\n"
+		k.thinkOpen = true
+		started = true
+	} else if k.thinkShut {
+		k.raw += "\n<think>\n"
+		started = true
+	}
+	k.thinkShut = false
+	if started {
+		k.thinkSince = time.Now()
+	}
+	k.raw += think
+	k.think += think
+}
+
 // applyChunkLocked accumulates the raw stream text. Storing the raw text (with
 // its think tags) rather than the parsed pieces means the browser can replay it
 // through its own splitter and get byte-identical rendering.
@@ -1192,36 +1244,24 @@ func (k *sessionSink) applyChunkLocked(payload any, msg *SessionMessage) {
 			return
 		}
 	}
-	think, content := chunk.Message.Thinking, chunk.Message.Content
+	think, content := stripThinkTags(chunk.Message.Thinking), chunk.Message.Content
 	if think == "" && content == "" {
 		return
 	}
 	if think != "" {
-		// A model can answer a few words and then start thinking again. Every
-		// block needs its own fence, otherwise the client splitter reads the
-		// second one as part of the answer. The browser does this with its
-		// thinkBlockClosed flag; the raw text has to match it byte for byte
-		// because this is what gets persisted and replayed.
-		started := false
-		if !k.thinkOpen {
-			k.raw += "<think>\n"
-			k.thinkOpen = true
-			started = true
-		} else if k.thinkShut {
-			k.raw += "\n<think>\n"
-			started = true
-		}
-		k.thinkShut = false
-		if started {
-			k.thinkSince = time.Now()
-		}
-		k.raw += think
-		k.think += think
+		k.appendThinkTextLocked(think)
 	}
 	if content != "" {
-		k.closeThinkLocked()
-		k.raw += content
-		k.answer += content
+		if preThink, postAnswer, hasUnpaired := splitUnpairedThinkClose(content); hasUnpaired {
+			k.appendThinkTextLocked(stripThinkTags(preThink))
+			k.closeThinkLocked()
+			content = postAnswer
+		}
+		if content != "" {
+			k.closeThinkLocked()
+			k.raw += content
+			k.answer += content
+		}
 	}
 	msg.Raw = k.raw
 	msg.Think = k.think
@@ -1296,6 +1336,9 @@ func (k *sessionSink) applyToolLocked(payload any, msg *SessionMessage) {
 	tools := msg.ToolLog
 	switch ev.Phase {
 	case "generating":
+		k.closeThinkLocked()
+		msg.Raw = k.raw
+		msg.ThinkMs = k.thinkMillisLocked()
 		for i := range tools {
 			if tools[i].Name == ev.Name && tools[i].Status == "generating" && sameToolSlot(tools[i].ToolIndex, ev.ToolIndex) {
 				if ev.Path != "" {
@@ -1350,6 +1393,9 @@ func (k *sessionSink) applyToolLocked(payload any, msg *SessionMessage) {
 		}
 		tools = append(tools, entry)
 	case "start":
+		k.closeThinkLocked()
+		msg.Raw = k.raw
+		msg.ThinkMs = k.thinkMillisLocked()
 		for i := len(tools) - 1; i >= 0; i-- {
 			if tools[i].Name == ev.Name && tools[i].Status == "generating" && sameToolSlot(tools[i].ToolIndex, ev.ToolIndex) {
 				tools[i].Status = "running"

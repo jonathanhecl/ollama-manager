@@ -1203,3 +1203,104 @@ func TestChatExternalParallelToolCallsAndToolCallID(t *testing.T) {
 		}
 	}
 }
+
+func TestChatExternalParallelToolCallsIndexCollisionAndMalformedHistory(t *testing.T) {
+	var mu sync.Mutex
+	var recordedReqs []openAIChatRequest
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req openAIChatRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		recordedReqs = append(recordedReqs, req)
+		cur := len(recordedReqs)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+
+		if cur == 1 {
+			// Two distinct tool calls that both report index:0 with distinct IDs.
+			chunks := []string{
+				`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c0","type":"function","function":{"name":"web_search","arguments":"{\"query\":"}}]}}]}`,
+				`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a\"}"}}]}}]}`,
+				`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"web_search","arguments":"{\"query\":"}}]}}]}`,
+				`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"b\"}"}}]}}]}`,
+			}
+			for _, c := range chunks {
+				fmt.Fprintf(w, "data: %s\n\n", c)
+				flusher.Flush()
+			}
+			fmt.Fprintf(w, "data: [DONE]\n\n")
+			flusher.Flush()
+			return
+		}
+
+		fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer ts.Close()
+
+	srv := &Server{externalModels: newExternalModelsStore("")}
+	_ = srv.externalModels.Register("ext-collide", ts.URL, "api-key", []string{"completion", "tools"}, false)
+
+	var lastChunk ollama.ChatChunk
+	err := srv.chatWithModel(context.Background(), ollama.ChatRequest{
+		Model:    "ext-collide",
+		Messages: []ollama.ChatMessage{{Role: "user", Content: "Search both"}},
+	}, func(c ollama.ChatChunk) error {
+		if c.Done {
+			lastChunk = c
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("first chatWithModel failed: %v", err)
+	}
+	if len(lastChunk.Message.ToolCalls) != 2 {
+		t.Fatalf("expected 2 separate tool calls on index:0 collision, got %d: %+v", len(lastChunk.Message.ToolCalls), lastChunk.Message.ToolCalls)
+	}
+	if string(lastChunk.Message.ToolCalls[0].Function.Arguments) != `{"query":"a"}` ||
+		string(lastChunk.Message.ToolCalls[1].Function.Arguments) != `{"query":"b"}` {
+		t.Fatalf("colliding tool call arguments corrupted: %+v", lastChunk.Message.ToolCalls)
+	}
+
+	// Outbound malformed tool call arguments in history must normalize to "{}".
+	err = srv.chatWithModel(context.Background(), ollama.ChatRequest{
+		Model: "ext-collide",
+		Messages: []ollama.ChatMessage{
+			{Role: "user", Content: "hi"},
+			{
+				Role:     "assistant",
+				Thinking: "thought",
+				Content:  "</think>answer",
+				ToolCalls: []ollama.ToolCall{{
+					Type: "function",
+					Function: struct {
+						Index     int             `json:"index,omitempty"`
+						Name      string          `json:"name"`
+						Arguments json.RawMessage `json:"arguments"`
+					}{Name: "web_search", Arguments: json.RawMessage(`{"query":"broken`)},
+				}},
+			},
+			{Role: "tool", ToolName: "web_search", Content: "err"},
+		},
+	}, func(ollama.ChatChunk) error { return nil })
+	if err != nil {
+		t.Fatalf("second chatWithModel failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(recordedReqs) != 2 {
+		t.Fatalf("expected 2 recorded requests, got %d", len(recordedReqs))
+	}
+	sentAsst := recordedReqs[1].Messages[1]
+	if len(sentAsst.ToolCalls) != 1 || sentAsst.ToolCalls[0].Function.Arguments != "{}" {
+		t.Fatalf("expected malformed outbound arguments normalized to {}, got %+v", sentAsst.ToolCalls)
+	}
+	if s, _ := sentAsst.Content.(string); strings.Contains(s, "</think>") {
+		t.Fatalf("expected stray </think> stripped from outbound assistant content, got %q", s)
+	}
+}

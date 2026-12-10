@@ -3184,6 +3184,15 @@ function splitThink(raw) {
   const text = normalizeReasoningTags(raw);
   const open = text.indexOf("<think>");
   if (open === -1) {
+    const strayClose = text.indexOf("</think>");
+    if (strayClose !== -1) {
+      const sub = splitThink(text.slice(strayClose + 8));
+      return {
+        think: text.slice(0, strayClose) + (sub.think ? "\n" + sub.think : ""),
+        answer: sub.answer.replace(/^[\r\n]+/, ""),
+        inThink: sub.inThink,
+      };
+    }
     return { think: "", answer: text.replace(/<\/?think>/g, ""), inThink: false };
   }
   const close = text.indexOf("</think>", open + 7);
@@ -3237,6 +3246,18 @@ function splitThinkSegment(seg, wasInThink) {
 
   const open = text.indexOf("<think>");
   if (open === -1) {
+    const strayClose = text.indexOf("</think>");
+    if (strayClose !== -1) {
+      const thinkPart = text.slice(0, strayClose);
+      const remaining = text.slice(strayClose + 8);
+      const sub = splitThinkSegment(remaining, false);
+      return {
+        think: thinkPart + (sub.think ? "\n" + sub.think : ""),
+        answer: sub.answer.replace(/^[\r\n]+/, ""),
+        inThink: sub.inThink,
+        closePrevious: true,
+      };
+    }
     return {
       think: "",
       answer: text.replace(/<\/?think>/g, ""),
@@ -5694,6 +5715,12 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
     void handleArtifactEvalRequest(data);
   } else if (event === "tool") {
     if (!assistantMsg.toolLog) assistantMsg.toolLog = [];
+    const closeOpenThinkFence = () => {
+      if (assistantMsg.thinkBlockStarted && !assistantMsg.thinkBlockClosed) {
+        ctx.raw += "\n</think>\n";
+        assistantMsg.thinkBlockClosed = true;
+      }
+    };
     const sameToolSlot = (e) =>
       e.name === data.name &&
       (data.tool_index == null || e.tool_index == null || e.tool_index === data.tool_index);
@@ -5703,6 +5730,7 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
         (e) => e.status === "generating" && sameToolSlot(e)
       );
       if (!existing) {
+        closeOpenThinkFence();
         flushSegmentToTimeline(assistantMsg, ctx.raw, false);
         existing = {
           name: data.name,
@@ -5764,6 +5792,7 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
         }
       }
       if (!upgraded) {
+        closeOpenThinkFence();
         flushSegmentToTimeline(assistantMsg, ctx.raw, false);
         const entry = {
           name: data.name,
@@ -5845,14 +5874,17 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
       assistantMsg.totalSteps = data.total;
     }
     if (thinkDelta) {
-      if (!assistantMsg.thinkBlockStarted) {
-        ctx.raw += "<think>\n";
-        assistantMsg.thinkBlockStarted = true;
-      } else if (assistantMsg.thinkBlockClosed) {
-        ctx.raw += "\n<think>\n";
-        assistantMsg.thinkBlockClosed = false;
+      const cleanThinkDelta = thinkDelta.replace(/<\s*\/?\s*(think|thinking|stitching|throat)\b[^>]*>/gi, "");
+      if (cleanThinkDelta) {
+        if (!assistantMsg.thinkBlockStarted) {
+          ctx.raw += "<think>\n";
+          assistantMsg.thinkBlockStarted = true;
+        } else if (assistantMsg.thinkBlockClosed) {
+          ctx.raw += "\n<think>\n";
+          assistantMsg.thinkBlockClosed = false;
+        }
+        ctx.raw += cleanThinkDelta;
       }
-      ctx.raw += thinkDelta;
     }
     if (contentDelta) {
       if (assistantMsg.thinkBlockStarted && !assistantMsg.thinkBlockClosed) {

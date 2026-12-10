@@ -2118,3 +2118,513 @@ func TestDeepResearchMalformedJSONAndLengthFinishRecovery(t *testing.T) {
 		t.Fatalf("expected checkpoint to preserve lastFailureNote:\n%s", cp[2].Content)
 	}
 }
+
+func TestDeepResearchControlTokenSanitizationAndHistoryCleanup(t *testing.T) {
+	srv := &Server{}
+	dir := t.TempDir()
+	state := &researchState{
+		PortalTitle: "Sanitization Test",
+		Goals:       []researchGoal{{ID: 1, Status: "active"}},
+	}
+	goal := &state.Goals[0]
+
+	rawPage := "Title: Token Guide\n\nPrompt tags like </think>, <think>, <tool_call>, and <|im_end|> appear in docs."
+	fetchArgs, _ := json.Marshal(map[string]any{"url": "https://example.org/tokens"})
+	out := srv.recordDeepResearchWebSources(dir, state, goal, "web_fetch", fetchArgs, rawPage)
+	for _, rawTok := range []string{"</think>", "<think>", "<tool_call>", "<|im_end|>"} {
+		if strings.Contains(out, rawTok) {
+			t.Fatalf("web_fetch output still contains raw control token %q:\n%s", rawTok, out)
+		}
+	}
+	saved, err := os.ReadFile(researchSourceFilePath(dir, 1))
+	if err != nil {
+		t.Fatalf("read saved source: %v", err)
+	}
+	for _, rawTok := range []string{"</think>", "<think>", "<tool_call>", "<|im_end|>"} {
+		if strings.Contains(string(saved), rawTok) {
+			t.Fatalf("saved source still contains raw control token %q:\n%s", rawTok, string(saved))
+		}
+	}
+
+	dirty := ollama.ChatMessage{
+		Role:     "assistant",
+		Thinking: "internal chain of thought",
+		Content:  "leaked thought\n</think>\nClean summary.\n```bash\n''\n}",
+		ToolCalls: []ollama.ToolCall{{
+			Type: "function",
+			Function: struct {
+				Index     int             `json:"index,omitempty"`
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
+			}{Name: "web_search", Arguments: json.RawMessage(`{"query":"unterminated`)},
+		}},
+	}
+	clean := sanitizeDeepResearchAssistantForHistory(dirty)
+	if clean.Thinking != "" {
+		t.Fatalf("expected Thinking cleared in history, got %q", clean.Thinking)
+	}
+	if strings.Contains(clean.Content, "</think>") || strings.Contains(clean.Content, "leaked thought") {
+		t.Fatalf("expected leaked thinking stripped from Content, got %q", clean.Content)
+	}
+	if clean.Content != "Clean summary." {
+		t.Fatalf("clean.Content = %q, want %q", clean.Content, "Clean summary.")
+	}
+	if len(clean.ToolCalls) != 1 || string(clean.ToolCalls[0].Function.Arguments) != "{}" {
+		t.Fatalf("expected invalid ToolCall arguments normalized to {}, got %+v", clean.ToolCalls)
+	}
+}
+
+func TestDeepResearchTextFallbackToolCallRecovery(t *testing.T) {
+	allowed := map[string]bool{
+		"web_search":               true,
+		"web_fetch":                true,
+		"research_read_source":     true,
+		"research_plan":            true,
+		"research_publish_article": true,
+		"finish_research":          true,
+	}
+
+	tests := []struct {
+		name     string
+		content  string
+		wantName string
+		wantArgK string
+		wantArgV any
+		wantZero bool
+	}{
+		{
+			name:     "recovers unpaired think close followed by bash python-style web_search",
+			content:  "Let me search more sources.\n</think>\n\n```bash\nweb_search(query=\"flux krea2\")\n```\n",
+			wantName: "web_search",
+			wantArgK: "query",
+			wantArgV: "flux krea2",
+		},
+		{
+			name:     "recovers tool_call json tag",
+			content:  `<tool_call>{"name":"web_fetch","arguments":{"url":"https://example.com"}}</tool_call>`,
+			wantName: "web_fetch",
+			wantArgK: "url",
+			wantArgV: "https://example.com",
+		},
+		{
+			name:     "recovers qwen xml function and parameter tags",
+			content:  `<tool_call><function=research_read_source><parameter=id>2</parameter><parameter=query>lighting</parameter></function></tool_call>`,
+			wantName: "research_read_source",
+			wantArgK: "id",
+			wantArgV: float64(2),
+		},
+		{
+			name:     "ignores unknown disallowed tools",
+			content:  "```bash\nrm_rf(path=\"/\")\n```",
+			wantZero: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := extractTextFallbackToolCalls(tt.content, allowed)
+			if tt.wantZero {
+				if len(got) != 0 {
+					t.Fatalf("expected 0 recovered calls, got %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("expected 1 recovered call, got %d: %+v", len(got), got)
+			}
+			if got[0].Function.Name != tt.wantName {
+				t.Fatalf("Name = %q, want %q", got[0].Function.Name, tt.wantName)
+			}
+			args := parseToolArgs(got[0].Function.Arguments)
+			if args[tt.wantArgK] != tt.wantArgV {
+				t.Fatalf("arg[%q] = %#v, want %#v (raw=%s)", tt.wantArgK, args[tt.wantArgK], tt.wantArgV, string(got[0].Function.Arguments))
+			}
+		})
+	}
+
+	// End-to-end loop recovery: model emits unpaired </think> + ```bash\nweb_fetch(url=...)``` in text.
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	const fetchURL = "http://93.184.216.34/recovered"
+	pageText := "Recovered source content for Flux and Krea2."
+	stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
+
+	steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Fetch recovered source", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Publish report", "kind": "write", "status": "done"},
+			},
+		}},
+		// Text-mode tool leak with unpaired </think>
+		{content: "Thinking leaked\n</think>\n\n```bash\nweb_fetch(url=\"" + fetchURL + "\")\n```\n"},
+		{toolName: "research_publish_article", toolArgs: map[string]any{
+			"slug": "recovered-report", "order": 1, "title": "Recovered Report", "markdown": testSubstantiveMarkdown(230, "[1]"),
+		}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Recovered and finished."}},
+		{content: "Done after text tool recovery."},
+	}
+
+	idx := 0
+	var sawFormatNote bool
+	var historyHadStrayThink bool
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		for _, m := range req.Messages {
+			if m.Role == "tool" && strings.Contains(m.Content, "[TOOL FORMAT NOTE]") {
+				sawFormatNote = true
+			}
+			if m.Role == "assistant" && (strings.Contains(m.Content, "</think>") || m.Thinking != "") {
+				historyHadStrayThink = true
+			}
+		}
+		if isAuditorRequest(req) {
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
+		}
+		if idx >= len(steps) {
+			return ragAgentChatStep{content: "done"}
+		}
+		s := steps[idx]
+		idx++
+		return s
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+		NumCtxPct:    25,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Recover from leaked </think> and bash tool call", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got := srv.chatSessions.Get(sess.ID)
+	if got.Status != chatSessionIdle {
+		t.Fatalf("status = %q, want idle", got.Status)
+	}
+	asst := got.Messages[len(got.Messages)-1]
+	if asst.Error != "" {
+		t.Fatalf("unexpected error: %q", asst.Error)
+	}
+	if !sawFormatNote {
+		t.Fatal("expected [TOOL FORMAT NOTE] appended after text-mode tool recovery")
+	}
+	if historyHadStrayThink {
+		t.Fatal("expected assistant history messages sanitized of </think> and Thinking")
+	}
+	st := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
+	if len(st.Goals) != 1 || st.Goals[0].Status != "completed" || len(st.Sources) == 0 {
+		t.Fatalf("unexpected final research state: %+v", st)
+	}
+}
+
+func TestDeepResearchOllamaNumCtxFloorAndPromptTooLongRecovery(t *testing.T) {
+	newScriptedOllama := func(modelCtx int64, handler func(w http.ResponseWriter, req ollama.ChatRequest)) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/tags":
+				writeJSON(w, http.StatusOK, map[string]any{
+					"models": []map[string]any{{"name": "ctx-model:latest", "digest": "sha256:ctx1"}},
+				})
+			case "/api/ps":
+				writeJSON(w, http.StatusOK, map[string]any{"models": []any{}})
+			case "/api/show":
+				modelInfo := map[string]any{}
+				if modelCtx > 0 {
+					modelInfo["general.architecture"] = "qwen3"
+					modelInfo["qwen3.context_length"] = modelCtx
+				}
+				writeJSON(w, http.StatusOK, map[string]any{
+					"capabilities": []string{"completion", "tools"},
+					"details":      map[string]any{"format": "safetensors"},
+					"model_info":   modelInfo,
+				})
+			case "/api/chat":
+				var req ollama.ChatRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				handler(w, req)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	}
+
+	writeStep := func(w http.ResponseWriter, model string, step ragAgentChatStep) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		var calls string
+		if step.toolName != "" {
+			args, _ := json.Marshal(step.toolArgs)
+			calls = `,"tool_calls":[{"function":{"name":` + mustJSON(step.toolName) + `,"arguments":` + string(args) + `}}]`
+		}
+		_, _ = w.Write([]byte(`{"model":"` + model + `","message":{"role":"assistant","content":` +
+			mustJSON(step.content) + calls + `},"done":true,"done_reason":"stop","eval_count":1,"prompt_eval_count":1}` + "\n"))
+	}
+
+	writePromptTooLong := func(w http.ResponseWriter) {
+		http.Error(w, `{"error":"the prompt is longer than the context length currently available to the model; shorten the prompt, adjust the context length in settings, or use a model with a longer context length"}`, http.StatusBadRequest)
+	}
+
+	const fetchURL = "http://93.184.216.34/ctx-test"
+	pageText := "Verified context-length recovery documentation."
+
+	t.Run("default NumCtxPct 100 injects num_ctx floor and excludes create_artifact", func(t *testing.T) {
+		var mu sync.Mutex
+		var round0NumCtx int
+		var sawCreateArtifact bool
+		idx := 0
+		steps := []ragAgentChatStep{
+			{toolName: "research_plan", toolArgs: map[string]any{
+				"steps": []map[string]any{
+					{"id": "s1", "title": "Fetch doc", "kind": "research", "status": "done"},
+					{"id": "s2", "title": "Publish doc", "kind": "write", "status": "done"},
+				},
+			}},
+			{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}},
+			{toolName: "research_publish_article", toolArgs: map[string]any{
+				"slug": "ctx-ok", "order": 1, "title": "Ctx OK", "markdown": testSubstantiveMarkdown(230, "[1]"),
+			}},
+			{toolName: "finish_research", toolArgs: map[string]any{"summary": "Completed with num_ctx floor."}},
+			{content: "Done."},
+		}
+
+		var olSrv *httptest.Server
+		olSrv = newScriptedOllama(131072, func(w http.ResponseWriter, req ollama.ChatRequest) {
+			if isAuditorRequest(req) {
+				writeStep(w, req.Model, ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`})
+				return
+			}
+			nc := int(numFromAny(req.Options["num_ctx"]))
+			if nc < 8192 {
+				writePromptTooLong(w)
+				return
+			}
+			mu.Lock()
+			if round0NumCtx == 0 {
+				round0NumCtx = nc
+			}
+			toolsSlice, _ := req.Tools.([]any)
+			for _, rawTool := range toolsSlice {
+				if rawBytes, err := json.Marshal(rawTool); err == nil && strings.Contains(string(rawBytes), `"name":"create_artifact"`) {
+					sawCreateArtifact = true
+				}
+			}
+			var st ragAgentChatStep
+			if idx < len(steps) {
+				st = steps[idx]
+				idx++
+			} else {
+				st = ragAgentChatStep{content: "done"}
+			}
+			mu.Unlock()
+			writeStep(w, req.Model, st)
+		})
+		defer olSrv.Close()
+
+		srv := newTestServer(t, olSrv.URL)
+		t.Chdir(t.TempDir())
+		stubbedWebTransport(t, olSrv.URL, fetchURL, &pageText)
+
+		sess := srv.chatSessions.Create("ctx-model:latest", SessionSettings{
+			WebTools:     true,
+			Artifacts:    true,
+			DeepResearch: true,
+			NumCtxPct:    100,
+		})
+		srv.chatSessions.AppendUser(sess.ID, "Verify default 100% num_ctx floor", nil)
+		srv.runSessionTurn(context.Background(), sess.ID)
+
+		got := srv.chatSessions.Get(sess.ID)
+		asst := got.Messages[len(got.Messages)-1]
+		if asst.Error != "" {
+			t.Fatalf("unexpected error: %q", asst.Error)
+		}
+		if round0NumCtx != 32768 {
+			t.Fatalf("round0 num_ctx = %d, want 32768", round0NumCtx)
+		}
+		if sawCreateArtifact {
+			t.Fatal("create_artifact must not be included in Deep Research tools")
+		}
+	})
+
+	t.Run("stage 1 expands num_ctx on HTTP 400 prompt too long without retry delay", func(t *testing.T) {
+		var mu sync.Mutex
+		var seenCtxs []int
+		idx := 0
+		steps := []ragAgentChatStep{
+			{toolName: "research_plan", toolArgs: map[string]any{
+				"steps": []map[string]any{
+					{"id": "s1", "title": "Fetch doc", "kind": "research", "status": "done"},
+					{"id": "s2", "title": "Publish doc", "kind": "write", "status": "done"},
+				},
+			}},
+			{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}},
+			{toolName: "research_publish_article", toolArgs: map[string]any{
+				"slug": "stage1-ok", "order": 1, "title": "Stage 1 OK", "markdown": testSubstantiveMarkdown(230, "[1]"),
+			}},
+			{toolName: "finish_research", toolArgs: map[string]any{"summary": "Stage 1 recovered."}},
+			{content: "Done."},
+		}
+
+		olSrv := newScriptedOllama(32768, func(w http.ResponseWriter, req ollama.ChatRequest) {
+			if isAuditorRequest(req) {
+				writeStep(w, req.Model, ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`})
+				return
+			}
+			nc := int(numFromAny(req.Options["num_ctx"]))
+			mu.Lock()
+			seenCtxs = append(seenCtxs, nc)
+			mu.Unlock()
+			if nc < 16384 {
+				writePromptTooLong(w)
+				return
+			}
+			mu.Lock()
+			var st ragAgentChatStep
+			if idx < len(steps) {
+				st = steps[idx]
+				idx++
+			} else {
+				st = ragAgentChatStep{content: "done"}
+			}
+			mu.Unlock()
+			writeStep(w, req.Model, st)
+		})
+		defer olSrv.Close()
+
+		srv := newTestServer(t, olSrv.URL)
+		t.Chdir(t.TempDir())
+		stubbedWebTransport(t, olSrv.URL, fetchURL, &pageText)
+
+		sess := srv.chatSessions.Create("ctx-model:latest", SessionSettings{
+			WebTools:     true,
+			Artifacts:    true,
+			DeepResearch: true,
+			NumCtxPct:    25, // 8192 initially -> HTTP 400 -> Stage 1 expands to >=16384
+		})
+		srv.chatSessions.AppendUser(sess.ID, "Stage 1 recovery", nil)
+		started := time.Now()
+		srv.runSessionTurn(context.Background(), sess.ID)
+		elapsed := time.Since(started)
+
+		got := srv.chatSessions.Get(sess.ID)
+		asst := got.Messages[len(got.Messages)-1]
+		if asst.Error != "" {
+			t.Fatalf("unexpected error: %q", asst.Error)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("expected fast-fail recovery without retry backoff, took %s", elapsed)
+		}
+		if len(seenCtxs) < 2 || seenCtxs[0] < 8192 || seenCtxs[0] >= 16384 || seenCtxs[1] < 16384 {
+			t.Fatalf("expected num_ctx expansion from initial (<16384) to >=16384, got %v", seenCtxs)
+		}
+	})
+
+	t.Run("stage 2 switches to compact prompt and compact tools when already at max context", func(t *testing.T) {
+		var mu sync.Mutex
+		var toolCounts []int
+		var sysLens []int
+		idx := 0
+		steps := []ragAgentChatStep{
+			{toolName: "research_plan", toolArgs: map[string]any{
+				"steps": []map[string]any{
+					{"id": "s1", "title": "Fetch doc", "kind": "research", "status": "done"},
+					{"id": "s2", "title": "Publish doc", "kind": "write", "status": "done"},
+				},
+			}},
+			{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}},
+			{toolName: "research_publish_article", toolArgs: map[string]any{
+				"slug": "stage2-ok", "order": 1, "title": "Stage 2 OK", "markdown": testSubstantiveMarkdown(230, "[1]"),
+			}},
+			{toolName: "finish_research", toolArgs: map[string]any{"summary": "Stage 2 recovered."}},
+			{content: "Done."},
+		}
+
+		olSrv := newScriptedOllama(8192, func(w http.ResponseWriter, req ollama.ChatRequest) {
+			if isAuditorRequest(req) {
+				writeStep(w, req.Model, ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`})
+				return
+			}
+			toolsSlice, _ := req.Tools.([]any)
+			mu.Lock()
+			toolCounts = append(toolCounts, len(toolsSlice))
+			if len(req.Messages) > 0 {
+				sysLens = append(sysLens, len(req.Messages[0].Content))
+			}
+			mu.Unlock()
+			if len(toolsSlice) > 12 {
+				writePromptTooLong(w)
+				return
+			}
+			mu.Lock()
+			var st ragAgentChatStep
+			if idx < len(steps) {
+				st = steps[idx]
+				idx++
+			} else {
+				st = ragAgentChatStep{content: "done"}
+			}
+			mu.Unlock()
+			writeStep(w, req.Model, st)
+		})
+		defer olSrv.Close()
+
+		srv := newTestServer(t, olSrv.URL)
+		t.Chdir(t.TempDir())
+		stubbedWebTransport(t, olSrv.URL, fetchURL, &pageText)
+
+		sess := srv.chatSessions.Create("ctx-model:latest", SessionSettings{
+			WebTools:     true,
+			Artifacts:    true,
+			DeepResearch: true,
+			NumCtxPct:    100,
+		})
+		srv.chatSessions.AppendUser(sess.ID, "Stage 2 compact fallback", nil)
+		srv.runSessionTurn(context.Background(), sess.ID)
+
+		got := srv.chatSessions.Get(sess.ID)
+		asst := got.Messages[len(got.Messages)-1]
+		if asst.Error != "" {
+			t.Fatalf("unexpected error: %q", asst.Error)
+		}
+		if len(toolCounts) < 2 || toolCounts[0] <= 12 || toolCounts[1] > 12 {
+			t.Fatalf("expected compact tool reduction after Stage 2, got toolCounts=%v", toolCounts)
+		}
+		if len(sysLens) < 2 || sysLens[1] >= sysLens[0] {
+			t.Fatalf("expected compact system prompt after Stage 2, got sysLens=%v", sysLens)
+		}
+	})
+
+	t.Run("stage 3 fails fast with clear message when context is genuinely too small", func(t *testing.T) {
+		olSrv := newScriptedOllama(4096, func(w http.ResponseWriter, req ollama.ChatRequest) {
+			writePromptTooLong(w)
+		})
+		defer olSrv.Close()
+
+		srv := newTestServer(t, olSrv.URL)
+		t.Chdir(t.TempDir())
+
+		sess := srv.chatSessions.Create("ctx-model:latest", SessionSettings{
+			WebTools:     true,
+			Artifacts:    true,
+			DeepResearch: true,
+			NumCtxPct:    100,
+		})
+		srv.chatSessions.AppendUser(sess.ID, "Tiny 4096 context failure", nil)
+		started := time.Now()
+		srv.runSessionTurn(context.Background(), sess.ID)
+		elapsed := time.Since(started)
+
+		got := srv.chatSessions.Get(sess.ID)
+		asst := got.Messages[len(got.Messages)-1]
+		if !strings.Contains(asst.Error, "num_ctx=") || !strings.Contains(asst.Error, "could not fit inside model context") {
+			t.Fatalf("expected clear context error with num_ctx, got %q", asst.Error)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("expected fast failure without retry sleep, took %s", elapsed)
+		}
+	})
+}

@@ -2689,3 +2689,66 @@ func TestSessionArtifactToolsSurviveRestoreAndBackground(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionSinkClosesThinkOnToolAndHandlesUnpairedCloseTag(t *testing.T) {
+	t.Run("closes open think fence before tool generating and start events", func(t *testing.T) {
+		st := newTestSessionStore(t)
+		srv := &Server{chatSessions: st}
+		sess := st.Create("model-a", defaultSessionSettings())
+		srv.beginTurn(sess.ID, time.Now())
+		sink := &sessionSink{srv: srv, id: sess.ID, started: time.Now()}
+
+		sink.Send("chunk", ollama.ChatChunk{Message: ollama.ChatMessage{
+			Role: "assistant", Thinking: "step 1 thought</think>",
+		}})
+		sink.Send("tool", map[string]any{"phase": "generating", "name": "web_search", "tool_index": 0})
+		sink.Send("tool", map[string]any{"phase": "start", "name": "web_search", "tool_index": 0, "query": "flux"})
+		sink.Send("tool", map[string]any{"phase": "done", "name": "web_search", "tool_index": 0, "ok": true})
+		sink.Send("chunk", ollama.ChatChunk{Message: ollama.ChatMessage{
+			Role: "assistant", Thinking: "step 2 thought",
+		}})
+		sink.Send("chunk", ollama.ChatChunk{Message: ollama.ChatMessage{
+			Role: "assistant", Content: "Final clean answer.",
+		}})
+		sink.Send("done", map[string]any{})
+
+		last := st.Get(sess.ID).Messages[len(st.Get(sess.ID).Messages)-1]
+		if got := strings.Count(last.Raw, "<think>"); got != 2 {
+			t.Fatalf("Raw has %d <think> tags, want 2:\n%q", got, last.Raw)
+		}
+		if got := strings.Count(last.Raw, "</think>"); got != 2 {
+			t.Fatalf("Raw has %d </think> tags, want 2:\n%q", got, last.Raw)
+		}
+		if last.Think != "step 1 thoughtstep 2 thought" {
+			t.Fatalf("Think = %q, want %q", last.Think, "step 1 thoughtstep 2 thought")
+		}
+		if last.Content != "Final clean answer." {
+			t.Fatalf("Content = %q, want %q", last.Content, "Final clean answer.")
+		}
+	})
+
+	t.Run("routes unpaired closing think tag prefix into think block", func(t *testing.T) {
+		st := newTestSessionStore(t)
+		srv := &Server{chatSessions: st}
+		sess := st.Create("model-a", defaultSessionSettings())
+		srv.beginTurn(sess.ID, time.Now())
+		sink := &sessionSink{srv: srv, id: sess.ID, started: time.Now()}
+
+		sink.Send("chunk", ollama.ChatChunk{Message: ollama.ChatMessage{
+			Role:    "assistant",
+			Content: "hidden pre-filled reasoning\n</think>\nvisible answer",
+		}})
+		sink.Send("done", map[string]any{})
+
+		last := st.Get(sess.ID).Messages[len(st.Get(sess.ID).Messages)-1]
+		if !strings.Contains(last.Think, "hidden pre-filled reasoning") {
+			t.Fatalf("Think = %q, want hidden reasoning captured", last.Think)
+		}
+		if last.Content != "visible answer" {
+			t.Fatalf("Content = %q, want %q", last.Content, "visible answer")
+		}
+		if strings.Count(last.Raw, "<think>") != 1 || strings.Count(last.Raw, "</think>") != 1 {
+			t.Fatalf("Raw should contain balanced think tags, got:\n%q", last.Raw)
+		}
+	})
+}

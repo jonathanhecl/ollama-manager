@@ -1033,6 +1033,12 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 			content = parts
 		}
 
+		if m.Role == "assistant" && m.Thinking != "" {
+			if s, ok := content.(string); ok && s != "" {
+				content = strings.TrimSpace(stripThinkTags(s))
+			}
+		}
+
 		var toolCalls []openAIToolCall
 		for idx, tc := range m.ToolCalls {
 			callID := fmt.Sprintf("call_%d_%d", msgIdx, idx)
@@ -1042,13 +1048,18 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 					name: tc.Function.Name,
 				})
 			}
+			rawArgs := bytes.TrimSpace(tc.Function.Arguments)
+			argStr := "{}"
+			if len(rawArgs) > 0 && json.Valid(rawArgs) {
+				argStr = string(rawArgs)
+			}
 			toolCalls = append(toolCalls, openAIToolCall{
 				Index: idx,
 				ID:    callID,
 				Type:  "function",
 				Function: openAIFunctionCall{
 					Name:      tc.Function.Name,
-					Arguments: string(tc.Function.Arguments),
+					Arguments: argStr,
 				},
 			})
 		}
@@ -1273,6 +1284,10 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 
 	// Tool calls aggregation accumulator
 	toolCallsAcc := make(map[int]*ollama.ToolCall)
+	slotByID := make(map[string]int)
+	idBySlot := make(map[int]string)
+	lastSlotForIdx := make(map[int]int)
+	nextSlot := 0
 
 	scanner := bufio.NewScanner(resp.Body)
 	// Larger buffer for large completions or image responses
@@ -1332,15 +1347,40 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 		var emittedToolCalls []ollama.ToolCall
 		if len(delta.ToolCalls) > 0 {
 			for _, tc := range delta.ToolCalls {
-				idx := tc.Index
-				acc, exists := toolCallsAcc[idx]
+				slot := tc.Index
+				if tc.ID != "" {
+					if existingSlot, ok := slotByID[tc.ID]; ok {
+						slot = existingSlot
+					} else if prevID := idBySlot[tc.Index]; prevID != "" && prevID != tc.ID {
+						for toolCallsAcc[nextSlot] != nil {
+							nextSlot++
+						}
+						slot = nextSlot
+						nextSlot++
+						slotByID[tc.ID] = slot
+						idBySlot[slot] = tc.ID
+						lastSlotForIdx[tc.Index] = slot
+					} else {
+						slot = tc.Index
+						slotByID[tc.ID] = slot
+						idBySlot[slot] = tc.ID
+						lastSlotForIdx[tc.Index] = slot
+						if slot >= nextSlot {
+							nextSlot = slot + 1
+						}
+					}
+				} else if mappedSlot, ok := lastSlotForIdx[tc.Index]; ok {
+					slot = mappedSlot
+				}
+
+				acc, exists := toolCallsAcc[slot]
 				if !exists {
 					acc = &ollama.ToolCall{
 						Type: "function",
 					}
 					acc.Function.Name = tc.Function.Name
-					acc.Function.Index = idx
-					toolCallsAcc[idx] = acc
+					acc.Function.Index = slot
+					toolCallsAcc[slot] = acc
 				}
 				if tc.Function.Name != "" {
 					acc.Function.Name = tc.Function.Name

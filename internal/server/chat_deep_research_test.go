@@ -2194,7 +2194,7 @@ func TestDeepResearchControlTokenSanitizationAndHistoryCleanup(t *testing.T) {
 
 	profile := deepResearchProfileFor("standard")
 	fullSys := buildDeepResearchSystemPrompt(dir, state, goal, profile, false)
-	compactSys := buildCompactDeepResearchSystemPrompt(goal, profile)
+	compactSys := buildCompactDeepResearchSystemPrompt(state, goal, profile)
 	for _, tok := range []string{"</think>", "<tool_call>"} {
 		if strings.Contains(fullSys, tok) || strings.Contains(compactSys, tok) {
 			t.Fatalf("deep research system prompt must not contain literal %q", tok)
@@ -3124,10 +3124,530 @@ func TestDeepResearchPortalRedesignRendering(t *testing.T) {
 
 	profile := deepResearchProfileFor("standard")
 	fullSys := buildDeepResearchSystemPrompt(t.TempDir(), state, &state.Goals[0], profile, false)
-	compactSys := buildCompactDeepResearchSystemPrompt(&state.Goals[0], profile)
+	compactSys := buildCompactDeepResearchSystemPrompt(state, &state.Goals[0], profile)
 	for _, bad := range []string{"</think>", "<tool_call>", "<function>", "<parameter>"} {
 		if strings.Contains(fullSys, bad) || strings.Contains(compactSys, bad) {
 			t.Fatalf("prompt must not contain raw control token %q", bad)
 		}
+	}
+}
+
+func TestClassifyFollowUpResearchGoalMode(t *testing.T) {
+	emptyState := &researchState{}
+	if got := classifyFollowUpResearchGoalMode("Corrige el capítulo 1", emptyState); got != "research" {
+		t.Fatalf("empty portal mode = %q, want research", got)
+	}
+
+	populated := &researchState{
+		Articles: []researchArticle{
+			{Slug: "arch", GoalID: 1, Order: 1, Title: "Architecture"},
+		},
+	}
+
+	revisionCases := []string{
+		"Corrige el capítulo de arquitectura y actualiza la tabla de comparación",
+		"Actualiza los ejemplos de código y mejora la claridad",
+		"Fix the latency table and refine section 2",
+		"Por favor revisa los errores en el artículo 1",
+		"El punto 3 tiene datos viejos",
+	}
+	for _, prompt := range revisionCases {
+		if got := classifyFollowUpResearchGoalMode(prompt, populated); got != "revision" {
+			t.Errorf("prompt %q => mode %q, want revision", prompt, got)
+		}
+	}
+
+	expansionCases := []string{
+		"Agrega un capítulo sobre deployment en producción",
+		"Write a new chapter covering security hardening",
+		"Crea un nuevo artículo sobre benchmarks en GPU",
+		"Start a separate report on observability",
+	}
+	for _, prompt := range expansionCases {
+		if got := classifyFollowUpResearchGoalMode(prompt, populated); got != "research" {
+			t.Errorf("prompt %q => mode %q, want research", prompt, got)
+		}
+	}
+
+	mixed := "Corrige el capítulo 1 y agrega un nuevo capítulo sobre caches"
+	if got := classifyFollowUpResearchGoalMode(mixed, populated); got != "revision" {
+		t.Errorf("mixed edit+expansion prompt => mode %q, want revision", got)
+	}
+}
+
+func TestDeepResearchCancelDoesNotEmitError(t *testing.T) {
+	startedChat := make(chan struct{}, 1)
+	olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"models": []map[string]any{{"name": "qwen35:latest", "digest": "sha256:q35"}},
+			})
+		case "/api/ps":
+			writeJSON(w, http.StatusOK, map[string]any{"models": []any{}})
+		case "/api/show":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"capabilities": []string{"completion", "tools", "thinking"},
+				"details":      map[string]any{"format": "safetensors"},
+				"model_info": map[string]any{
+					"general.architecture": "qwen3",
+					"qwen3.context_length": 65536,
+				},
+			})
+		case "/api/chat":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = w.Write([]byte(`{"model":"qwen35:latest","message":{"role":"assistant","content":"Partial streaming thought"},"done":false}` + "\n"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case startedChat <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer olSrv.Close()
+
+	srv := newTestServer(t, olSrv.URL)
+	t.Chdir(t.TempDir())
+
+	sess := srv.chatSessions.Create("qwen35:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+		NumCtxPct:    100,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Investigate cancellation safety", nil)
+
+	ch, unsub := srv.chatSessions.Subscribe()
+	defer unsub()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	srv.chatSessions.bindRunning(sess.ID, cancel)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.runSessionTurn(ctx, sess.ID)
+	}()
+
+	select {
+	case <-startedChat:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Ollama stream to start")
+	}
+
+	if !srv.chatSessions.Cancel(sess.ID) {
+		t.Fatal("expected Cancel to return true")
+	}
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for cancelled turn to exit")
+	}
+
+	var sawErrorEvent, sawCancelledEvent bool
+	drainEvents := true
+	for drainEvents {
+		select {
+		case ev := <-ch:
+			if ev.ID == sess.ID && ev.Kind == chatSessionEventStream {
+				if ev.Event == "error" {
+					sawErrorEvent = true
+				}
+				if ev.Event == "cancelled" {
+					sawCancelledEvent = true
+				}
+			}
+		default:
+			drainEvents = false
+		}
+	}
+	if sawErrorEvent {
+		t.Fatal("cancelled Deep Research turn must not emit an error stream event")
+	}
+	if !sawCancelledEvent {
+		t.Fatal("expected cancelled stream event on clean session cancellation")
+	}
+
+	got := srv.chatSessions.Get(sess.ID)
+	if got.Status != chatSessionCancelled {
+		t.Fatalf("status = %q, want cancelled", got.Status)
+	}
+	if got.Error != "" {
+		t.Fatalf("sess.Error = %q, want empty", got.Error)
+	}
+	asst := got.Messages[len(got.Messages)-1]
+	if asst.Error != "" {
+		t.Fatalf("assistant.Error = %q, want empty", asst.Error)
+	}
+	if asst.ArtifactTS == "" {
+		t.Fatal("expected ArtifactTS preserved on interrupted session")
+	}
+	st := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
+	if len(st.Goals) != 1 || st.Goals[0].Status != "active" {
+		t.Fatalf("expected Goal #1 saved as active on cancel, got %+v", st.Goals)
+	}
+}
+
+func TestDeepResearchLiveSteeringDrainsQueueBetweenRounds(t *testing.T) {
+	const fetchURL = "http://93.184.216.34/live-steer-source"
+	pageText := "Primary source verification facts for live steering test."
+
+	var mu sync.Mutex
+	reqNum := 0
+	var allReqs [][]ollama.ChatMessage
+
+	olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"models": []map[string]any{{"name": "qwen35:latest", "digest": "sha256:q35"}},
+			})
+		case "/api/ps":
+			writeJSON(w, http.StatusOK, map[string]any{"models": []any{}})
+		case "/api/show":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"capabilities": []string{"completion", "tools", "thinking"},
+				"details":      map[string]any{"format": "safetensors"},
+				"model_info": map[string]any{
+					"general.architecture": "qwen3",
+					"qwen3.context_length": 65536,
+				},
+			})
+		case "/api/chat":
+			var req ollama.ChatRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			writeStep := func(step ragAgentChatStep) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				var calls string
+				if step.toolName != "" {
+					args, _ := json.Marshal(step.toolArgs)
+					calls = `,"tool_calls":[{"function":{"name":` + mustJSON(step.toolName) + `,"arguments":` + string(args) + `}}]`
+				}
+				_, _ = w.Write([]byte(`{"model":"` + req.Model + `","message":{"role":"assistant","content":` +
+					mustJSON(step.content) + calls + `},"done":true,"done_reason":"stop","eval_count":1,"prompt_eval_count":1}` + "\n"))
+			}
+			if isAuditorRequest(req) {
+				writeStep(ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`})
+				return
+			}
+			mu.Lock()
+			cur := reqNum
+			reqNum++
+			allReqs = append(allReqs, append([]ollama.ChatMessage(nil), req.Messages...))
+			mu.Unlock()
+
+			switch cur {
+			case 0:
+				writeStep(ragAgentChatStep{
+					toolName: "research_plan",
+					toolArgs: map[string]any{
+						"steps": []map[string]any{
+							{"id": "s1", "title": "Fetch source", "kind": "research", "status": "done"},
+							{"id": "s2", "title": "Publish report", "kind": "write", "status": "done"},
+						},
+					},
+				})
+			case 1:
+				writeStep(ragAgentChatStep{
+					toolName: "web_fetch",
+					toolArgs: map[string]any{"url": fetchURL},
+				})
+			case 2:
+				writeStep(ragAgentChatStep{
+					toolName: "research_publish_article",
+					toolArgs: map[string]any{
+						"slug":     "live-steered-chapter",
+						"order":    1,
+						"title":    "Live Steered Chapter",
+						"markdown": testSubstantiveMarkdown(230, "[1]"),
+					},
+				})
+			case 3:
+				writeStep(ragAgentChatStep{
+					toolName: "finish_research",
+					toolArgs: map[string]any{"summary": "Completed including live steering feedback."},
+				})
+			default:
+				writeStep(ragAgentChatStep{content: "Finished with live instruction applied."})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer olSrv.Close()
+
+	srv := newTestServer(t, olSrv.URL)
+	t.Chdir(t.TempDir())
+
+	origTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = origTransport })
+	fakeURL, _ := url.Parse(olSrv.URL)
+
+	var sessID string
+	var qid string
+	var parkedRan bool
+	injected := false
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if fakeURL != nil && r.URL.Host == fakeURL.Host {
+			return origTransport.RoundTrip(r)
+		}
+		if r.URL.String() == fetchURL {
+			if !injected {
+				injected = true
+				qid, _ = srv.chatSessions.enqueueUser(sessID, "Focus on quantized memory limits too", nil, true)
+				srv.chatSessions.Start(sessID, func() { parkedRan = true })
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     http.Header{"Content-Type": []string{"text/html"}},
+				Body:       io.NopCloser(strings.NewReader("<html><head><title>Steered Source</title></head><body>" + pageText + "</body></html>")),
+				Request:    r,
+			}, nil
+		}
+		return nil, fmt.Errorf("unexpected external request to %s", r.URL.String())
+	})
+
+	sess := srv.chatSessions.Create("qwen35:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+		NumCtxPct:    100,
+	})
+	sessID = sess.ID
+	srv.chatSessions.AppendUser(sessID, "Initial topic before live steer", nil)
+	srv.chatSessions.bindRunning(sessID, func() {})
+
+	ch, unsub := srv.chatSessions.Subscribe()
+	defer unsub()
+
+	srv.runSessionTurn(context.Background(), sessID)
+
+	if parkedRan {
+		t.Fatal("parked queue callback should have been consumed cleanly by live steering, not re-executed as a separate turn")
+	}
+	got := srv.chatSessions.Get(sessID)
+	if got.Status != chatSessionIdle {
+		t.Fatalf("status = %q (err=%q), want idle", got.Status, got.Error)
+	}
+	if len(got.Queue) != 0 {
+		t.Fatalf("expected sess.Queue drained after live steering, got %d item(s)", len(got.Queue))
+	}
+
+	var sawQueueConsumed bool
+	var consumedQID string
+	for {
+		select {
+		case ev := <-ch:
+			if ev.ID == sessID && ev.Kind == chatSessionEventStream && ev.Event == "queue_consumed" {
+				sawQueueConsumed = true
+				if m, ok := ev.Data.(map[string]any); ok {
+					if ids, ok := m["queue_ids"].([]string); ok && len(ids) > 0 {
+						consumedQID = ids[0]
+					}
+				}
+			}
+		default:
+			goto doneDrain
+		}
+	}
+doneDrain:
+	if !sawQueueConsumed || (qid != "" && consumedQID != qid) {
+		t.Fatalf("expected queue_consumed event for %q, saw=%t got=%q", qid, sawQueueConsumed, consumedQID)
+	}
+
+	mu.Lock()
+	var sawSteeredInModelPrompt bool
+	for _, reqMsgs := range allReqs {
+		for _, m := range reqMsgs {
+			if m.Role == "user" && strings.Contains(m.Content, "[LIVE USER INSTRUCTION") && strings.Contains(m.Content, "Focus on quantized memory limits too") {
+				sawSteeredInModelPrompt = true
+			}
+		}
+	}
+	mu.Unlock()
+	if !sawSteeredInModelPrompt {
+		t.Fatal("expected live user steering instruction injected directly into subsequent model round")
+	}
+
+	asst := got.Messages[len(got.Messages)-1]
+	var sawSteeringTool bool
+	for _, entry := range asst.ToolLog {
+		if entry.Name == "user_steering" && entry.Status == "ok" && strings.Contains(entry.Description, "Focus on quantized memory limits too") {
+			sawSteeringTool = true
+		}
+	}
+	if !sawSteeringTool {
+		t.Fatalf("expected user_steering entry in ToolLog, got %+v", asst.ToolLog)
+	}
+
+	st := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
+	if len(st.Goals) != 1 || len(st.Goals[0].SteeringNotes) == 0 || !strings.Contains(st.Goals[0].Prompt, "Focus on quantized memory limits too") {
+		t.Fatalf("expected SteeringNotes and Prompt updated on Goal #1, got %+v", st.Goals)
+	}
+}
+
+func TestDeepResearchRevisionGoalEditsInPlaceWithoutForcingNewChapters(t *testing.T) {
+	srv := &Server{}
+	dir := t.TempDir()
+	artDir := filepath.Join(dir, "artifacts", "m", "2026-12-10_01-00-00")
+	if err := os.MkdirAll(artDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	state := &researchState{
+		PortalTitle:    "Flux Caption Engineering",
+		PortalSubtitle: "Technical guide",
+		Goals: []researchGoal{
+			{
+				ID:          1,
+				Depth:       "exhaustive",
+				Prompt:      "Write a complete guide on Flux prompts",
+				Status:      "completed",
+				CreatedAt:   "2026-12-10T01:00:00Z",
+				CompletedAt: "2026-12-10T01:30:00Z",
+			},
+			{
+				ID:        2,
+				Mode:      "revision",
+				Depth:     "exhaustive",
+				Prompt:    "Corrige el capítulo de arquitectura y actualiza la tabla comparativa",
+				Status:    "active",
+				CreatedAt: "2026-12-10T01:35:00Z",
+				Steps: []researchStep{
+					{ID: "r1", Title: "Correct architecture chapter comparison", Kind: "write", Status: "done"},
+				},
+			},
+		},
+		Articles: []researchArticle{
+			{
+				Slug:      "core-architecture",
+				GoalID:    1,
+				Order:     1,
+				Category:  "Foundations",
+				Title:     "Core Architecture",
+				Summary:   "Original summary [1].",
+				Markdown:  testSubstantiveMarkdown(1150, "[1]") + "\n## Verification Checklist\n\nConfirmed architectural parameters [1].\n",
+				Citations: []int{1},
+			},
+			{
+				Slug:      "lighting-and-style",
+				GoalID:    1,
+				Order:     2,
+				Category:  "Practice",
+				Title:     "Lighting and Style",
+				Summary:   "Lighting guide [1].",
+				Markdown:  testSubstantiveMarkdown(1150, "[1]") + "\n## Production Lighting Checklist\n\nVerified exposure and key-to-fill ratios [1].\n",
+				Citations: []int{1},
+			},
+		},
+		Sources: []researchSource{
+			{ID: 1, URL: "https://example.org/flux", Title: "Flux Docs", Domain: "example.org", Kind: "web_fetch", Fetched: true},
+		},
+	}
+
+	profile := deepResearchProfileFor("exhaustive")
+	goal2 := &state.Goals[1]
+
+	// 1. Prompt guidance reflects revision mode and relaxed article minimum (1 instead of 5).
+	sysPrompt := buildDeepResearchSystemPrompt(artDir, state, goal2, profile, false)
+	if !strings.Contains(sysPrompt, "IN-PLACE REVISION MODE") {
+		t.Fatalf("expected IN-PLACE REVISION MODE in system prompt")
+	}
+	if !strings.Contains(sysPrompt, `slug="core-architecture"`) {
+		t.Fatalf("expected existing slug listed in system prompt")
+	}
+	if !strings.Contains(sysPrompt, "Minimum articles created or updated for this Goal: 1") {
+		t.Fatalf("expected relaxed revision article count (1) in system prompt")
+	}
+
+	// 2. Before touching any article, validateDeepResearchGate blocks with revision-specific guidance.
+	if gateBefore := validateDeepResearchGate(state, goal2, profile); !strings.Contains(gateBefore, "Revision Goal #2") {
+		t.Fatalf("expected revision gate error before edits, got: %q", gateBefore)
+	}
+
+	// 3. Edit an existing Goal #1 section via research_edit_section.
+	sink := nopSink{}
+	artifactLoaded := true
+	argsJSON, _ := json.Marshal(map[string]any{
+		"slug":     "core-architecture",
+		"heading":  "Practical Examples & Calibration",
+		"markdown": "Updated practical architecture calibration table and verified guidance replacing the outdated paragraph [1].\n\n| Engine | Latency | Throughput |\n| --- | --- | --- |\n| Flux | 12ms | 95 |\n",
+	})
+	out, _, progressMade, _, err := srv.runDeepResearchTool(
+		context.Background(), sink, chatRequestBody{}, artDir, "m/2026-12-10_01-00-00",
+		state, goal2, profile, &artifactLoaded, "research_edit_section", argsJSON, nil,
+	)
+	if err != nil {
+		t.Fatalf("research_edit_section err = %v", err)
+	}
+	if !progressMade || !strings.Contains(out, "Replaced section") {
+		t.Fatalf("unexpected edit output (progress=%t): %s", progressMade, out)
+	}
+
+	// Original GoalID stays 1 (not moved to Goal #2) and Goal #2 tracks TouchedArticleSlugs.
+	if state.Articles[0].GoalID != 1 {
+		t.Fatalf("expected updated article GoalID to remain 1, got %d", state.Articles[0].GoalID)
+	}
+	if len(goal2.TouchedArticleSlugs) != 1 || goal2.TouchedArticleSlugs[0] != "core-architecture" {
+		t.Fatalf("expected TouchedArticleSlugs=[core-architecture], got %v", goal2.TouchedArticleSlugs)
+	}
+	if len(state.Articles) != 2 {
+		t.Fatalf("expected existing 2 articles updated in place without adding new chapters, got %d", len(state.Articles))
+	}
+
+	// 4. Re-publishing existing slug via research_publish_article also preserves GoalID == 1.
+	repubJSON, _ := json.Marshal(map[string]any{
+		"slug":     "core-architecture",
+		"title":    "Core Architecture",
+		"category": "Foundations",
+		"summary":  "Corrected summary [1].",
+		"markdown": state.Articles[0].Markdown,
+	})
+	_, _, _, _, err = srv.runDeepResearchTool(
+		context.Background(), sink, chatRequestBody{}, artDir, "m/2026-12-10_01-00-00",
+		state, goal2, profile, &artifactLoaded, "research_publish_article", repubJSON, nil,
+	)
+	if err != nil {
+		t.Fatalf("research_publish_article err = %v", err)
+	}
+	if state.Articles[0].GoalID != 1 {
+		t.Fatalf("expected research_publish_article on existing slug to preserve GoalID=1, got %d", state.Articles[0].GoalID)
+	}
+
+	// 5. Gate now passes cleanly in exhaustive depth with 0 new chapters and 0 new web_fetch calls!
+	if gateAfter := validateDeepResearchGate(state, goal2, profile); gateAfter != "" {
+		t.Fatalf("expected revision gate to pass after in-place edit, got: %s", gateAfter)
+	}
+
+	// 6. Auditor dossier receives the edited Goal #1 article and REVISION MODE RULE.
+	var capturedAuditorReq ollama.ChatRequest
+	auditSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/chat" {
+			_ = json.NewDecoder(r.Body).Decode(&capturedAuditorReq)
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = w.Write([]byte(`{"model":"qwen35:latest","message":{"role":"assistant","content":"{\"complete\":true,\"coverage_pct\":100,\"missing\":[],\"verdict\":\"In-place correction applied.\"}"},"done":true}` + "\n"))
+		}
+	}))
+	defer auditSrv.Close()
+	srv.ollama = ollama.New(auditSrv.URL)
+
+	verdict, auditErr := srv.auditDeepResearchGoal(context.Background(), chatRequestBody{Model: "qwen35:latest"}, state, goal2, profile, "Updated architecture table in place.")
+	if auditErr != nil || !verdict.Complete {
+		t.Fatalf("audit failed: verdict=%+v err=%v", verdict, auditErr)
+	}
+	if len(capturedAuditorReq.Messages) < 2 {
+		t.Fatalf("expected 2 messages sent to auditor")
+	}
+	if !strings.Contains(capturedAuditorReq.Messages[0].Content, "REVISION MODE RULE") {
+		t.Fatalf("expected REVISION MODE RULE in auditor system prompt")
+	}
+	if !strings.Contains(capturedAuditorReq.Messages[1].Content, "Updated practical architecture calibration table") {
+		t.Fatalf("expected edited Goal #1 article content in auditor dossier")
 	}
 }

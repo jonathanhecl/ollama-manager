@@ -523,7 +523,9 @@ func (s *Server) finishSession(id string, startedAt time.Time) {
 		st.releaseRunning(id)
 		return
 	}
+	pendingErr := ""
 	if msg := pendingMessageLocked(sess); msg != nil {
+		pendingErr = msg.Error
 		msg.Pending = false
 	}
 	switch {
@@ -534,6 +536,7 @@ func (s *Server) finishSession(id string, startedAt time.Time) {
 	default:
 		sess.Status = chatSessionIdle
 	}
+	wasCancelled := sess.Status == chatSessionCancelled && !sess.ResetPending && sess.Error == "" && pendingErr == ""
 	// Every finished reply counts as unread until a browser says otherwise. An
 	// attached stream does not mean the user read it: with the chat view closed
 	// the session keeps its event source open, so "someone is watching" stayed
@@ -557,6 +560,9 @@ func (s *Server) finishSession(id string, startedAt time.Time) {
 	log.Printf("[chat-sessions] %s finished after %s (status=%s, unseen=%v)", id,
 		time.Since(startedAt).Round(time.Millisecond), sum.Status, sum.Unseen)
 	st.broadcast(ChatSessionEvent{Kind: chatSessionUpdate, Session: &sum})
+	if wasCancelled {
+		st.broadcast(ChatSessionEvent{Kind: chatSessionEventStream, ID: id, Event: "cancelled"})
+	}
 	st.releaseRunning(id)
 }
 
@@ -716,6 +722,55 @@ func (st *chatSessionStore) PopQueuedIntoMessages(id string) bool {
 		})
 	}
 	return true
+}
+
+// DrainQueuedForSteering atomically consumes all currently queued user messages
+// for an active Deep Research turn so they can be injected live between rounds
+// without cancelling the running turn.
+func (st *chatSessionStore) DrainQueuedForSteering(id string) []SessionMessage {
+	st.mu.Lock()
+	sess := st.sessions[id]
+	if sess == nil || len(sess.Queue) == 0 {
+		st.mu.Unlock()
+		return nil
+	}
+	drained := append([]SessionMessage(nil), sess.Queue...)
+	sess.Queue = nil
+	if pending := st.pending[id]; len(pending) > 0 {
+		if len(drained) >= len(pending) {
+			delete(st.pending, id)
+		} else {
+			st.pending[id] = pending[len(drained):]
+		}
+	}
+	qids := make([]string, 0, len(drained))
+	for _, m := range drained {
+		if m.QueueID != "" {
+			qids = append(qids, m.QueueID)
+		}
+	}
+	sess.Seq++
+	seq := sess.Seq
+	payload := map[string]any{"queue_ids": qids}
+	st.appendReplayLocked(sess, seq, "queue_consumed", payload)
+	st.touchLocked(sess)
+	st.flushLocked(sess)
+	sum := summaryOf(sess)
+	st.mu.Unlock()
+
+	hydrated := st.hydrateMessages(drained)
+	for _, m := range drained {
+		st.dropAttachBlobs(m.Attach)
+	}
+	st.broadcast(ChatSessionEvent{Kind: chatSessionUpdate, Session: &sum})
+	st.broadcast(ChatSessionEvent{
+		Kind:  chatSessionEventStream,
+		ID:    id,
+		Seq:   seq,
+		Event: "queue_consumed",
+		Data:  payload,
+	})
+	return hydrated
 }
 
 // RemoveQueued takes one queued turn out and returns it, so the browser can put

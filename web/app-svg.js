@@ -3513,7 +3513,9 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
     research_append_section: "chat.tool.research_append_section",
     research_edit_section: "chat.tool.research_edit_section",
     research_get_article: "chat.tool.research_get_article",
+    research_read_source: "chat.tool.research_read_source",
     research_status: "chat.tool.research_status",
+    user_steering: "chat.tool.user_steering",
     finish_research: "chat.tool.finish_research",
   };
   const isResearchTool = Object.prototype.hasOwnProperty.call(researchToolKeys, e.name);
@@ -3590,6 +3592,8 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
       d += ` <span class="chat-tool-runes mono" style="margin-left: 8px;">[folder: ${timestamp}]</span>`;
     }
     detailHtml = `<div class="chat-tool-detail">${d}</div>`;
+  } else if (e.name === "user_steering" && e.description) {
+    detailHtml = `<div class="chat-tool-detail">${escapeHtml(e.description)}</div>`;
   } else if (isResearchTool && (e.artifact_name || e.path || e.description)) {
     let d = "";
     if (e.artifact_name) d += `<strong>${escapeHtml(e.artifact_name)}</strong>`;

@@ -209,6 +209,9 @@ function mergeSessionSummary(sum) {
 function syncSessionRunWithStatus(sum) {
   const busy = sum.status === "running" || sum.status === "queued";
   if (busy) {
+    if (sum.status === "running") {
+      chatSessionRunPending = false;
+    }
     if (!chatSessionRun) {
       const msg = ensureSessionLiveMessage();
       if (msg) {
@@ -221,7 +224,7 @@ function syncSessionRunWithStatus(sum) {
     }
     return;
   }
-  if (chatSessionRunPending) return;
+  if (chatSessionRunPending && sum.status === "idle") return;
   if (chatSessionRun) settleSessionRun();
 }
 
@@ -555,7 +558,7 @@ function openChatSessionStream(id, from) {
   closeChatSessionStream();
   const es = new EventSource(`/api/chat/sessions/${encodeURIComponent(id)}/events?from=${Number(from) || 0}`);
   chatSessionStream = es;
-  for (const name of ["snapshot", "chunk", "tool", "artifact", "research_progress", "artifact_screenshot_request", "artifact_eval_request", "queued_user", "reset", "warning", "rag_updated", "done", "error"]) {
+  for (const name of ["snapshot", "chunk", "tool", "artifact", "research_progress", "artifact_screenshot_request", "artifact_eval_request", "queued_user", "queue_consumed", "reset", "cancelled", "warning", "rag_updated", "done", "error"]) {
     es.addEventListener(name, (ev) => handleChatSessionStreamEvent(name, ev));
   }
   es.onerror = () => {
@@ -638,6 +641,24 @@ function handleChatSessionStreamEvent(name, ev) {
   }
   if (chatSessionResetting) {
     // A reset is in flight: late chunks from the turn being cancelled are noise.
+    return;
+  }
+  if (name === "queue_consumed") {
+    const ids = new Set(Array.isArray(parsed?.data?.queue_ids) ? parsed.data.queue_ids : []);
+    if (ids.size) {
+      chatPendingQueue = chatPendingQueue.filter((q) => !ids.has(q.id));
+      renderChatQueue();
+    }
+    return;
+  }
+  if (name === "cancelled") {
+    const live = sessionLiveMessage();
+    if (live) {
+      live.streaming = false;
+      live.stopped = true;
+    }
+    chatSessionRunPending = false;
+    settleSessionRun();
     return;
   }
   if (name === "warning") {

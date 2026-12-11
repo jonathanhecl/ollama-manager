@@ -1219,7 +1219,34 @@ function bindChatEvents() {
         syncChatPanels($("chat-view"));
         return;
       }
+      const artPanel = $("chat-artifact-panel");
+      if (artPanel && !artPanel.hidden) {
+        hideArtifactPanel();
+        e.preventDefault();
+        return;
+      }
+      const researchDock = $("chat-research-dock");
+      if (researchDock && !researchDock.hidden && typeof isResearchDockOpen === "function" && typeof latestChatResearchProgress === "function") {
+        const activeRp = latestChatResearchProgress();
+        if (activeRp && isResearchDockOpen(String(activeRp.phase || "planning"))) {
+          chatResearchStepsOpen = false;
+          if (typeof renderChatResearchDock === "function") renderChatResearchDock();
+          e.preventDefault();
+          return;
+        }
+      }
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl.closest?.("#chat-view") && /^(INPUT|TEXTAREA|SELECT)$/i.test(activeEl.tagName || "")) {
+        activeEl.blur();
+        return;
+      }
       if (currentView === "chat" && chatStreamLock) {
+        const activeResearch = typeof latestChatResearchProgress === "function" ? latestChatResearchProgress() : null;
+        const deepResearchRunning = Boolean(
+          (activeResearch && String(activeResearch.phase || "") !== "completed") ||
+          (typeof chatSessionId !== "undefined" && chatSessionId && $("chat-deep-research")?.checked)
+        );
+        if (deepResearchRunning) return;
         e.preventDefault();
         stopChatGeneration();
         return;

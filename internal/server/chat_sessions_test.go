@@ -2752,3 +2752,125 @@ func TestSessionSinkClosesThinkOnToolAndHandlesUnpairedCloseTag(t *testing.T) {
 		}
 	})
 }
+
+func TestDrainQueuedForSteeringConsumesQueueAndBroadcasts(t *testing.T) {
+	st := newTestSessionStore(t)
+	sess := st.Create("model-a", defaultSessionSettings())
+
+	qid1, ok1 := st.enqueueUser(sess.ID, "First correction", []ChatAttach{{
+		Kind:     "text",
+		Name:     "note.txt",
+		MimeType: "text/plain",
+		Text:     "Extra context",
+	}}, true)
+	qid2, ok2 := st.enqueueUser(sess.ID, "Second note", nil, true)
+	if !ok1 || !ok2 {
+		t.Fatal("enqueueUser failed")
+	}
+
+	var ran1, ran2, ran3 bool
+	st.mu.Lock()
+	st.pending[sess.ID] = []func(){
+		func() { ran1 = true },
+		func() { ran2 = true },
+		func() { ran3 = true },
+	}
+	st.mu.Unlock()
+
+	ch, unsub := st.Subscribe()
+	defer unsub()
+
+	drained := st.DrainQueuedForSteering(sess.ID)
+	if len(drained) != 2 {
+		t.Fatalf("drained len = %d, want 2", len(drained))
+	}
+	if drained[0].Content != "First correction" || drained[1].Content != "Second note" {
+		t.Fatalf("unexpected drained contents: %+v", drained)
+	}
+	if len(drained[0].Attach) != 1 || drained[0].Attach[0].Text != "Extra context" {
+		t.Fatalf("expected hydrated attachment text, got %+v", drained[0].Attach)
+	}
+
+	got := st.Get(sess.ID)
+	if len(got.Queue) != 0 {
+		t.Fatalf("expected empty Queue after drain, got %d", len(got.Queue))
+	}
+	st.mu.Lock()
+	remPending := len(st.pending[sess.ID])
+	nextFn := func() {}
+	if remPending > 0 {
+		nextFn = st.pending[sess.ID][0]
+	}
+	st.mu.Unlock()
+	if remPending != 1 {
+		t.Fatalf("expected 1 remaining unrelated pending callback, got %d", remPending)
+	}
+	nextFn()
+	if ran1 || ran2 || !ran3 {
+		t.Fatalf("expected ran1=false ran2=false ran3=true, got %v %v %v", ran1, ran2, ran3)
+	}
+
+	var sawUpdateZero, sawConsumed bool
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Kind == chatSessionUpdate && ev.Session != nil && ev.Session.ID == sess.ID && ev.Session.Queued == 0 {
+				sawUpdateZero = true
+			}
+			if ev.Kind == chatSessionEventStream && ev.ID == sess.ID && ev.Event == "queue_consumed" {
+				if m, ok := ev.Data.(map[string]any); ok {
+					if ids, ok := m["queue_ids"].([]string); ok && len(ids) == 2 && ids[0] == qid1 && ids[1] == qid2 {
+						sawConsumed = true
+					}
+				}
+			}
+		default:
+			goto doneEvents
+		}
+	}
+doneEvents:
+	if !sawUpdateZero {
+		t.Fatal("expected session update broadcast with Queued=0")
+	}
+	if !sawConsumed {
+		t.Fatal("expected queue_consumed stream event with matching queue_ids")
+	}
+}
+
+func TestFinishSessionCancelledEmitsCancelledStreamEvent(t *testing.T) {
+	st := newTestSessionStore(t)
+	srv := &Server{chatSessions: st}
+	sess := st.Create("m", SessionSettings{})
+	started := time.Now()
+	st.AppendUser(sess.ID, "hello", nil)
+	srv.beginTurn(sess.ID, started)
+
+	ch, unsub := st.Subscribe()
+	defer unsub()
+
+	st.mu.Lock()
+	st.sessions[sess.ID].Cancelled = true
+	st.mu.Unlock()
+
+	srv.finishSession(sess.ID, started)
+
+	var sawCancelledEvent bool
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Kind == chatSessionEventStream && ev.ID == sess.ID && ev.Event == "cancelled" {
+				sawCancelledEvent = true
+			}
+		default:
+			goto doneCancelled
+		}
+	}
+doneCancelled:
+	if !sawCancelledEvent {
+		t.Fatal("expected finishSession to emit cancelled stream event when stopped cleanly")
+	}
+	got := st.Get(sess.ID)
+	if got.Status != chatSessionCancelled || got.Unseen || got.Error != "" {
+		t.Fatalf("unexpected settled session: status=%q unseen=%t err=%q", got.Status, got.Unseen, got.Error)
+	}
+}

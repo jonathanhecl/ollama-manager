@@ -878,7 +878,18 @@ async function sendChatSessionMessage(text, attachments, opts = {}) {
   if (opts.editLast) body.edit_last = true;
 
   try {
-    const res = await api(`/api/chat/sessions/${encodeURIComponent(id)}/messages`, { method: "POST", body });
+    // The server answers 202 as soon as it stores the turn, so a POST that
+    // stays pending this long means the connection is dead (a restarted
+    // server behind a stale keep-alive socket, for example). Without this
+    // the UI spins forever with no error and no way to recover.
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const sendTimer = ctrl ? setTimeout(() => ctrl.abort(), 90000) : 0;
+    let res;
+    try {
+      res = await api(`/api/chat/sessions/${encodeURIComponent(id)}/messages`, { method: "POST", body, signal: ctrl ? ctrl.signal : undefined });
+    } finally {
+      if (sendTimer) clearTimeout(sendTimer);
+    }
     if (res && Array.isArray(res.queue)) setSessionQueueFromDetail(res.queue);
     // If the server no longer holds our optimistic entry (its turn started, or
     // the echo came without it), drop the local copy. A `queued_user` event, if
@@ -914,6 +925,8 @@ async function sendChatSessionMessage(text, attachments, opts = {}) {
       updateChatSendEnabled();
     }
   } catch (e) {
+    const aborted = Boolean(e && e.name === "AbortError");
+    const errMsg = aborted ? t("chat.send_timeout") : ((e && e.message) || "failed");
     if (assistantMsg) {
       assistantMsg.streaming = false;
       chatSessionRun = null;
@@ -936,12 +949,24 @@ async function sendChatSessionMessage(text, attachments, opts = {}) {
       void toast(t("chat.session_busy"), "error");
       return;
     }
+    if (aborted) {
+      // The send may or may not have reached the server: give the text back
+      // so the user can decide, and let the stream (if it arrives) restore
+      // the real transcript rows.
+      const input = $("chat-input");
+      if (input) {
+        input.value = text;
+        input.focus();
+      }
+      chatMessages = chatMessages.filter((m) => !m._optimistic);
+      renderChatMessages();
+    }
     if (assistantMsg) {
       assistantMsg.isError = true;
-      assistantMsg.error = (e && e.message) || "failed";
-      assistantMsg.content = t("chat.error_reply", { msg: assistantMsg.error });
+      assistantMsg.error = errMsg;
+      assistantMsg.content = t("chat.error_reply", { msg: errMsg });
     }
-    void toast(t("toast.error", { msg: e.message }), "error");
+    void toast(t("toast.error", { msg: errMsg }), "error");
   }
 }
 

@@ -1133,18 +1133,6 @@ func compactDeepResearchToolDefinitions() []any {
 		map[string]any{
 			"type": "function",
 			"function": map[string]any{
-				"name":        "research_get_article",
-				"description": "Read an existing article by slug.",
-				"parameters": map[string]any{
-					"type":       "object",
-					"required":   []string{"slug"},
-					"properties": map[string]any{"slug": map[string]any{"type": "string"}},
-				},
-			},
-		},
-		map[string]any{
-			"type": "function",
-			"function": map[string]any{
 				"name":        "research_read_source",
 				"description": "Read or search saved Source Ledger text by id.",
 				"parameters": map[string]any{

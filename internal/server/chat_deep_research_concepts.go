@@ -482,20 +482,24 @@ func lookupResearchKnowledge(artifactDir string, state *researchState, query, sc
 				}
 			}
 			matched := make(map[string]bool, len(queryTokens))
-			s += scoreFieldTokens(c.Term, queryTokens, 4.0, matched)
+			primaryScore := s
+			primaryScore += scoreFieldTokens(c.Term, queryTokens, 4.0, matched)
 			if len(c.Aliases) > 0 {
-				s += scoreFieldTokens(strings.Join(c.Aliases, " "), queryTokens, 3.0, matched)
+				primaryScore += scoreFieldTokens(strings.Join(c.Aliases, " "), queryTokens, 3.0, matched)
 			}
-			s += scoreFieldTokens(c.Definition, queryTokens, 2.5, matched)
-			if len(c.Distinctions) > 0 {
-				s += scoreFieldTokens(strings.Join(c.Distinctions, " "), queryTokens, 2.2, matched)
-			}
-			s += scoreFieldTokens(c.CorrectedPrior, queryTokens, 2.0, matched)
+			primaryScore += scoreFieldTokens(c.Definition, queryTokens, 2.5, matched)
 			if len(c.Facts) > 0 {
-				s += scoreFieldTokens(strings.Join(c.Facts, " "), queryTokens, 1.5, matched)
+				primaryScore += scoreFieldTokens(strings.Join(c.Facts, " "), queryTokens, 1.5, matched)
 			}
-			s += float64(len(matched)) * 12.0
-			if s > 0 {
+			// Only boost with Distinctions/CorrectedPrior when the query already matched
+			// the concept itself; otherwise "Do NOT confuse with X" would false-match X.
+			if primaryScore > 0 {
+				s = primaryScore
+				if len(c.Distinctions) > 0 {
+					s += scoreFieldTokens(strings.Join(c.Distinctions, " "), queryTokens, 2.2, matched)
+				}
+				s += scoreFieldTokens(c.CorrectedPrior, queryTokens, 2.0, matched)
+				s += float64(len(matched)) * 12.0
 				conceptHits = append(conceptHits, scoredConcept{idx: i, score: s})
 			}
 		}
@@ -859,11 +863,11 @@ func (s *Server) handleExportResearchRAG(w http.ResponseWriter, r *http.Request)
 	baseName := strings.TrimSpace(body.Name)
 	if baseName == "" {
 		baseName = strings.TrimSpace(state.PortalTitle)
-	}
-	if baseName == "" {
-		baseName = "Deep Research Concepts"
-	} else {
-		baseName = baseName + " — Verified Concepts"
+		if baseName == "" {
+			baseName = "Deep Research Concepts"
+		} else {
+			baseName = baseName + " — Verified Concepts"
+		}
 	}
 	baseName = truncateRunes(baseName, ragMaxNameLen)
 

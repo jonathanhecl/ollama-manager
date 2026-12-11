@@ -781,3 +781,167 @@ func TestDeepResearchStallDoesNotSuppressWebWhenNoPrimaryEvidence(t *testing.T) 
 		t.Fatalf("unexpected diagnostic text: %q", diag)
 	}
 }
+
+func TestLiveDirectiveStepsPrioritizedProtectedAndRescuedOnResume(t *testing.T) {
+	goal := &researchGoal{
+		ID:     1,
+		Status: "active",
+		Prompt: "Initial research topic",
+		Steps: []researchStep{
+			{ID: "s1", Title: "Done earlier", Kind: "research", Status: "done"},
+			{ID: "s2", Title: "Older in-progress task", Kind: "research", Status: "in_progress"},
+			{ID: "s3", Title: "Older pending task", Kind: "write", Status: "pending"},
+		},
+		Directives: []researchDirective{
+			{ID: "d1", Text: "Add section about memory bandwidth bottlenecks", Source: "live"},
+			{ID: "d2", Text: "Include quantization latency comparison table", Source: "live"},
+		},
+	}
+
+	// 1. ensureUserDirectiveSteps inserts before regular open steps and is idempotent.
+	added1 := ensureUserDirectiveSteps(goal, true)
+	if len(added1) != 2 || added1[0] != "user-d1" || added1[1] != "user-d2" {
+		t.Fatalf("expected [user-d1, user-d2], got %v", added1)
+	}
+	if added2 := ensureUserDirectiveSteps(goal, true); len(added2) != 0 {
+		t.Fatalf("expected second call to be idempotent, got %v", added2)
+	}
+	// s1 (done) -> user-d1 -> user-d2 -> s2 (in_progress) -> s3 (pending)
+	if len(goal.Steps) != 5 || goal.Steps[0].ID != "s1" || goal.Steps[1].ID != "user-d1" || goal.Steps[2].ID != "user-d2" || goal.Steps[3].ID != "s2" {
+		t.Fatalf("unexpected step insertion order: %+v", goal.Steps)
+	}
+
+	// 2. firstOpenResearchStep prioritizes pending user-d1 even when regular step s2 is in_progress.
+	next := firstOpenResearchStep(goal)
+	if next == nil || next.ID != "user-d1" {
+		t.Fatalf("expected user-d1 prioritized over s2 in_progress, got %+v", next)
+	}
+
+	// 3. validateDeepResearchGate rejects finish_research while user-* steps remain pending.
+	gateState := &researchState{
+		PortalTitle: "Live Directive Gate",
+		Goals:       []researchGoal{*goal},
+		Sources:     []researchSource{{ID: 1, URL: "https://example.com", Title: "Src", Domain: "example.com", Fetched: true}},
+		Articles: []researchArticle{
+			{Slug: "overview", GoalID: 1, Order: 1, Title: "Overview", Markdown: testSubstantiveMarkdown(230, "[1]"), Citations: []int{1}},
+		},
+	}
+	if gateErr := validateDeepResearchGate(gateState, goal, deepResearchProfileFor("standard")); !strings.Contains(gateErr, "user-d1") {
+		t.Fatalf("expected gate to block unfinished user-d1, got: %s", gateErr)
+	}
+
+	// 4. Checkpoint explicitly surfaces PENDING USER DIRECTIVES and sets NEXT STEP TO EXECUTE NOW to user-d1.
+	cp := buildDeepResearchCheckpointMessages("sys", "goal", t.TempDir(), gateState, goal, deepResearchProfileFor("standard"), 4, "context_refresh", "")
+	if len(cp) < 3 || !strings.Contains(cp[2].Content, "PENDING USER DIRECTIVES (HIGHEST PRIORITY") ||
+		!strings.Contains(cp[2].Content, "NEXT STEP TO EXECUTE NOW: [pending] User instruction: Add section about memory bandwidth bottlenecks (id=user-d1") {
+		t.Fatalf("unexpected checkpoint content:\n%s", cp[2].Content)
+	}
+
+	// 5. research_plan(replace: true) preserves unfinished user-d1/user-d2 if omitted, and allows closing them explicitly.
+	srv := &Server{}
+	dir := t.TempDir()
+	loaded := false
+	replaceArgs, _ := json.Marshal(map[string]any{
+		"replace": true,
+		"steps": []map[string]any{
+			{"id": "s_new", "title": "Replacement regular step", "kind": "write", "status": "in_progress"},
+		},
+	})
+	if _, _, _, _, err := srv.runDeepResearchTool(context.Background(), nopSink{}, chatRequestBody{}, dir, "m/t", gateState, goal, deepResearchProfileFor("standard"), &loaded, "research_plan", replaceArgs, nil); err != nil {
+		t.Fatalf("research_plan replace err: %v", err)
+	}
+	var keptD1, keptD2 bool
+	for _, st := range goal.Steps {
+		if st.ID == "user-d1" {
+			keptD1 = true
+		}
+		if st.ID == "user-d2" {
+			keptD2 = true
+		}
+	}
+	if !keptD1 || !keptD2 {
+		t.Fatalf("expected research_plan(replace=true) to protect unfinished user-d1/user-d2, got %+v", goal.Steps)
+	}
+
+	closeArgs, _ := json.Marshal(map[string]any{
+		"steps": []map[string]any{
+			{"id": "user-d1", "title": "Applied bandwidth section", "status": "done"},
+			{"id": "user-d2", "title": "Applied latency table", "status": "done"},
+		},
+	})
+	if _, _, _, _, err := srv.runDeepResearchTool(context.Background(), nopSink{}, chatRequestBody{}, dir, "m/t", gateState, goal, deepResearchProfileFor("standard"), &loaded, "research_plan", closeArgs, nil); err != nil {
+		t.Fatalf("research_plan close user steps err: %v", err)
+	}
+	nextAfterClose := firstOpenResearchStep(goal)
+	if nextAfterClose == nil || nextAfterClose.ID != "s_new" {
+		t.Fatalf("expected regular step s_new after closing user directives, got %+v", nextAfterClose)
+	}
+
+	// 6. Resuming a goal that already had saved directives rescues them as user-* steps automatically.
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv2 := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+	artDir := filepath.Join("artifacts", "rescue-existing-directives")
+	seed := &researchState{
+		PortalTitle: "Rescued Directives",
+		Goals: []researchGoal{{
+			ID:     1,
+			Depth:  "standard",
+			Prompt: "Base goal",
+			Status: "active",
+			Directives: []researchDirective{
+				{ID: "d1", Text: "Fix accuracy bug in section 2", Source: "live"},
+			},
+			Steps: []researchStep{
+				{ID: "s1", Title: "Old pending task", Kind: "research", Status: "pending"},
+			},
+		}},
+		Articles: []researchArticle{{
+			Slug: "ch1", GoalID: 1, Order: 1, Title: "Ch1", Markdown: testSubstantiveMarkdown(230, "[1]"), Citations: []int{1},
+		}},
+		Sources: []researchSource{{ID: 1, URL: "https://example.org", Title: "Src", Domain: "example.org", Fetched: true}},
+	}
+	if err := saveResearchState(artDir, seed); err != nil {
+		t.Fatal(err)
+	}
+	var sawRescuedInResumeCheckpoint bool
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if isAuditorRequest(req) {
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
+		}
+		for _, m := range req.Messages {
+			if m.Role == "user" && strings.Contains(m.Content, "PENDING USER DIRECTIVES") && strings.Contains(m.Content, "user-d1") {
+				sawRescuedInResumeCheckpoint = true
+			}
+		}
+		if req.Messages[len(req.Messages)-1].Role == "tool" && req.Messages[len(req.Messages)-1].ToolName == "research_plan" {
+			return ragAgentChatStep{toolName: "finish_research", toolArgs: map[string]any{"summary": "Rescued and applied."}}
+		}
+		if req.Messages[len(req.Messages)-1].Role == "tool" && req.Messages[len(req.Messages)-1].ToolName == "finish_research" {
+			return ragAgentChatStep{content: "Done."}
+		}
+		return ragAgentChatStep{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "user-d1", "title": "Fix accuracy bug in section 2", "status": "done"},
+				{"id": "s1", "title": "Old pending task", "status": "done"},
+			},
+		}}
+	}
+	fake.mu.Unlock()
+
+	sess := srv2.chatSessions.Create("chat-model:latest", SessionSettings{WebTools: true, Artifacts: true, DeepResearch: true})
+	srv2.chatSessions.mu.Lock()
+	srv2.chatSessions.sessions[sess.ID].Messages = []SessionMessage{
+		{Role: "user", Content: "Base goal"},
+		{Role: "assistant", Content: "Paused", ArtifactTS: "rescue-existing-directives", ArtifactURL: "/api/artifacts/rescue-existing-directives/"},
+		{Role: "user", Content: "continua"},
+	}
+	srv2.chatSessions.mu.Unlock()
+	srv2.runSessionTurn(context.Background(), sess.ID)
+
+	if !sawRescuedInResumeCheckpoint {
+		t.Fatal("expected resume checkpoint to automatically promote saved directive d1 into priority step user-d1")
+	}
+}

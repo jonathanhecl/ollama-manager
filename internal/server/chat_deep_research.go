@@ -177,7 +177,7 @@ func goalTouchedArticleSet(goal *researchGoal) map[string]bool {
 	return out
 }
 
-func buildLiveSteeringUserMessage(steeringText string, goal *researchGoal, state *researchState) string {
+func buildLiveSteeringUserMessage(steeringText string, goal *researchGoal, state *researchState, addedStepIDs []string) string {
 	var sb strings.Builder
 	sb.WriteString("[LIVE USER INSTRUCTION — HIGH PRIORITY]\n")
 	sb.WriteString("The user sent a live follow-up message while this research session is active:\n\n")
@@ -212,6 +212,11 @@ func buildLiveSteeringUserMessage(steeringText string, goal *researchGoal, state
 		}
 	}
 	sb.WriteString("\n\nACTION REQUIRED NOW:\n")
+	if len(addedStepIDs) > 0 {
+		idList := strings.Join(addedStepIDs, ", ")
+		fmt.Fprintf(&sb, "- ADDED TO PLAN AS HIGHEST PRIORITY (%s): Pause older pending steps, execute the user's instruction NOW, and mark %s as 'done' in 'research_plan' once applied.\n",
+			idList, idList)
+	}
 	sb.WriteString("- Absorb this instruction immediately into the current investigation/articles—do NOT ignore it or finish without applying it.\n")
 	if state != nil && len(state.Articles) > 0 {
 		sb.WriteString("- Existing portal articles (edit IN PLACE by reusing exact 'slug' unless the user explicitly asked for a brand-new chapter):\n")
@@ -222,6 +227,64 @@ func buildLiveSteeringUserMessage(steeringText string, goal *researchGoal, state
 	}
 	sb.WriteString("- Update 'research_plan' if any steps need adjustment, gather or re-read sources if needed, and keep working toward 'finish_research'.")
 	return sb.String()
+}
+
+func isUserDirectiveStepID(id string) bool {
+	return strings.HasPrefix(strings.TrimSpace(id), "user-")
+}
+
+func insertResearchStepBeforeRegularOpen(steps []researchStep, step researchStep) []researchStep {
+	insertAt := len(steps)
+	for i, st := range steps {
+		if (st.Status == "pending" || st.Status == "in_progress") && !isUserDirectiveStepID(st.ID) {
+			insertAt = i
+			break
+		}
+	}
+	out := make([]researchStep, 0, len(steps)+1)
+	out = append(out, steps[:insertAt]...)
+	out = append(out, step)
+	out = append(out, steps[insertAt:]...)
+	return out
+}
+
+func ensureUserDirectiveSteps(goal *researchGoal, hasArticles bool) []string {
+	if goal == nil || len(goal.Directives) == 0 {
+		return nil
+	}
+	existing := make(map[string]bool, len(goal.Steps))
+	for _, st := range goal.Steps {
+		if id := strings.TrimSpace(st.ID); id != "" {
+			existing[id] = true
+		}
+	}
+	kind := "research"
+	if hasArticles {
+		kind = "write"
+	}
+	var added []string
+	for _, d := range goal.Directives {
+		did := strings.TrimSpace(d.ID)
+		text := strings.TrimSpace(d.Text)
+		if did == "" || text == "" {
+			continue
+		}
+		stepID := "user-" + did
+		if existing[stepID] {
+			continue
+		}
+		existing[stepID] = true
+		step := researchStep{
+			ID:     stepID,
+			Title:  "User instruction: " + truncateToolPreview(text, 100),
+			Kind:   kind,
+			Status: "pending",
+			Notes:  fmt.Sprintf("Priority user directive (%s): %s", did, truncateRunes(text, 350)),
+		}
+		goal.Steps = insertResearchStepBeforeRegularOpen(goal.Steps, step)
+		added = append(added, stepID)
+	}
+	return added
 }
 
 func isResumeNoOpPrompt(raw string) bool {
@@ -1509,6 +1572,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		if addGoalDirective(g, goalPrompt, "resume") {
 			pendingResumeInstruction = strings.TrimSpace(goalPrompt)
 		}
+		ensureUserDirectiveSteps(g, len(state.Articles) > 0)
 		log.Printf("[deep-research] resuming interrupted Goal #%d (depth=%s, steps=%d, articles=%d, resume_instruction=%t)",
 			g.ID, profile.Level, len(g.Steps), len(state.Articles), pendingResumeInstruction != "")
 	} else {
@@ -1752,6 +1816,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			return ollama.ChatMessage{}, false
 		}
 		var refinedNote string
+		var addedStepIDs []string
 		if g := activeGoal(); g != nil {
 			added := false
 			for _, p := range textParts {
@@ -1766,7 +1831,20 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 					refinedNote = brief.RevisionNote
 				}
 			}
+			addedStepIDs = ensureUserDirectiveSteps(g, len(state.Articles) > 0)
 			_ = saveResearchState(artifactDir, state)
+			if artifactLoaded {
+				_ = writeResearchPortalAndMeta(artifactDir, state)
+			}
+		}
+		baseSysPrompt = buildFullSysPrompt()
+		if compactToolsMode {
+			activeSysPrompt = buildCompactDeepResearchSystemPrompt(state, activeGoal(), profile)
+		} else {
+			activeSysPrompt = baseSysPrompt
+		}
+		if len(msgs) > 0 && msgs[0].Role == "system" {
+			msgs[0].Content = activeSysPrompt
 		}
 		preview := truncateRunes(steeringText, 300)
 		if preview == "" {
@@ -1796,7 +1874,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		emitProgress(inferResearchPhase(activeGoal(), state, false), roundNum, "Applying live user instruction...")
 		userMsg := ollama.ChatMessage{
 			Role:    "user",
-			Content: buildLiveSteeringUserMessage(steeringText, activeGoal(), state),
+			Content: buildLiveSteeringUserMessage(steeringText, activeGoal(), state, addedStepIDs),
 		}
 		if hasVision && len(steeringImages) > 0 {
 			userMsg.Images = steeringImages
@@ -2888,6 +2966,16 @@ func firstOpenResearchStep(goal *researchGoal) *researchStep {
 		return nil
 	}
 	for i := range goal.Steps {
+		if goal.Steps[i].Status == "in_progress" && isUserDirectiveStepID(goal.Steps[i].ID) {
+			return &goal.Steps[i]
+		}
+	}
+	for i := range goal.Steps {
+		if goal.Steps[i].Status == "pending" && isUserDirectiveStepID(goal.Steps[i].ID) {
+			return &goal.Steps[i]
+		}
+	}
+	for i := range goal.Steps {
 		if goal.Steps[i].Status == "in_progress" {
 			return &goal.Steps[i]
 		}
@@ -2968,6 +3056,7 @@ func (s *Server) runDeepResearchTool(
 		for _, st := range activeGoal.Steps {
 			prevTiming[st.ID] = st
 		}
+		prevOrder := append([]researchStep(nil), activeGoal.Steps...)
 		replace, _ := m["replace"].(bool)
 		if replace {
 			activeGoal.Steps = nil
@@ -3044,6 +3133,16 @@ func (s *Server) runDeepResearchTool(
 				applyStepTiming(&newStep)
 				byID[id] = len(activeGoal.Steps)
 				activeGoal.Steps = append(activeGoal.Steps, newStep)
+			}
+		}
+		if replace {
+			for _, oldStep := range prevOrder {
+				if isUserDirectiveStepID(oldStep.ID) && (oldStep.Status == "pending" || oldStep.Status == "in_progress") {
+					if _, present := byID[oldStep.ID]; !present {
+						activeGoal.Steps = insertResearchStepBeforeRegularOpen(activeGoal.Steps, oldStep)
+						byID[oldStep.ID] = 1
+					}
+				}
 			}
 		}
 		hasInProgress := false
@@ -4637,6 +4736,30 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 			sb.WriteString("\n")
 		} else {
 			sb.WriteString("PLAN CHECKLIST: (empty — call 'research_plan' first)\n\n")
+		}
+
+		var pendingUserSteps []researchStep
+		for _, st := range goal.Steps {
+			if isUserDirectiveStepID(st.ID) && (st.Status == "pending" || st.Status == "in_progress") {
+				pendingUserSteps = append(pendingUserSteps, st)
+			}
+		}
+		if len(pendingUserSteps) > 0 {
+			dirTextByStepID := make(map[string]string, len(goal.Directives))
+			for _, d := range goal.Directives {
+				if strings.TrimSpace(d.ID) != "" && strings.TrimSpace(d.Text) != "" {
+					dirTextByStepID["user-"+strings.TrimSpace(d.ID)] = strings.TrimSpace(d.Text)
+				}
+			}
+			sb.WriteString("PENDING USER DIRECTIVES (HIGHEST PRIORITY — APPLY BEFORE OLDER STEPS):\n")
+			for _, st := range pendingUserSteps {
+				fmt.Fprintf(&sb, "- [%s] id=%s: %s", st.Status, st.ID, st.Title)
+				if fullText, ok := dirTextByStepID[st.ID]; ok {
+					fmt.Fprintf(&sb, " — Full instruction: %s", truncateRunes(fullText, 300))
+				}
+				sb.WriteString("\n")
+			}
+			sb.WriteString("Apply these live user instructions FIRST and mark their exact step id(s) 'done' in 'research_plan'.\n\n")
 		}
 
 		if next := firstOpenResearchStep(goal); next != nil {

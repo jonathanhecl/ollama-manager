@@ -3377,6 +3377,15 @@ func TestDeepResearchLiveSteeringDrainsQueueBetweenRounds(t *testing.T) {
 				})
 			case 3:
 				writeStep(ragAgentChatStep{
+					toolName: "research_plan",
+					toolArgs: map[string]any{
+						"steps": []map[string]any{
+							{"id": "user-d1", "title": "User instruction: Focus on quantized memory limits too", "kind": "write", "status": "done"},
+						},
+					},
+				})
+			case 4:
+				writeStep(ragAgentChatStep{
 					toolName: "finish_research",
 					toolArgs: map[string]any{"summary": "Completed including live steering feedback."},
 				})
@@ -3471,18 +3480,28 @@ doneDrain:
 
 	mu.Lock()
 	var sawSteeredInModelPrompt bool
+	var sawRefreshedSysPrompt bool
 	for _, reqMsgs := range allReqs {
+		if len(reqMsgs) > 0 && reqMsgs[0].Role == "system" &&
+			strings.Contains(reqMsgs[0].Content, "DEVELOPED RESEARCH OBJECTIVE (v1)") &&
+			strings.Contains(reqMsgs[0].Content, "quantized memory limits") {
+			sawRefreshedSysPrompt = true
+		}
 		for _, m := range reqMsgs {
 			if m.Role == "user" && strings.Contains(m.Content, "[LIVE USER INSTRUCTION") &&
 				strings.Contains(m.Content, "Focus on quantized memory limits too") &&
-				strings.Contains(m.Content, "UPDATED LIVING RESEARCH BRIEF") {
+				strings.Contains(m.Content, "UPDATED LIVING RESEARCH BRIEF") &&
+				strings.Contains(m.Content, "user-d1") {
 				sawSteeredInModelPrompt = true
 			}
 		}
 	}
 	mu.Unlock()
 	if !sawSteeredInModelPrompt {
-		t.Fatal("expected live user steering instruction and updated brief injected directly into subsequent model round")
+		t.Fatal("expected live user steering instruction, priority step user-d1, and updated brief injected directly into subsequent model round")
+	}
+	if !sawRefreshedSysPrompt {
+		t.Fatal("expected msgs[0] system prompt to refresh immediately after live steering")
 	}
 
 	asst := got.Messages[len(got.Messages)-1]
@@ -3506,6 +3525,15 @@ doneDrain:
 	}
 	if len(g.Directives) != 1 || g.Directives[0].Source != "live" || !strings.Contains(g.Directives[0].Text, "Focus on quantized memory limits too") {
 		t.Fatalf("expected structured live directive stored cleanly, got %+v", g.Directives)
+	}
+	var foundUserStep bool
+	for _, step := range g.Steps {
+		if step.ID == "user-d1" && step.Status == "done" {
+			foundUserStep = true
+		}
+	}
+	if !foundUserStep {
+		t.Fatalf("expected auto-injected priority step user-d1 in Goal.Steps, got %+v", g.Steps)
 	}
 	if g.Brief == nil || g.Brief.Version != 1 || !strings.Contains(g.Brief.Objective, "quantized memory limits") {
 		t.Fatalf("expected evolved Brief v1 stored on Goal, got %+v", g.Brief)
@@ -3883,13 +3911,25 @@ func TestDeepResearchBriefSynthesisEvolvesObjectiveAndResolvesConflicts(t *testi
 			if len(req.Messages) > 0 {
 				researcherSysPrompts = append(researcherSysPrompts, req.Messages[0].Content)
 			}
-			if req.Messages[len(req.Messages)-1].Role == "tool" {
+			lastMsg := req.Messages[len(req.Messages)-1]
+			if lastMsg.Role == "tool" {
+				if lastMsg.ToolName == "research_plan" {
+					writeStep(ragAgentChatStep{
+						toolName: "finish_research",
+						toolArgs: map[string]any{"summary": "Informe enfocado en Krea2 en español."},
+					})
+					return
+				}
 				writeStep(ragAgentChatStep{content: "Objetivo actualizado y completado."})
 				return
 			}
 			writeStep(ragAgentChatStep{
-				toolName: "finish_research",
-				toolArgs: map[string]any{"summary": "Informe enfocado en Krea2 en español."},
+				toolName: "research_plan",
+				toolArgs: map[string]any{
+					"steps": []map[string]any{
+						{"id": "user-d1", "title": "User instruction: Descarta Flux Dev y enfocate solo en Krea2 en español", "kind": "write", "status": "done"},
+					},
+				},
 			})
 		default:
 			http.NotFound(w, r)
@@ -3972,6 +4012,15 @@ func TestDeepResearchBriefSynthesisEvolvesObjectiveAndResolvesConflicts(t *testi
 	}
 	if g.Brief == nil || g.Brief.Version != 1 || len(g.Brief.OutOfScope) != 1 {
 		t.Fatalf("unexpected Brief: %+v", g.Brief)
+	}
+	var foundResumeUserStep bool
+	for _, step := range g.Steps {
+		if step.ID == "user-d1" && step.Status == "done" {
+			foundResumeUserStep = true
+		}
+	}
+	if !foundResumeUserStep {
+		t.Fatalf("expected auto-injected priority step user-d1 on resume, got %+v", g.Steps)
 	}
 	portalHTML := renderResearchPortalHTML(loaded)
 	if !strings.Contains(portalHTML, `"brief"`) || !strings.Contains(portalHTML, `"directives"`) {

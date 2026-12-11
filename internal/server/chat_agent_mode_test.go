@@ -1169,3 +1169,35 @@ func TestResolveArtifactDirUnderRoot(t *testing.T) {
 		t.Fatalf("missing dir: expected os.ErrNotExist, got %v", err)
 	}
 }
+
+func TestExecCommandEnvStripsCredentials(t *testing.T) {
+	t.Setenv("OM_TEST_API_KEY", "secret-key")
+	t.Setenv("OM_TEST_AUTH_TOKEN", "secret-token")
+	t.Setenv("OM_TEST_DB_PASSWORD", "secret-pw")
+	t.Setenv("OM_TEST_SAFE_VALUE", "ok")
+
+	joined := strings.Join(execCommandEnv(), "\n")
+	for _, leaked := range []string{"OM_TEST_API_KEY", "OM_TEST_AUTH_TOKEN", "OM_TEST_DB_PASSWORD"} {
+		if strings.Contains(joined, leaked) {
+			t.Fatalf("exec environment leaked %s", leaked)
+		}
+	}
+	if !strings.Contains(joined, "OM_TEST_SAFE_VALUE=ok") {
+		t.Fatalf("exec environment dropped a non-credential variable")
+	}
+}
+
+func TestLimitedBuilderCapsOutput(t *testing.T) {
+	b := &limitedBuilder{limit: 10}
+	n, err := b.Write([]byte("0123456789abcdef"))
+	if err != nil || n != 16 {
+		t.Fatalf("Write = %d, %v; want 16, nil", n, err)
+	}
+	got := b.String()
+	if !strings.HasPrefix(got, "0123456789") || !strings.Contains(got, "truncated") {
+		t.Fatalf("unexpected capped output %q", got)
+	}
+	if strings.Contains(got, "abcdef") {
+		t.Fatalf("capped output kept bytes past the limit: %q", got)
+	}
+}

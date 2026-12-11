@@ -1070,6 +1070,90 @@ func isPathSafe(base, target string) bool {
 	return cleanTarget == cleanBase || strings.HasPrefix(cleanTarget, cleanBase+string(os.PathSeparator))
 }
 
+// execMaxOutputBytes caps each captured stream (stdout, stderr) per command so
+// a runaway process cannot balloon server memory before the timeout.
+const execMaxOutputBytes = 1 << 20
+
+// execEnvDenySubstrings are name fragments that commonly mark credentials.
+// Model-driven shell commands are untrusted code and must not be able to read
+// or exfiltrate the server's secrets through the inherited environment.
+//
+// This is defense in depth, not a sandbox: exec still runs as the same user
+// with the same filesystem access. It only closes the easiest leak.
+var execEnvDenySubstrings = []string{
+	"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "COOKIE", "PRIVATE", "DSN",
+}
+
+// execEnvDenyNames are exact variable names pointing at credentials that the
+// substring list would not catch.
+var execEnvDenyNames = map[string]bool{
+	"DATABASE_URL":  true,
+	"SSH_AUTH_SOCK": true,
+	"NETRC":         true,
+	"KUBECONFIG":    true,
+}
+
+// execCommandEnv returns the current environment without credential-like
+// variables.
+func execCommandEnv() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			name = kv[:i]
+		}
+		upper := strings.ToUpper(name)
+		if execEnvDenyNames[upper] {
+			continue
+		}
+		denied := false
+		for _, frag := range execEnvDenySubstrings {
+			if strings.Contains(upper, frag) {
+				denied = true
+				break
+			}
+		}
+		if !denied {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// limitedBuilder collects output up to limit bytes, then silently drops the
+// rest while reporting full writes so the child process keeps running.
+type limitedBuilder struct {
+	sb        strings.Builder
+	limit     int
+	truncated bool
+}
+
+func (b *limitedBuilder) Write(p []byte) (int, error) {
+	if b.limit <= 0 {
+		return b.sb.Write(p)
+	}
+	if room := b.limit - b.sb.Len(); room > 0 {
+		if len(p) > room {
+			_, _ = b.sb.Write(p[:room])
+			b.truncated = true
+		} else {
+			_, _ = b.sb.Write(p)
+		}
+	} else {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuilder) String() string {
+	s := b.sb.String()
+	if b.truncated {
+		s += "\n…(output truncated)"
+	}
+	return s
+}
+
 // execInDir runs a shell command in dir with a 120-second timeout.
 // parentCtx allows cancellation to propagate from the request context.
 func execInDir(parentCtx context.Context, dir, command string) (string, error) {
@@ -1099,10 +1183,12 @@ func execInDir(parentCtx context.Context, dir, command string) (string, error) {
 		cmd = exec.CommandContext(ctx, "sh", "-c", cmdStr)
 	}
 	cmd.Dir = dir
+	cmd.Env = execCommandEnv()
 
-	var outBuf, errBuf strings.Builder
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
+	outBuf := &limitedBuilder{limit: execMaxOutputBytes}
+	errBuf := &limitedBuilder{limit: execMaxOutputBytes}
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
 
 	log.Printf("[artifact] exec: %q in %s", command, dir)
 	if err := cmd.Start(); err != nil {

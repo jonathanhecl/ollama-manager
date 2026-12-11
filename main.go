@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"syscall"
 
 	"github.com/gense/ollama-manager/internal/config"
@@ -41,6 +42,14 @@ var (
 	buildTime  = ""
 )
 
+// trimVersionTag drops the leading "v" of a tag-style version. The web UI
+// renders its own "v" prefix (app-settings.js), so "v1.0.12" would otherwise
+// show as "vv1.0.12"; keeping the version prefix-free here fixes every surface
+// at once, whichever way the version was injected.
+func trimVersionTag(v string) string {
+	return strings.TrimPrefix(strings.TrimSpace(v), "v")
+}
+
 func getVersionInfo() string {
 	info, ok := debug.ReadBuildInfo()
 	var vcsTime, vcsRevision string
@@ -58,7 +67,7 @@ func getVersionInfo() string {
 		}
 	}
 
-	res := appVersion
+	res := trimVersionTag(appVersion)
 	if res == "" {
 		res = "dev"
 	}

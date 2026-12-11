@@ -434,6 +434,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /api/artifacts/console", s.requireAuth(s.handleArtifactConsoleLogs))
 	mux.Handle("POST /api/artifacts/screenshot", s.requireAuth(s.handleArtifactScreenshot))
 	mux.Handle("POST /api/artifacts/eval", s.requireAuth(s.handleArtifactEval))
+	mux.Handle("POST /api/artifacts/export-rag", s.requireAuth(s.handleExportResearchRAG))
 
 	// ComfyUI. The summary route is registered before the {id} wildcard because
 	// Go's ServeMux prefers the more specific pattern, so ordering does not matter

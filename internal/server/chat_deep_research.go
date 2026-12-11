@@ -431,6 +431,7 @@ Reply ONLY with valid JSON matching this schema:
 RULES:
 - Match the language of the user's goal/instruction.
 - CONFLICT RESOLUTION RULE: If the newest instruction narrows, changes, or contradicts any earlier requirement, the newest instruction WINS cleanly and the superseded/dropped topic goes into "out_of_scope".
+- ANTI-ASSUMPTION / EVIDENCE-FIRST RULE: NEVER define, classify, or assume technical specifications, architectures, meanings, or behaviors of terms mentioned by the user before web/source research runs. Frame "objective" and "focus_areas" strictly as open research questions and targets to verify from primary sources.
 - Preserve exact technical identifiers, versions, URLs, article slugs, model names, and quantitative targets verbatim.
 - Make "objective" richly directional so the researcher and auditor immediately understand both the big picture and the exact refinements.`
 
@@ -483,6 +484,7 @@ type researchState struct {
 	Goals          []researchGoal    `json:"goals"`
 	Articles       []researchArticle `json:"articles"`
 	Sources        []researchSource  `json:"sources"`
+	Concepts       []researchConcept `json:"concepts,omitempty"`
 	UpdatedAt      string            `json:"updated_at"`
 }
 
@@ -699,6 +701,7 @@ func loadResearchState(artifactDir string) *researchState {
 		Goals:       []researchGoal{},
 		Articles:    []researchArticle{},
 		Sources:     []researchSource{},
+		Concepts:    []researchConcept{},
 		UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
 	}
 	if strings.TrimSpace(artifactDir) == "" {
@@ -723,6 +726,9 @@ func loadResearchState(artifactDir string) *researchState {
 	}
 	if loaded.Sources == nil {
 		loaded.Sources = []researchSource{}
+	}
+	if loaded.Concepts == nil {
+		loaded.Concepts = []researchConcept{}
 	}
 	return &loaded
 }
@@ -750,7 +756,7 @@ func saveResearchState(artifactDir string, st *researchState) error {
 
 func isDeepResearchTool(name string) bool {
 	switch name {
-	case "research_plan", "research_publish_article", "research_append_section", "research_edit_section", "research_get_article", "research_read_source", "research_status", "finish_research":
+	case "research_plan", "research_publish_article", "research_append_section", "research_edit_section", "research_get_article", "research_read_source", "research_save_concept", "research_lookup", "research_status", "finish_research":
 		return true
 	default:
 		return false
@@ -809,7 +815,7 @@ func deepResearchToolDefinitions() []any {
 						},
 						"brief": map[string]any{
 							"type":        "object",
-							"description": "Optional consolidated specification of the active research goal",
+							"description": "Optional consolidated specification of the active research goal (keep open/interrogative for unverified concepts)",
 							"properties": map[string]any{
 								"objective":    map[string]any{"type": "string", "description": "Cohesive statement of the active research objective"},
 								"focus_areas":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -819,7 +825,7 @@ func deepResearchToolDefinitions() []any {
 						},
 						"steps": map[string]any{
 							"type":        "array",
-							"description": "Sub-goals/tasks required to fulfill 100% of the user goal",
+							"description": "Sub-goals/tasks required to fulfill 100% of the user goal. Start with initial reconnaissance steps when concepts are unfamiliar, and update/replace (replace=true) once real concepts are discovered from fetched sources.",
 							"items": map[string]any{
 								"type":     "object",
 								"required": []string{"title", "status"},
@@ -938,6 +944,44 @@ func deepResearchToolDefinitions() []any {
 						"query":  map[string]any{"type": "string", "description": "Optional keyword or phrase to search inside the saved source; returns matching passages with surrounding context"},
 						"offset": map[string]any{"type": "integer", "description": "Optional rune offset into the saved source (default 0, ignored when query is set)"},
 						"limit":  map[string]any{"type": "integer", "description": "Optional max runes to return (default 10000, max 16000)"},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "research_save_concept",
+				"description": "Distill a verified Concept Card into the in-research Concept RAG AFTER fetching primary sources. REJECTED unless supported by at least one fetched Source Ledger ID (or verified 'exec' run in non-web code research). Never save assumed or pretraining-derived definitions.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"term", "definition", "source_ids"},
+					"properties": map[string]any{
+						"term":            map[string]any{"type": "string", "description": "Canonical concept, tool, version, parameter, or term name"},
+						"definition":      map[string]any{"type": "string", "description": "Verified concise definition strictly grounded in fetched sources (never pretraining memory)"},
+						"source_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Fetched Source Ledger ID(s) [N] backing this concept (required; snippets-only rejected)"},
+						"aliases":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Alternate names, abbreviations, or exact identifiers"},
+						"category":        map[string]any{"type": "string", "description": "Short domain category (e.g. Architecture, Parameter, Protocol, Model)"},
+						"facts":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Key verified specs, behaviors, or quantitative facts from fetched sources"},
+						"distinctions":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Critical distinctions or boundaries (e.g. 'Do NOT confuse X with Y' or 'Unlike prior v1, v2 does Z')"},
+						"corrected_prior": map[string]any{"type": "string", "description": "Optional note if primary evidence disproved a common misconception or pretraining assumption"},
+						"verified_by":     map[string]any{"type": "string", "enum": []string{"web_fetch", "exec"}, "description": "Verification method (defaults to web_fetch; use 'exec' only for empirical code-only goals without web)"},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "research_lookup",
+				"description": "Instant cross-source RAG lookup across all verified Concept Cards and all saved fetched source texts (.research/sources/*.md). Query this BEFORE drafting or defining any concept; if it returns [NOT YET INVESTIGATED], search and fetch primary sources first instead of guessing.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"query"},
+					"properties": map[string]any{
+						"query": map[string]any{"type": "string", "description": "Concept name, alias, technical identifier, or keywords to look up"},
+						"scope": map[string]any{"type": "string", "enum": []string{"all", "concepts", "sources"}, "description": "Search scope (default 'all')"},
+						"limit": map[string]any{"type": "integer", "description": "Maximum results per section (1..12, default 6)"},
 					},
 				},
 			},
@@ -1118,6 +1162,44 @@ func compactDeepResearchToolDefinitions() []any {
 		map[string]any{
 			"type": "function",
 			"function": map[string]any{
+				"name":        "research_save_concept",
+				"description": "Save verified Concept Card grounded in fetched source_ids.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"term", "definition", "source_ids"},
+					"properties": map[string]any{
+						"term":            map[string]any{"type": "string"},
+						"definition":      map[string]any{"type": "string"},
+						"source_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
+						"aliases":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"category":        map[string]any{"type": "string"},
+						"facts":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"distinctions":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"corrected_prior": map[string]any{"type": "string"},
+						"verified_by":     map[string]any{"type": "string"},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "research_lookup",
+				"description": "Lookup verified Concept Cards and all saved sources.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"query"},
+					"properties": map[string]any{
+						"query": map[string]any{"type": "string"},
+						"scope": map[string]any{"type": "string"},
+						"limit": map[string]any{"type": "integer"},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
 				"name":        "finish_research",
 				"description": "Verify 100% completion and publish final portal.",
 				"parameters": map[string]any{
@@ -1160,9 +1242,9 @@ GOAL (#%d): %s
 
 DEPTH=%s: >= %d plan steps, >= %d articles created/updated, >= %d words and >= %d subsections per article, >= %d new fetched/exec evidences.%s
 RULES:
+- EPISTEMIC PRIORITY #1: Primary evidence overrides pretraining memory. NEVER conceive, define, or assume unfamiliar/user-named concepts without investigating them FIRST via 'web_search' + 'web_fetch' (or 'exec').
 - Use native structured tool calls ONLY (never write tool calls as prose, code blocks, or raw XML/reasoning tags).
-- Plan first with 'research_plan'.
-- Search with 'web_search', read pages with 'web_fetch' (saved to .research/sources/<id>.md), and re-read via 'research_read_source'. Cite ONLY valid Source Ledger [N] IDs.
+- Scout key concepts with 'web_search' + 'web_fetch', store verified definitions via 'research_save_concept' (requires fetched source_ids), and consult 'research_lookup' / 'research_read_source' before drafting or refining plans. Cite ONLY valid Source Ledger [N] IDs.
 - Publish or update ONE article at a time: create a 400-600 word foundation with 'research_publish_article' (reuse exact slug to update existing), then expand/edit with 'research_append_section' / 'research_edit_section' (use ##/### sections, concise conclusion-first summaries, Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING] callouts; match the Research Goal language).
 - Run 'finish_research' before giving your final chat summary.`,
 		goalID, goalSpec, strings.ToUpper(profile.Level),
@@ -1246,6 +1328,17 @@ func deepResearchToolStartPayload(name string, args json.RawMessage) map[string]
 		if q, _ := m["query"].(string); strings.TrimSpace(q) != "" {
 			p["query"] = truncateToolPreview(strings.TrimSpace(q), 80)
 		}
+	case "research_save_concept":
+		if term, _ := m["term"].(string); strings.TrimSpace(term) != "" {
+			p["path"] = truncateToolPreview(strings.TrimSpace(term), 80)
+		}
+		if cat, _ := m["category"].(string); strings.TrimSpace(cat) != "" {
+			p["description"] = truncateToolPreview(strings.TrimSpace(cat), 80)
+		}
+	case "research_lookup":
+		if q, _ := m["query"].(string); strings.TrimSpace(q) != "" {
+			p["query"] = truncateToolPreview(strings.TrimSpace(q), 80)
+		}
 	case "finish_research":
 		if sum, _ := m["summary"].(string); strings.TrimSpace(sum) != "" {
 			p["description"] = truncateToolPreview(sum, 100)
@@ -1317,18 +1410,22 @@ ACTIVE RESEARCH GOAL (#%d):
 %s
 
 MANDATORY RESEARCH PROTOCOL:
-0. **Tool Calling Format**:
+0. **EPISTEMIC PRIORITY #1 — INVESTIGATION OVER PRETRAINING (ZERO ASSUMPTIONS)**:
+   - Treat your pretraining memory as UNTRUSTED, potentially outdated, or wrong—especially for product/model names, parameters, protocols, recent tools, versions, and domain terms mentioned by the user.
+   - NEVER conceive, define, classify, or assume what an unfamiliar or user-named concept is BEFORE investigating it via 'web_search' + 'web_fetch' (or empirical 'exec').
+   - **Scout First -> Save Verified Concepts -> Author From Evidence**: When starting a Goal (or encountering any unfamiliar term), first run initial reconnaissance searches/fetches on the core concepts. Distill every key concept into the verified Concept Store via 'research_save_concept' (grounded strictly in fetched source IDs; record 'corrected_prior' if evidence disproves your initial expectation), then refine/replace your 'research_plan' once you know the real facts.
+   - Before drafting or expanding any section, query 'research_lookup' (cross-source Concept RAG) or 'research_read_source'. If primary sources contradict pretraining knowledge, fetched evidence ALWAYS WINS.
    - Always invoke tools via the native structured tool interface—never write tool calls inside Markdown/code blocks, function-call text, or raw XML/reasoning tags.
 
-1. **Plan First ('research_plan')**:
-   - Break the Goal into concrete, verifiable sub-goals (steps with kind: research | experiment | verify | write).
+1. **Plan & Refine ('research_plan')**:
+   - Start with initial reconnaissance steps when the domain has unfamiliar terms, or break well-understood objectives into verifiable sub-goals (steps with kind: research | experiment | verify | write). Update or replace ('replace: true') the plan whenever real concepts discovered via 'web_fetch' reshape the structure.
    - Update step statuses ('in_progress' -> 'done' or 'blocked') and record concise findings in 'notes' as you progress. Add new steps whenever investigation or Audit feedback uncovers gaps.
 
-2. **Investigate & Cross-Check (Web Research)**:
+2. **Investigate & Cross-Check (Web Research & Concept Store)**:
    - Use 'web_search' with varied queries to find primary documentation, papers, guides, or authoritative sources.
-   - Use 'web_fetch' on key URLs—do NOT rely solely on search snippets.
-   - Every 'web_fetch' automatically saves its full cleaned text to '.research/sources/<id>.md'. Before authoring or expanding an article, use the 'research_read_source' tool (passing 'id' and optional 'query') on key fetched sources so you extract exact mechanisms, specs, numbers, quotes, and examples rather than writing from vague memory.
-   - Prefer **interleaved research-and-authoring**: research one sub-topic cluster (3–6 fetched sources), immediately publish or expand its dedicated portal article while details are fresh, then move to the next sub-topic cluster—do NOT hoard dozens of sources before writing.
+   - Use 'web_fetch' on key URLs—do NOT rely solely on search snippets. Publishing articles before gathering primary evidence ('web_fetch' or verified 'exec') is blocked by the server.
+   - Every 'web_fetch' automatically saves its full cleaned text to '.research/sources/<id>.md'. Distill verified definitions, specs, boundaries, and distinctions into 'research_save_concept' (grounded in fetched source IDs), and use 'research_lookup' or 'research_read_source' before authoring or expanding an article so you extract exact mechanisms, specs, numbers, quotes, and examples rather than writing from vague memory.
+   - Prefer **interleaved research-and-authoring**: research one sub-topic cluster (3–6 fetched sources), save its key verified concepts via 'research_save_concept', immediately publish or expand its dedicated portal article while details are fresh, then move to the next sub-topic cluster—do NOT hoard dozens of sources before writing.
    - If a site times out, returns HTTP 403/404/429/5xx, or blocks access, NEVER retry or wait on it—immediately skip it and move on to the next candidate URL or an alternative search query.
    - Cross-check important claims across at least 2 independent sources and explicitly highlight consensus, caveats, or contradictions.
    - Every search/fetch automatically records verified IDs in the Source Ledger ([1], [2], ...). Cite ONLY real Source Ledger IDs using [N] notation; NEVER invent URLs or citation numbers.
@@ -1357,7 +1454,7 @@ MANDATORY RESEARCH PROTOCOL:
    - Only AFTER 'finish_research' succeeds, write a crisp executive summary in chat pointing to the published portal articles and key findings.
 
 AVAILABLE TOOLS:
-- Research lifecycle: 'research_plan', 'research_publish_article', 'research_append_section', 'research_edit_section', 'research_get_article', 'research_read_source', 'research_status', 'finish_research'
+- Research lifecycle: 'research_plan', 'research_save_concept', 'research_lookup', 'research_publish_article', 'research_append_section', 'research_edit_section', 'research_get_article', 'research_read_source', 'research_status', 'finish_research'
 - Internet: 'web_search', 'web_fetch'
 - Workspace: 'write_file', 'patch_file', 'replace_in_file' (small files only), 'append_to_file', 'read_file', 'list_dir', 'exec' (never use cd to host paths; all paths relative to '.')%s
 %s`, goalID, goalSpec, depthGuide, visionLine, priorSummary.String())
@@ -2185,6 +2282,9 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				)
 				if progressMade {
 					roundProgress = true
+					if n == "research_save_concept" {
+						emitProgress(inferResearchPhase(activeGoal(), state, researchCompleted), round+1, describeDeepResearchToolActivity(n, tc.Function.Arguments))
+					}
 				}
 				if auditRejected {
 					auditRejectedThisRound = true
@@ -2305,7 +2405,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				if guide := toolUsageGuide(n); guide != "" {
 					out += guide
 				}
-			} else if n == "research_read_source" || n == "research_get_article" || n == "read_file" {
+			} else if n == "research_read_source" || n == "research_lookup" || n == "research_get_article" || n == "read_file" {
 				hadReadOnlyResearchLookup = true
 			}
 
@@ -2319,7 +2419,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				limit := maxToolResultRunes
 				if n == "web_fetch" && deepResearchMaxWebFetchRunes > 0 {
 					limit = deepResearchMaxWebFetchRunes
-				} else if n == "research_read_source" {
+				} else if n == "research_read_source" || n == "research_lookup" {
 					limit = 16500
 				}
 				out = truncateRunes(out, limit)
@@ -2943,6 +3043,9 @@ func (s *Server) runDeepResearchTool(
 		if activeGoal == nil {
 			return "Error: no active research goal", false, false, false, nil
 		}
+		if body.WebTools != nil && *body.WebTools && totalFetchedSources(state) == 0 && len(activeGoal.Experiments) == 0 {
+			return "Error: EVIDENCE-FIRST GATE — cannot publish an article before gathering primary evidence. Search and fetch primary pages via 'web_search' + 'web_fetch' (or run verified 'exec' commands) first — NEVER write articles from unverified pretraining memory.", false, false, false, nil
+		}
 		title, _ := m["title"].(string)
 		title = strings.TrimSpace(title)
 		markdown, _ := m["markdown"].(string)
@@ -3050,6 +3153,9 @@ func (s *Server) runDeepResearchTool(
 		if len(invalidCites) > 0 && len(citations) > 0 {
 			resp += fmt.Sprintf("\n\nCITATION NOTE: Ignored out-of-range bracketed reference(s) %v (valid Source Ledger IDs: %s). Only valid citations %v were linked; if any ignored number was meant to be a citation, fix it with 'research_edit_section'.",
 				invalidCites, formatValidSourceRange(state.Sources), citations)
+		}
+		if body.WebTools != nil && *body.WebTools && len(state.Concepts) == 0 && totalFetchedSources(state) > 0 {
+			resp += "\n\n[CONCEPT STORE TIP]: Record key verified definitions, boundaries, and distinctions with 'research_save_concept' (citing fetched source IDs) so later chapters and checkpoints never drift into pretraining assumptions."
 		}
 		return resp, false, true, false, nil
 
@@ -3261,6 +3367,34 @@ func (s *Server) runDeepResearchTool(
 		}
 		return header + slice, false, false, false, nil
 
+	case "research_save_concept":
+		if activeGoal == nil {
+			return "Error: no active research goal", false, false, false, nil
+		}
+		webOn := body.WebTools != nil && *body.WebTools
+		concept, updated, errMsg := upsertResearchConcept(state, activeGoal, webOn, m)
+		if errMsg != "" {
+			return errMsg, false, false, false, nil
+		}
+		if err := saveResearchState(artifactDir, state); err != nil {
+			return "", false, false, false, err
+		}
+		if artifactLoaded != nil && *artifactLoaded {
+			_ = writeResearchPortalAndMeta(artifactDir, state)
+		}
+		verb := "Saved"
+		if updated {
+			verb = "Updated"
+		}
+		return fmt.Sprintf("%s verified concept %q (id=%q, aliases=%d, facts=%d, distinctions=%d, sources=%v, total_concepts=%d). Consult via 'research_lookup' anytime.",
+			verb, concept.Term, concept.ID, len(concept.Aliases), len(concept.Facts), len(concept.Distinctions), concept.SourceIDs, len(state.Concepts)), false, true, false, nil
+
+	case "research_lookup":
+		q, _ := m["query"].(string)
+		scope, _ := m["scope"].(string)
+		limit := int(numFromAny(m["limit"]))
+		return lookupResearchKnowledge(artifactDir, state, q, scope, limit), false, false, false, nil
+
 	case "research_status":
 		return formatResearchStatusReport(state, activeGoal, profile), false, false, false, nil
 
@@ -3458,6 +3592,16 @@ func describeDeepResearchToolActivity(name string, rawArgs json.RawMessage) stri
 			return fmt.Sprintf("Reading saved source #%d...", id)
 		}
 		return "Reading saved source..."
+	case "research_save_concept":
+		if term, _ := m["term"].(string); strings.TrimSpace(term) != "" {
+			return "Saving verified concept: " + truncateToolPreview(strings.TrimSpace(term), 44)
+		}
+		return "Saving verified concept..."
+	case "research_lookup":
+		if q, _ := m["query"].(string); strings.TrimSpace(q) != "" {
+			return "Looking up concepts & sources: " + truncateToolPreview(strings.TrimSpace(q), 40)
+		}
+		return "Looking up concepts & sources..."
 	case "finish_research":
 		return "Auditing 100% goal coverage..."
 	case "patch_file":
@@ -3531,6 +3675,7 @@ func buildResearchProgressPayload(goal *researchGoal, state *researchState, prof
 		StepsTotal:       len(goal.Steps),
 		Steps:            steps,
 		SourcesCount:     len(state.Sources),
+		ConceptsCount:    len(state.Concepts),
 		ArticlesCount:    len(state.Articles),
 		ExperimentsCount: len(goal.Experiments),
 		AuditNote:        goal.AuditNote,
@@ -3572,6 +3717,17 @@ func validateDeepResearchGate(state *researchState, goal *researchGoal, profile 
 		}
 		if len(state.Sources) > 0 && len(a.Citations) == 0 {
 			problems = append(problems, fmt.Sprintf("- Article %q (slug=%q) has 0 citations; cite verified Source Ledger IDs ([N]).", a.Title, a.Slug))
+		} else if profile.RequireFetchedOrExec && !isRevision && len(goal.Experiments) == 0 && len(state.Sources) > 0 && len(a.Citations) > 0 {
+			hasFetchedCite := false
+			for _, cid := range a.Citations {
+				if src := findResearchSourceByID(state, cid); src != nil && src.Fetched {
+					hasFetchedCite = true
+					break
+				}
+			}
+			if !hasFetchedCite {
+				problems = append(problems, fmt.Sprintf("- Article %q (slug=%q) cites only search snippets (no fetched primary source). Run 'web_fetch' on key sources and cite verified fetched Source Ledger IDs.", a.Title, a.Slug))
+			}
 		}
 	}
 	if goalArticles < minArticles {
@@ -3629,6 +3785,22 @@ func (s *Server) auditDeepResearchGoal(ctx context.Context, body chatRequestBody
 		}
 		fmt.Fprintf(&dossier, "[%d] %s (%s, fetched=%t)\n", src.ID, src.Title, src.Domain, src.Fetched)
 	}
+	if len(state.Concepts) > 0 {
+		fmt.Fprintf(&dossier, "\nVERIFIED CONCEPT STORE (%d):\n", len(state.Concepts))
+		for i, c := range state.Concepts {
+			if i >= 30 {
+				fmt.Fprintf(&dossier, "... (%d more concepts)\n", len(state.Concepts)-30)
+				break
+			}
+			fmt.Fprintf(&dossier, "- %s: %s (sources=%v", c.Term, truncateRunes(c.Definition, 220), c.SourceIDs)
+			if c.CorrectedPrior != "" {
+				fmt.Fprintf(&dossier, "; corrected_prior=%q", truncateRunes(c.CorrectedPrior, 120))
+			}
+			dossier.WriteString(")\n")
+		}
+	} else {
+		dossier.WriteString("\nVERIFIED CONCEPT STORE: (0 saved — scrutinize definitions closely against fetched sources for unverified pretraining assumptions)\n")
+	}
 	dossier.WriteString("\nPUBLISHED / UPDATED ARTICLES FOR THIS GOAL:\n")
 	for _, a := range state.Articles {
 		if a.GoalID != goal.ID && !touched[a.Slug] {
@@ -3672,6 +3844,7 @@ DOMAIN CLASSIFICATION RULE (CRITICAL):
 
 QUALITY RULE:
 - Reject ("complete": false) if articles read like bare outlines/title lists or high-level summaries that repeat generalities instead of synthesizing concrete technical details, parameters, examples, and caveats from the fetched sources, ignore parts of the USER GOAL, or lack verified citations when web facts are needed.
+- EVIDENCE-FIRST / ANTI-PRECONCEPTION RULE: Reject ("complete": false) if articles assert unverified assumptions, definitions, or specs from model pretraining memory rather than investigated primary sources, contradict any entry in VERIFIED CONCEPT STORE or fetched sources, or leave key user-named concepts uninvestigated.
 - Approve ("complete": true) only when the content is genuinely detailed, practical, well-cited, and covers 100% of the USER GOAL.`
 	if isRevision {
 		auditSystemPrompt += "\nREVISION MODE RULE: This is a follow-up revision/correction Goal on an existing portal. Verify that the user's requested corrections, refinements, or targeted additions were genuinely applied to the relevant articles and any live user instructions were honored. DO NOT reject merely because existing articles were edited in place instead of creating new chapters."
@@ -3886,7 +4059,7 @@ func (s *Server) recordDeepResearchWebSources(artifactDir string, state *researc
 			savedRunes := saveDeepResearchFetchedSource(artifactDir, id, state.Sources[id-1].URL, savedTitle, now, output)
 			_ = saveResearchState(artifactDir, state)
 			if savedRunes > 0 {
-				return output + fmt.Sprintf("\n\n[Source Ledger ID: [%d] (verified fetched; full text saved: %d chars — call 'research_read_source' with id=%d anytime to re-read or search) — cite as [%d]]", id, savedRunes, id, id)
+				return output + fmt.Sprintf("\n\n[Source Ledger ID: [%d] (verified fetched; full text saved: %d chars — distill key terms with 'research_save_concept' and query anytime via 'research_lookup' or 'research_read_source' id=%d) — cite as [%d]]", id, savedRunes, id, id)
 			}
 			return output + fmt.Sprintf("\n\n[Source Ledger ID: [%d] (verified fetched) — cite as [%d]]", id, id)
 		}
@@ -4357,7 +4530,7 @@ func compactDeepResearchMessages(msgs []ollama.ChatMessage, numCtx int) []ollama
 		}
 		if out[i].Role == "tool" && utf8.RuneCountInString(out[i].Content) > 500 {
 			preview := truncateRunes(out[i].Content, 800)
-			out[i].Content = preview + "\n[Compacted older tool output; inspect workspace files or call research_status/research_read_source/research_get_article if needed.]"
+			out[i].Content = preview + "\n[Compacted older tool output; inspect workspace files or call research_lookup/research_status/research_read_source/research_get_article if needed.]"
 		}
 	}
 	return out
@@ -4412,8 +4585,8 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 
 	if goal != nil {
 		doneSteps, totalSteps := countResearchStepProgress(goal)
-		fmt.Fprintf(&sb, "Progress: %d/%d steps done | Fetched pages in goal: %d | Exec runs: %d | Total sources: %d\n\n",
-			doneSteps, totalSteps, len(goal.FetchedSourceIDs), len(goal.Experiments), len(state.Sources))
+		fmt.Fprintf(&sb, "Progress: %d/%d steps done | Fetched pages in goal: %d | Verified concepts: %d | Exec runs: %d | Total sources: %d\n\n",
+			doneSteps, totalSteps, len(goal.FetchedSourceIDs), len(state.Concepts), len(goal.Experiments), len(state.Sources))
 
 		if spec := strings.TrimSpace(formatResearchGoalSpecification(goal, true)); spec != "" {
 			sb.WriteString(spec)
@@ -4496,6 +4669,15 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 		}
 	}
 
+	if len(state.Concepts) > 0 {
+		if glossary := formatVerifiedConceptGlossaryForCheckpoint(state.Concepts, 40); glossary != "" {
+			sb.WriteString("VERIFIED CONCEPT GLOSSARY (IN-RESEARCH RAG — GROUND TRUTH):\n")
+			sb.WriteString("Treat these source-verified Concept Cards as ground truth instead of guessing from pretraining memory. Call 'research_lookup' for full facts, distinctions, or cross-source passages:\n")
+			sb.WriteString(glossary)
+			sb.WriteString("\n")
+		}
+	}
+
 	if len(state.Sources) > 0 {
 		sb.WriteString("VERIFIED SOURCE LEDGER (fetched sources prioritized; full text saved in .research/sources/<id>.md — use 'research_read_source' with id and optional query before drafting to cite exact details):\n")
 		var ordered []researchSource
@@ -4542,7 +4724,7 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 	case "resume":
 		sb.WriteString("DIRECTIVE: Resuming an interrupted research session. Continue from the NEXT STEP TO EXECUTE NOW and expand any [TOO SHORT] articles until 100% of the Goal passes 'finish_research'.")
 	default:
-		sb.WriteString("DIRECTIVE: Context refreshed cleanly. Continue executing the next pending step or expanding articles with concrete details and examples from 'research_read_source'.")
+		sb.WriteString("DIRECTIVE: Context refreshed cleanly. Continue executing the next pending step or expanding articles with concrete details and examples from 'research_lookup' / 'research_read_source'.")
 	}
 
 	return []ollama.ChatMessage{
@@ -4606,6 +4788,12 @@ func formatResearchStatusReport(state *researchState, goal *researchGoal, profil
 	fmt.Fprintf(&sb, "Source Ledger (%d):\n", len(state.Sources))
 	for _, src := range state.Sources {
 		fmt.Fprintf(&sb, "  [%d] %s — %s (fetched=%t)\n", src.ID, src.Title, src.URL, src.Fetched)
+	}
+	if len(state.Concepts) > 0 {
+		fmt.Fprintf(&sb, "Verified Concepts (%d):\n", len(state.Concepts))
+		for _, c := range state.Concepts {
+			fmt.Fprintf(&sb, "  - %s (sources=%v): %s\n", c.Term, c.SourceIDs, truncateToolPreview(c.Definition, 140))
+		}
 	}
 	return sb.String()
 }

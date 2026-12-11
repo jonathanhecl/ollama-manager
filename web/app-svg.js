@@ -3514,6 +3514,8 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
     research_edit_section: "chat.tool.research_edit_section",
     research_get_article: "chat.tool.research_get_article",
     research_read_source: "chat.tool.research_read_source",
+    research_save_concept: "chat.tool.research_save_concept",
+    research_lookup: "chat.tool.research_lookup",
     research_status: "chat.tool.research_status",
     user_steering: "chat.tool.user_steering",
     finish_research: "chat.tool.finish_research",
@@ -3789,6 +3791,7 @@ function renderResearchProgressCard(rp) {
   if (roundStatSpan) stats.push(roundStatSpan);
   if (total > 0) stats.push(`<span>${escapeHtml(t("chat.research.steps", { done, total }))}</span>`);
   if (Number(rp.sources_count) > 0) stats.push(`<span>${escapeHtml(t("chat.research.sources", { n: rp.sources_count }))}</span>`);
+  if (Number(rp.concepts_count) > 0) stats.push(`<span>${escapeHtml(t("chat.research.concepts", { n: rp.concepts_count }))}</span>`);
   if (Number(rp.articles_count) > 0) stats.push(`<span>${escapeHtml(t("chat.research.articles", { n: rp.articles_count }))}</span>`);
   if (Number(rp.experiments_count) > 0) stats.push(`<span>${escapeHtml(t("chat.research.experiments", { n: rp.experiments_count }))}</span>`);
   if (totalStatSpan) stats.push(totalStatSpan);
@@ -3800,6 +3803,7 @@ function renderResearchProgressCard(rp) {
     if (roundStatSpan) compactParts.push(roundStatSpan);
     if (totalStatSpan) compactParts.push(totalStatSpan);
     if (Number(rp.sources_count) > 0) compactParts.push(`<span>${escapeHtml(t("chat.research.sources", { n: rp.sources_count }))}</span>`);
+    if (Number(rp.concepts_count) > 0) compactParts.push(`<span>${escapeHtml(t("chat.research.concepts", { n: rp.concepts_count }))}</span>`);
     if (Number(rp.articles_count) > 0) compactParts.push(`<span>${escapeHtml(t("chat.research.articles", { n: rp.articles_count }))}</span>`);
     if (Number(rp.experiments_count) > 0) compactParts.push(`<span>${escapeHtml(t("chat.research.experiments", { n: rp.experiments_count }))}</span>`);
     if (phase !== "completed") {

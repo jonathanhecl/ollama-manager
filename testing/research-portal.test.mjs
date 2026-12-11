@@ -207,7 +207,7 @@ class MockDoc {
   addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
 }
 
-function runPortal(stateObj) {
+function runPortal(stateObj, opts = {}) {
   const tpl = extractPortalTemplate(portalGoSrc);
   const jsCode = extractPortalScript(tpl);
   // Assert portal JS compiles cleanly without syntax errors (including no literal backtick bugs).
@@ -217,17 +217,21 @@ function runPortal(stateObj) {
   const winListeners = {};
   let printed = 0;
   const storage = new Map();
+  const postedMessages = [];
   const sandbox = {
     document: doc,
     window: {
       innerHeight: 800,
       innerWidth: 1280,
       scrollY: 0,
+      location: opts.location || { pathname: "/", origin: "http://127.0.0.1:7860" },
+      parent: opts.hasParent ? { postMessage(msg, origin) { postedMessages.push({ msg, origin }); } } : null,
       scrollTo() {},
       print() { printed++; },
       addEventListener(ev, fn) { (winListeners[ev] ||= []).push(fn); },
       removeEventListener() {},
     },
+    fetch: opts.fetch || (async () => ({ ok: true, status: 200, async json() { return {}; } })),
     navigator: {},
     localStorage: {
       getItem: (k) => storage.get(k) ?? null,
@@ -253,6 +257,7 @@ function runPortal(stateObj) {
     nav: doc.getElementById("nav-container"),
     printAll: doc.getElementById("print-all-container"),
     getPrinted: () => printed,
+    postedMessages,
   };
 }
 
@@ -424,4 +429,88 @@ test("research plan view renders evolved Brief structure and original prompt his
   assert.ok(main.innerHTML.includes("Flux Dev weight syntax"));
   assert.ok(main.innerHTML.includes("Original prompt &amp; refinements (1)"));
   assert.ok(main.innerHTML.includes("Drop Flux Dev and switch to Spanish"));
+});
+
+test("verified concepts glossary view filters cards, includes PDF appendix, and exports to RAG", async () => {
+  const fetchCalls = [];
+  const stateWithConcepts = {
+    ...sampleState,
+    concepts: [
+      {
+        id: "flux-2",
+        term: "Flux.2",
+        aliases: ["FLUX.2 [dev]", "Flux 2"],
+        category: "Architecture",
+        definition: "Flow-matching generator documented in primary spec [1].",
+        facts: ["Natural prose descriptions outperform weights [1]."],
+        distinctions: ["Do NOT confuse with Stable Diffusion weight syntax."],
+        corrected_prior: "Parentheses weighting is ignored.",
+        source_ids: [1],
+        verified_by: "web_fetch",
+      },
+      {
+        id: "krea2-preset",
+        term: "Krea2 Preset",
+        aliases: ["Modular Preset"],
+        category: "Presets",
+        definition: "Curated aesthetic expansion layer [2].",
+        source_ids: [2],
+        verified_by: "web_fetch",
+      },
+    ],
+  };
+
+  const { doc, main, nav, postedMessages } = runPortal(stateWithConcepts, {
+    hasParent: true,
+    location: { pathname: "/api/artifacts/chat-model/2026-12-11_00-00-00/", origin: "http://127.0.0.1:7860" },
+    fetch: async (url, init) => {
+      fetchCalls.push({ url, init });
+      return {
+        ok: true,
+        status: 201,
+        async json() {
+          return { filename: "flux-concepts-abc123.db", name: "Flux vs Krea2 Technical Study — Verified Concepts", entries: 2 };
+        },
+      };
+    },
+  });
+
+  // Overview hero and sidebar expose Verified Concepts
+  const statsHtml = doc.getElementById("portal-stats").innerHTML;
+  assert.ok(statsHtml.includes("2 concepts"));
+  const conceptsNav = nav.querySelector('[data-nav-view="concepts"]');
+  assert.ok(conceptsNav);
+  conceptsNav.dispatch("click");
+
+  assert.ok(main.innerHTML.includes("Verified Concept Glossary (2)"));
+  assert.ok(main.innerHTML.includes("Flux.2"));
+  assert.ok(main.innerHTML.includes("FLUX.2 [dev]"));
+  assert.ok(main.innerHTML.includes("Distinctions &amp; Boundaries"));
+  assert.ok(main.innerHTML.includes("Corrected Preconception"));
+  assert.ok(main.innerHTML.includes('data-cite="1"'));
+  assert.ok(main.innerHTML.includes('id="export-rag-btn"'));
+
+  // Export button sends artifact_ts and notifies parent window
+  const exportBtn = doc.getElementById("export-rag-btn");
+  exportBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].url, "/api/artifacts/export-rag");
+  assert.deepEqual(JSON.parse(fetchCalls[0].init.body), { artifact_ts: "chat-model/2026-12-11_00-00-00" });
+  assert.ok(doc.getElementById("export-rag-status").textContent.includes("Exported 2 concepts to RAG"));
+  assert.equal(postedMessages.length, 1);
+  assert.equal(postedMessages[0].msg.type, "research-rag-exported");
+
+  // Search input filters concepts view cleanly
+  const search = doc.getElementById("search-input");
+  search.value = "krea2";
+  search.dispatch("input", { target: search });
+  assert.ok(main.innerHTML.includes("Krea2 Preset"));
+  assert.ok(!main.innerHTML.includes("Flow-matching generator"));
+
+  // Full PDF print output includes Verified Concept Glossary
+  doc.getElementById("print-all-btn").dispatch("click");
+  const printHost = doc.getElementById("print-all-container");
+  assert.ok(printHost.innerHTML.includes("Verified Concept Glossary (2)"));
+  assert.ok(printHost.innerHTML.includes("Flux.2"));
 });

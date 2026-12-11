@@ -176,6 +176,7 @@ type ResearchProgress struct {
 	StepsTotal       int                    `json:"steps_total"`
 	Steps            []ResearchProgressStep `json:"steps,omitempty"`
 	SourcesCount     int                    `json:"sources_count"`
+	ConceptsCount    int                    `json:"concepts_count,omitempty"`
 	ArticlesCount    int                    `json:"articles_count"`
 	ExperimentsCount int                    `json:"experiments_count"`
 	AuditNote        string                 `json:"audit_note,omitempty"`

@@ -17,7 +17,7 @@ func renderResearchPortalHTML(state *researchState) string {
 
 	rawJSON, err := json.Marshal(state)
 	if err != nil {
-		rawJSON = []byte(`{"portal_title":"Deep Research Report","goals":[],"articles":[],"sources":[]}`)
+		rawJSON = []byte(`{"portal_title":"Deep Research Report","goals":[],"articles":[],"sources":[],"concepts":[]}`)
 	}
 	// Go's json.Marshal escapes <, >, & as \u003c, \u003e, \u0026; guard "</" defensively too.
 	safeJSON := strings.ReplaceAll(string(rawJSON), "</", "<\\/")
@@ -1062,6 +1062,78 @@ button { font-family: inherit; }
   color: var(--text-dim);
 }
 
+/* Verified Concepts (In-Research RAG) */
+.concept-export-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.concept-export-status {
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+.concept-export-status.is-ok { color: var(--good); font-weight: 600; }
+.concept-export-status.is-err { color: var(--bad); font-weight: 600; }
+.concept-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow);
+}
+.concept-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.concept-title {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 720;
+  color: var(--text);
+}
+.concept-aliases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.concept-alias {
+  font-size: 0.74rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+.concept-def {
+  margin: 0 0 10px;
+  font-size: 0.94rem;
+  color: var(--text);
+}
+.concept-facts {
+  margin: 8px 0 10px;
+  padding-left: 18px;
+  font-size: 0.88rem;
+  color: var(--text-dim);
+}
+.concept-facts li + li { margin-top: 4px; }
+.concept-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
 .print-all-container { display: none; }
 .print-chapter { margin-bottom: 28px; padding-bottom: 24px; border-bottom: 2px solid #d4deec; page-break-after: always; }
 .print-chapter:last-child { page-break-after: auto; border-bottom: none; }
@@ -1093,11 +1165,11 @@ button { font-family: inherit; }
   .bench-row { grid-template-columns: 1fr; gap: 4px; }
 }
 @media print {
-  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .read-progress, .cite-popover, .hero-actions, .filter-tabs { display: none !important; }
+  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .read-progress, .cite-popover, .hero-actions, .filter-tabs, .concept-export-bar { display: none !important; }
   .app-shell { display: block !important; }
   .main-content { max-width: 100%; padding: 0; }
   html, body { background: #fff !important; color: #111 !important; }
-  .hero-card, .kpi-card, .synthesis-card, .chapter-card, .article-summary, .callout, .bench-card, .ref-item, .goal-card, .table-wrap, pre {
+  .hero-card, .kpi-card, .synthesis-card, .chapter-card, .article-summary, .callout, .bench-card, .ref-item, .goal-card, .concept-card, .table-wrap, pre {
     background: #fff !important;
     color: #111 !important;
     border-color: #cbd5e1 !important;
@@ -1156,13 +1228,14 @@ button { font-family: inherit; }
 (function () {
   "use strict";
   const rawEl = document.getElementById("research-state");
-  let state = { portal_title: "Deep Research Report", goals: [], articles: [], sources: [] };
+  let state = { portal_title: "Deep Research Report", goals: [], articles: [], sources: [], concepts: [] };
   try {
     state = JSON.parse(rawEl ? rawEl.textContent : "{}") || state;
   } catch (e) {}
 
   const articles = (Array.isArray(state.articles) ? state.articles : []).slice().sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
   const sources = Array.isArray(state.sources) ? state.sources : [];
+  const concepts = Array.isArray(state.concepts) ? state.concepts : [];
   const goals = Array.isArray(state.goals) ? state.goals : [];
   const sourceById = new Map(sources.map((s) => [Number(s.id), s]));
 
@@ -1535,6 +1608,7 @@ button { font-family: inherit; }
     document.getElementById("portal-stats").innerHTML =
       '<span class="stat-pill">' + articles.length + " chapters</span>" +
       '<span class="stat-pill">' + fetchedCount + "/" + sources.length + " verified</span>" +
+      (concepts.length > 0 ? '<span class="stat-pill">' + concepts.length + " concepts</span>" : "") +
       '<span class="stat-pill">' + goals.length + " goal(s)</span>";
 
     const filtered = filteredArticles();
@@ -1570,6 +1644,9 @@ button { font-family: inherit; }
     }
 
     html += '<div class="nav-section-label">Appendix</div><div class="nav-list">' +
+      (concepts.length > 0
+        ? '<button type="button" class="nav-btn' + (activeView.type === "concepts" ? " active" : "") + '" data-nav-view="concepts"><span class="nav-btn-top">Verified Concepts (' + concepts.length + ")</span></button>"
+        : "") +
       '<button type="button" class="nav-btn' + (activeView.type === "sources" ? " active" : "") + '" data-nav-view="sources"><span class="nav-btn-top">All References (' + sources.length + ")</span></button>" +
       '<button type="button" class="nav-btn' + (activeView.type === "plan" ? " active" : "") + '" data-nav-view="plan"><span class="nav-btn-top">Research Plan &amp; Goals (' + goals.length + ")</span></button>" +
     "</div>";
@@ -1650,13 +1727,14 @@ button { font-family: inherit; }
         (state.portal_subtitle ? '<p class="hero-sub">' + esc(state.portal_subtitle) + "</p>" : "") +
         '<div class="hero-actions">' +
           (articles.length ? '<button type="button" class="cta-btn" data-go="' + esc(articles[0].slug) + '">Start Reading →</button>' : "") +
+          (concepts.length > 0 ? '<button type="button" class="cta-btn cta-btn--ghost" data-nav-view="concepts">Concept Glossary (' + concepts.length + ")</button>" : "") +
           '<button type="button" class="cta-btn cta-btn--ghost" data-nav-view="plan">Methodology &amp; Plan</button>' +
           '<button type="button" class="cta-btn cta-btn--ghost" data-print-all="1">Full Report PDF</button>' +
         "</div>" +
       "</section>" +
       '<div class="kpi-grid">' +
         '<div class="kpi-card"><div class="kpi-label">Chapters</div><div class="kpi-val">' + articles.length + '</div><div class="kpi-sub">' + totalSections + " structured sections</div></div>" +
-        '<div class="kpi-card"><div class="kpi-label">Verified Sources</div><div class="kpi-val">' + fetchedCount + '<span style="font-size:0.95rem;color:var(--muted);"> / ' + sources.length + '</span></div><div class="kpi-sub">Full-page evidence fetched</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Verified Sources</div><div class="kpi-val">' + fetchedCount + '<span style="font-size:0.95rem;color:var(--muted);"> / ' + sources.length + '</span></div><div class="kpi-sub">' + (concepts.length > 0 ? concepts.length + " verified concepts · Full-page evidence fetched" : "Full-page evidence fetched") + "</div></div>" +
         '<div class="kpi-card"><div class="kpi-label">Reading Volume</div><div class="kpi-val">' + totalWords + '</div><div class="kpi-sub">~' + readMins(totalWords) + " min total read time</div></div>" +
         '<div class="kpi-card"><div class="kpi-label">Plan Progress</div><div class="kpi-val">' + planPct + '%</div><div class="kpi-sub">' + stepsDone + " of " + stepsTotal + ' steps completed</div><div class="mini-bar"><div class="mini-bar-fill" style="width:' + planPct + '%"></div></div></div>' +
       "</div>" +
@@ -1780,6 +1858,43 @@ button { font-family: inherit; }
     });
   }
 
+  function renderConceptCard(c) {
+    const aliases = Array.isArray(c.aliases) ? c.aliases.filter(Boolean) : [];
+    const facts = Array.isArray(c.facts) ? c.facts.filter(Boolean) : [];
+    const dists = Array.isArray(c.distinctions) ? c.distinctions.filter(Boolean) : [];
+    const sids = Array.isArray(c.source_ids) ? c.source_ids.map(Number).filter((n) => n > 0) : [];
+    const aliasHtml = aliases.length
+      ? '<div class="concept-aliases">' + aliases.map((a) => '<span class="concept-alias">' + esc(a) + "</span>").join("") + "</div>"
+      : "";
+    const factsHtml = facts.length
+      ? '<ul class="concept-facts">' + facts.map((f) => "<li>" + renderInline(f) + "</li>").join("") + "</ul>"
+      : "";
+    const distHtml = dists.length
+      ? '<aside class="callout callout--warning"><div class="callout-head">' + calloutIconSVG("warning") + '<span>Distinctions &amp; Boundaries</span></div><div class="callout-body"><p>' + dists.map(renderInline).join("<br>") + "</p></div></aside>"
+      : "";
+    const priorHtml = c.corrected_prior
+      ? '<aside class="callout callout--important"><div class="callout-head">' + calloutIconSVG("important") + '<span>Corrected Preconception</span></div><div class="callout-body"><p>' + renderInline(c.corrected_prior) + "</p></div></aside>"
+      : "";
+    const citeStr = sids.length ? renderInline(sids.map((n) => "[" + n + "]").join(" ")) : "";
+    const srcHtml = citeStr
+      ? '<div class="concept-sources"><span>Verified by:</span>' + citeStr + "</div>"
+      : "";
+    return '<article class="concept-card">' +
+      '<div class="concept-head"><h2 class="concept-title">' + esc(c.term || "") + "</h2>" +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+          (c.category ? '<span class="badge">' + esc(c.category) + "</span>" : "") +
+          (c.verified_by ? '<span class="badge badge-good">' + esc(c.verified_by) + "</span>" : "") +
+        "</div>" +
+      "</div>" +
+      aliasHtml +
+      '<p class="concept-def">' + renderInline(c.definition || "") + "</p>" +
+      factsHtml +
+      distHtml +
+      priorHtml +
+      srcHtml +
+    "</article>";
+  }
+
   function renderMain() {
     const main = document.getElementById("main");
     const crumb = document.getElementById("desktop-crumb");
@@ -1790,6 +1905,87 @@ button { font-family: inherit; }
       if (crumb) crumb.textContent = "Executive Overview";
       main.innerHTML = renderOverviewHTML();
       bindMainInteractive(main);
+      return;
+    }
+
+    if (activeView.type === "concepts") {
+      if (crumb) crumb.textContent = "Appendix / Verified Concepts";
+      const q = searchQuery.trim().toLowerCase();
+      const list = concepts.filter((c) => {
+        if (!q) return true;
+        const hay = [
+          c.term || "",
+          c.category || "",
+          c.definition || "",
+          c.corrected_prior || "",
+          ...(Array.isArray(c.aliases) ? c.aliases : []),
+          ...(Array.isArray(c.facts) ? c.facts : []),
+          ...(Array.isArray(c.distinctions) ? c.distinctions : []),
+        ].join(" ").toLowerCase();
+        return hay.includes(q);
+      });
+      let artifactTs = "";
+      try {
+        const p = String((window.location && window.location.pathname) || "");
+        const m = p.match(/^\/api\/artifacts\/([^?#]+?)\/(?:index\.html)?$/);
+        if (m && m[1]) artifactTs = decodeURIComponent(m[1]);
+      } catch (e) {}
+      const exportBarHtml = (artifactTs && concepts.length > 0)
+        ? '<div class="concept-export-bar">' +
+            '<button type="button" id="export-rag-btn" class="cta-btn">Export to RAG Base</button>' +
+            '<span id="export-rag-status" class="concept-export-status"></span>' +
+          "</div>"
+        : "";
+      main.innerHTML =
+        '<div class="breadcrumbs"><button type="button" class="crumb-link" data-nav-view="overview">Overview</button><span>/</span><span>Verified Concepts</span></div>' +
+        '<header class="article-header"><h1 class="article-title">Verified Concept Glossary (' + concepts.length + ')</h1>' +
+        '<p class="brand-sub">Ground-truth concepts distilled strictly from fetched primary sources during research.</p></header>' +
+        exportBarHtml +
+        (list.length ? list.map(renderConceptCard).join("") : '<p class="brand-sub">No matching concepts found.</p>');
+      bindMainInteractive(main);
+      const exportBtn = document.getElementById("export-rag-btn");
+      const exportStatus = document.getElementById("export-rag-status");
+      if (exportBtn && artifactTs) {
+        exportBtn.addEventListener("click", async () => {
+          exportBtn.disabled = true;
+          if (exportStatus) {
+            exportStatus.className = "concept-export-status";
+            exportStatus.textContent = "Exporting verified concepts to RAG...";
+          }
+          try {
+            const res = await fetch("/api/artifacts/export-rag", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ artifact_ts: artifactTs }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              throw new Error(data.error || ("Export failed (" + res.status + ")"));
+            }
+            if (exportStatus) {
+              exportStatus.className = "concept-export-status is-ok";
+              exportStatus.textContent = "Exported " + (data.entries || concepts.length) + " concepts to RAG: " + (data.name || data.filename || "saved");
+            }
+            if (window.parent && window.parent !== window && typeof window.parent.postMessage === "function") {
+              const targetOrigin = (window.location && window.location.origin && window.location.origin !== "null") ? window.location.origin : "*";
+              window.parent.postMessage({
+                type: "research-rag-exported",
+                filename: data.filename || "",
+                name: data.name || "",
+                entries: data.entries || concepts.length,
+              }, targetOrigin);
+            }
+          } catch (err) {
+            if (exportStatus) {
+              exportStatus.className = "concept-export-status is-err";
+              exportStatus.textContent = err && err.message ? err.message : "Export failed";
+            }
+          } finally {
+            exportBtn.disabled = false;
+          }
+        });
+      }
       return;
     }
 
@@ -1968,6 +2164,9 @@ button { font-family: inherit; }
         renderBenchmarks(a.benchmarks) +
       "</article>";
     });
+    if (concepts.length) {
+      html += '<section class="print-chapter"><h1>Verified Concept Glossary (' + concepts.length + ")</h1>" + concepts.map(renderConceptCard).join("") + "</section>";
+    }
     if (sources.length) {
       html += '<section class="print-chapter"><h1>All Verified References</h1>' + sources.map((s) => renderSourceItem(s, null)).join("") + "</section>";
     }
@@ -2007,7 +2206,7 @@ button { font-family: inherit; }
   document.getElementById("search-input").addEventListener("input", (e) => {
     searchQuery = e.target.value || "";
     renderSidebar();
-    if (activeView.type === "sources") renderMain();
+    if (activeView.type === "sources" || activeView.type === "concepts") renderMain();
   });
   document.getElementById("theme-btn").addEventListener("click", toggleTheme);
   document.getElementById("desktop-theme-btn")?.addEventListener("click", toggleTheme);

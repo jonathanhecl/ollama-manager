@@ -1,0 +1,508 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gense/ollama-manager/internal/ollama"
+	"github.com/gense/ollama-manager/internal/rag"
+)
+
+func conceptBoolPtr(b bool) *bool { return &b }
+
+func TestResearchSaveConceptRequiresFetchedSource(t *testing.T) {
+	srv := &Server{}
+	dir := t.TempDir()
+	ts := "model/ts"
+	state := &researchState{
+		PortalTitle: "Concept Grounding Study",
+		Goals:       []researchGoal{{ID: 1, Status: "active"}},
+		Sources: []researchSource{
+			{ID: 1, URL: "https://example.com/snippet-only", Title: "Snippet Only", Domain: "example.com", Fetched: false},
+			{ID: 2, URL: "https://example.com/fetched-spec", Title: "Primary Spec", Domain: "example.com", Fetched: true},
+		},
+	}
+	goal := &state.Goals[0]
+	profile := deepResearchProfileFor("standard")
+	loaded := false
+	bodyWeb := chatRequestBody{WebTools: conceptBoolPtr(true)}
+
+	mustArgs := func(v any) json.RawMessage {
+		b, _ := json.Marshal(v)
+		return b
+	}
+
+	// 1. Rejects empty source_ids when web tools are enabled and no exec experiments exist.
+	outEmpty, _, progEmpty, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, bodyWeb, dir, ts, state, goal, profile, &loaded,
+		"research_save_concept",
+		mustArgs(map[string]any{
+			"term":       "Flux.2",
+			"definition": "Assumed model architecture.",
+			"source_ids": []int{},
+		}),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if progEmpty || !strings.Contains(outEmpty, "EVIDENCE-FIRST GATE") {
+		t.Fatalf("expected EVIDENCE-FIRST GATE rejection for empty source_ids, got: %s", outEmpty)
+	}
+
+	// 2. Rejects non-existent source ID.
+	outMissing, _, progMissing, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, bodyWeb, dir, ts, state, goal, profile, &loaded,
+		"research_save_concept",
+		mustArgs(map[string]any{
+			"term":       "Flux.2",
+			"definition": "Assumed model architecture.",
+			"source_ids": []int{99},
+		}),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if progMissing || !strings.Contains(outMissing, "does not exist") {
+		t.Fatalf("expected non-existent source error, got: %s", outMissing)
+	}
+
+	// 3. Rejects snippet-only source (Fetched: false).
+	outSnippet, _, progSnippet, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, bodyWeb, dir, ts, state, goal, profile, &loaded,
+		"research_save_concept",
+		mustArgs(map[string]any{
+			"term":       "Flux.2",
+			"definition": "Guessed from snippet.",
+			"source_ids": []int{1},
+		}),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if progSnippet || !strings.Contains(outSnippet, "only a search snippet (not fetched)") {
+		t.Fatalf("expected snippet-only rejection, got: %s", outSnippet)
+	}
+
+	// 4. Accepts fetched source [2] and persists concept.
+	outOK, _, progOK, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, bodyWeb, dir, ts, state, goal, profile, &loaded,
+		"research_save_concept",
+		mustArgs(map[string]any{
+			"term":            "Flux.2",
+			"aliases":         []string{"FLUX.2 [dev]", "Flux 2"},
+			"category":        "Model Architecture",
+			"definition":      "Flow-matching image generation model documented in the primary spec.",
+			"facts":           []string{"Uses natural language captions instead of token weighting."},
+			"distinctions":    []string{"Do NOT confuse with Stable Diffusion weight syntax (word:1.3)."},
+			"corrected_prior": "Contrary to older SD priors, parentheses weights are ignored.",
+			"source_ids":      []int{2},
+		}),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if !progOK || !strings.Contains(outOK, "Saved verified concept") {
+		t.Fatalf("expected Saved verified concept, got: %s", outOK)
+	}
+	if len(state.Concepts) != 1 || state.Concepts[0].VerifiedBy != "web_fetch" {
+		t.Fatalf("unexpected state.Concepts after save: %+v", state.Concepts)
+	}
+
+	// 5. Upserts/merges when matching by alias (case-insensitive) without duplicating entries.
+	outMerge, _, progMerge, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, bodyWeb, dir, ts, state, goal, profile, &loaded,
+		"research_save_concept",
+		mustArgs(map[string]any{
+			"term":       "flux 2",
+			"aliases":    []string{"Flux2 Dev"},
+			"definition": "Updated primary-spec definition covering Flux 2 variants.",
+			"facts":      []string{"Supports structured JSON expansion."},
+			"source_ids": []int{2},
+		}),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if !progMerge || !strings.Contains(outMerge, "Updated verified concept") {
+		t.Fatalf("expected Updated verified concept, got: %s", outMerge)
+	}
+	if len(state.Concepts) != 1 || len(state.Concepts[0].Facts) != 2 {
+		t.Fatalf("expected 1 merged concept with 2 facts, got %+v", state.Concepts)
+	}
+
+	// 6. Allows verified_by="exec" when !webOn and empirical exec experiments exist.
+	goal.Experiments = []string{"python3 bench.py"}
+	outExec, _, progExec, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, chatRequestBody{WebTools: conceptBoolPtr(false)}, dir, ts, state, goal, profile, &loaded,
+		"research_save_concept",
+		mustArgs(map[string]any{
+			"term":        "Local Throughput Baseline",
+			"definition":  "Measured 124 req/s in benchmark run.",
+			"source_ids":  []int{},
+			"verified_by": "exec",
+		}),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if !progExec || !strings.Contains(outExec, "Saved verified concept") {
+		t.Fatalf("expected exec concept save to succeed, got: %s", outExec)
+	}
+	if len(state.Concepts) != 2 || state.Concepts[1].VerifiedBy != "exec" {
+		t.Fatalf("expected VerifiedBy=exec on second concept, got %+v", state.Concepts)
+	}
+}
+
+func TestResearchLookupSearchesConceptsAndAllSourcesAndWarnsOnMiss(t *testing.T) {
+	srv := &Server{}
+	dir := t.TempDir()
+	ts := "model/ts"
+	state := &researchState{
+		PortalTitle: "Concept Lookup Study",
+		Goals:       []researchGoal{{ID: 1, Status: "active"}},
+		Sources: []researchSource{
+			{ID: 1, URL: "https://example.com/a", Title: "Prompt Spec A", Domain: "example.com", Fetched: true},
+			{ID: 2, URL: "https://example.com/b", Title: "Preset Spec B", Domain: "example.com", Fetched: true},
+		},
+		Concepts: []researchConcept{
+			{
+				ID:             "flux-2",
+				Term:           "Flux.2",
+				Aliases:        []string{"Técnica de Prompting", "qwen3.5:27b"},
+				Category:       "Architecture",
+				Definition:     "Dual-encoder architecture using natural prose without weighting tokens.",
+				Facts:          []string{"Supports 2048px native resolution."},
+				Distinctions:   []string{"Do NOT confuse with Krea2 LLM preset expansion."},
+				CorrectedPrior: "Weight tags like (cat:1.4) do not apply.",
+				SourceIDs:      []int{1},
+				VerifiedBy:     "web_fetch",
+			},
+		},
+	}
+
+	saveDeepResearchFetchedSource(dir, 1, state.Sources[0].URL, state.Sources[0].Title, "2026-12-11T00:00:00Z",
+		"Flux.2 uses T5-XXL prose descriptions.\n\nNegative weights are silently ignored by the parser.")
+	saveDeepResearchFetchedSource(dir, 2, state.Sources[1].URL, state.Sources[1].Title, "2026-12-11T00:00:00Z",
+		"Krea2 exposes modular_preset_alpha for lighting.\n\nNo concept card exists yet for modular_preset_alpha.")
+
+	// 1. Matches accent-folded alias and technical token across both concept card and source 1.
+	resTech := lookupResearchKnowledge(dir, state, "tecnica de prompting qwen3.5:27b", "all", 6)
+	if !strings.Contains(resTech, "=== VERIFIED CONCEPT CARDS ===") || !strings.Contains(resTech, "Flux.2") || !strings.Contains(resTech, "Do NOT confuse") {
+		t.Fatalf("expected concept card match in lookup, got:\n%s", resTech)
+	}
+
+	// 2. Searches across all fetched sources simultaneously and warns [CONCEPT GAP] when no concept matches.
+	resGap := lookupResearchKnowledge(dir, state, "modular_preset_alpha", "all", 6)
+	if !strings.Contains(resGap, "[2] Preset Spec B") || !strings.Contains(resGap, "modular_preset_alpha") {
+		t.Fatalf("expected cross-source hit in source [2], got:\n%s", resGap)
+	}
+	if !strings.Contains(resGap, "[CONCEPT GAP]") {
+		t.Fatalf("expected [CONCEPT GAP] guidance when only source matched, got:\n%s", resGap)
+	}
+
+	// 3. Total miss triggers [NOT YET INVESTIGATED] anti-assumption directive.
+	resMiss := lookupResearchKnowledge(dir, state, "uninvestigated_xyz_protocol", "all", 6)
+	if !strings.Contains(resMiss, "[NOT YET INVESTIGATED]") || !strings.Contains(resMiss, "DO NOT assume") {
+		t.Fatalf("expected [NOT YET INVESTIGATED] anti-assumption warning, got:\n%s", resMiss)
+	}
+
+	// 4. Also verifies tool wiring via runDeepResearchTool.
+	args, _ := json.Marshal(map[string]any{"query": "Flux.2", "scope": "concepts", "limit": 3})
+	toolOut, _, progressMade, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, chatRequestBody{WebTools: conceptBoolPtr(true)}, dir, ts, state, &state.Goals[0],
+		deepResearchProfileFor("standard"), nil, "research_lookup", args, nil,
+	)
+	if err != nil {
+		t.Fatalf("research_lookup tool err: %v", err)
+	}
+	if progressMade || !strings.Contains(toolOut, "Flux.2") {
+		t.Fatalf("unexpected research_lookup tool output: progress=%t out=%s", progressMade, toolOut)
+	}
+}
+
+func TestDeepResearchEvidenceFirstGatesPromptsCheckpointAndAudit(t *testing.T) {
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	// 1. Brief synthesizer system prompt enforces anti-assumption / evidence-first rules.
+	var sawBriefPrompt bool
+	var sawAuditConceptStore bool
+	const fetchURL = "http://93.184.216.34/evidence-first"
+	pageText := "Krea2 HyperPreset uses layered natural-language anchors and explicit lighting descriptors."
+	stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
+
+	// Verify direct gate unit behavior:
+	// (a) research_publish_article blocks when WebTools=true and 0 fetched sources / 0 experiments.
+	unitState := &researchState{
+		PortalTitle: "Unit Gate",
+		Goals:       []researchGoal{{ID: 1, Status: "active"}},
+		Sources: []researchSource{
+			{ID: 1, URL: "https://example.com/snip", Title: "Snippet", Domain: "example.com", Fetched: false},
+		},
+	}
+	unitArgs, _ := json.Marshal(map[string]any{
+		"slug":     "premature",
+		"title":    "Premature",
+		"markdown": testSubstantiveMarkdown(230, "[1]"),
+	})
+	pubBlocked, _, pubProg, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, chatRequestBody{WebTools: conceptBoolPtr(true)}, t.TempDir(), "m/t",
+		unitState, &unitState.Goals[0], deepResearchProfileFor("standard"), nil, "research_publish_article", unitArgs, nil,
+	)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if pubProg || !strings.Contains(pubBlocked, "EVIDENCE-FIRST GATE") {
+		t.Fatalf("expected research_publish_article gate rejection with 0 fetched sources, got: %s", pubBlocked)
+	}
+
+	// (b) validateDeepResearchGate rejects snippet-only citations in deep mode.
+	deepState := &researchState{
+		Sources: []researchSource{{ID: 1, URL: "https://example.com/snip", Title: "Snip", Domain: "example.com", Fetched: false}},
+		Articles: []researchArticle{
+			{Slug: "a1", GoalID: 1, Order: 1, Title: "A1", Markdown: testSubstantiveMarkdown(700, "[1]"), Citations: []int{1}},
+		},
+	}
+	deepGoal := &researchGoal{
+		ID:    1,
+		Steps: []researchStep{{ID: "s1", Status: "done"}, {ID: "s2", Status: "done"}, {ID: "s3", Status: "done"}, {ID: "s4", Status: "done"}},
+	}
+	gateMsg := validateDeepResearchGate(deepState, deepGoal, deepResearchProfileFor("deep"))
+	if !strings.Contains(gateMsg, "cites only search snippets") {
+		t.Fatalf("expected deep gate to reject snippet-only citations, got: %s", gateMsg)
+	}
+
+	// (c) System prompts and checkpoint glossary embed evidence-first directives & concepts.
+	fullSys := buildDeepResearchSystemPrompt(t.TempDir(), &researchState{}, deepGoal, deepResearchProfileFor("deep"), false)
+	if !strings.Contains(fullSys, "EPISTEMIC PRIORITY #1 — INVESTIGATION OVER PRETRAINING") || !strings.Contains(fullSys, "research_save_concept") {
+		t.Fatalf("expected full system prompt to include EPISTEMIC PRIORITY #1 and concept tools")
+	}
+	compactSys := buildCompactDeepResearchSystemPrompt(&researchState{}, deepGoal, deepResearchProfileFor("deep"))
+	if !strings.Contains(compactSys, "EPISTEMIC PRIORITY #1") || !strings.Contains(compactSys, "research_save_concept") {
+		t.Fatalf("expected compact system prompt to include EPISTEMIC PRIORITY #1 and concept tools")
+	}
+	cpState := &researchState{
+		PortalTitle: "CP",
+		Sources:     []researchSource{{ID: 1, Title: "Primary", Domain: "example.com", Fetched: true}},
+		Concepts: []researchConcept{{
+			ID:           "hyperpreset",
+			Term:         "HyperPreset",
+			Aliases:      []string{"HP"},
+			Definition:   "Layered natural-language anchor system.",
+			Distinctions: []string{"Not compatible with SD tag weights."},
+			SourceIDs:    []int{1},
+		}},
+	}
+	cpMsgs := buildDeepResearchCheckpointMessages(fullSys, "Research HyperPreset", t.TempDir(), cpState, deepGoal, deepResearchProfileFor("standard"), 3, "checkpoint", "")
+	if len(cpMsgs) < 3 || !strings.Contains(cpMsgs[2].Content, "VERIFIED CONCEPT GLOSSARY (IN-RESEARCH RAG — GROUND TRUTH)") || !strings.Contains(cpMsgs[2].Content, "HyperPreset") {
+		t.Fatalf("expected checkpoint message to inject VERIFIED CONCEPT GLOSSARY, got: %+v", cpMsgs)
+	}
+
+	// (d) synthesizeResearchGoalBrief checks anti-assumption rule.
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if isBriefSynthesisRequest(req) {
+			if strings.Contains(req.Messages[0].Content, "ANTI-ASSUMPTION / EVIDENCE-FIRST RULE") {
+				sawBriefPrompt = true
+			}
+			return ragAgentChatStep{content: `{"objective":"Investigate Krea2 HyperPreset strictly from primary docs.","focus_areas":["What is HyperPreset?"],"constraints":[],"out_of_scope":[],"revision_note":"Framed interrogatively"}`}
+		}
+		return ragAgentChatStep{content: `{}`}
+	}
+	fake.mu.Unlock()
+	if brief, bErr := srv.synthesizeResearchGoalBrief(context.Background(), chatRequestBody{Model: "chat-model:latest"}, &researchState{}, &researchGoal{ID: 1, Prompt: "Explain Krea2 HyperPreset"}, "Focus on HyperPreset"); bErr != nil || brief == nil {
+		t.Fatalf("synthesizeResearchGoalBrief failed: err=%v brief=%+v", bErr, brief)
+	}
+	if !sawBriefPrompt {
+		t.Fatalf("expected brief synthesizer system prompt to contain ANTI-ASSUMPTION / EVIDENCE-FIRST RULE")
+	}
+
+	// (e) End-to-end Deep Research turn with web_fetch -> research_save_concept -> research_lookup -> publish -> finish_research.
+	stepIdx := 0
+	steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"portal_title": "HyperPreset Evidence Study",
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Fetch Krea2 HyperPreset primary docs", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Save concept and publish verified chapter", "kind": "write", "status": "done"},
+			},
+		}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}},
+		{toolName: "research_save_concept", toolArgs: map[string]any{
+			"term":       "HyperPreset",
+			"definition": "Layered natural-language anchor system with explicit lighting descriptors.",
+			"source_ids": []int{1},
+		}},
+		{toolName: "research_lookup", toolArgs: map[string]any{"query": "HyperPreset"}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{
+			"slug": "hyperpreset", "order": 1, "title": "Krea2 HyperPreset Architecture", "markdown": testSubstantiveMarkdown(230, "[1]"),
+		}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Verified HyperPreset concept and published portal."}},
+		{content: "Done with verified concepts."},
+	}
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if isAuditorRequest(req) {
+			if strings.Contains(req.Messages[0].Content, "ANTI-PRECONCEPTION RULE") &&
+				strings.Contains(req.Messages[1].Content, "VERIFIED CONCEPT STORE (1):") &&
+				strings.Contains(req.Messages[1].Content, "HyperPreset") {
+				sawAuditConceptStore = true
+			}
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"grounded in concepts and fetched sources"}`}
+		}
+		if stepIdx >= len(steps) {
+			return ragAgentChatStep{content: "done"}
+		}
+		st := steps[stepIdx]
+		stepIdx++
+		return st
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Investigate Krea2 HyperPreset", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got := srv.chatSessions.Get(sess.ID)
+	if got == nil || got.Status != chatSessionIdle {
+		t.Fatalf("unexpected session status: %+v", got)
+	}
+	if !sawAuditConceptStore {
+		t.Fatalf("expected Auditor request to include ANTI-PRECONCEPTION RULE and VERIFIED CONCEPT STORE")
+	}
+	asst := got.Messages[len(got.Messages)-1]
+	if asst.ResearchProgress == nil || asst.ResearchProgress.ConceptsCount != 1 {
+		t.Fatalf("expected ResearchProgress.ConceptsCount=1, got %+v", asst.ResearchProgress)
+	}
+	rState := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
+	if len(rState.Concepts) != 1 || rState.Concepts[0].Term != "HyperPreset" {
+		t.Fatalf("expected persisted HyperPreset concept, got %+v", rState.Concepts)
+	}
+}
+
+func TestExportResearchConceptsToRAG(t *testing.T) {
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	// Seed an artifact workspace with 2 verified concepts.
+	ts := "chat-model/2026-12-11_00-00-00"
+	artDir := filepath.Join("artifacts", ts)
+	state := &researchState{
+		PortalTitle: "Flux Research",
+		Goals:       []researchGoal{{ID: 1, Status: "completed"}},
+		Sources: []researchSource{
+			{ID: 1, URL: "https://example.com/flux", Title: "Flux Primary Docs", Domain: "example.com", Fetched: true},
+		},
+		Concepts: []researchConcept{
+			{
+				ID:           "flux-2",
+				Term:         "Flux.2",
+				Aliases:      []string{"Flux 2"},
+				Category:     "Architecture",
+				Definition:   "Flow-matching generator using T5-XXL prose prompts.",
+				Facts:        []string{"Ignores (weight:1.2) parentheses."},
+				Distinctions: []string{"Not SDXL CLIP weighting."},
+				SourceIDs:    []int{1},
+			},
+			{
+				ID:         "guidance-scale",
+				Term:       "Distilled Guidance",
+				Definition: "Embedded guidance scalar replacing negative prompts.",
+				SourceIDs:  []int{1},
+			},
+		},
+	}
+	if err := saveResearchState(artDir, state); err != nil {
+		t.Fatalf("saveResearchState failed: %v", err)
+	}
+
+	// Empty concepts workspace.
+	emptyTS := "chat-model/2026-12-11_00-00-01"
+	if err := saveResearchState(filepath.Join("artifacts", emptyTS), &researchState{PortalTitle: "Empty"}); err != nil {
+		t.Fatalf("save empty state failed: %v", err)
+	}
+
+	doExport := func(payload map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/artifacts/export-rag", bytes.NewReader(raw))
+		rr := httptest.NewRecorder()
+		srv.handleExportResearchRAG(rr, req)
+		return rr
+	}
+
+	// 1. Path traversal rejected with 400.
+	if rr := doExport(map[string]any{"artifact_ts": "../etc"}); rr.Code != http.StatusBadRequest {
+		t.Fatalf("traversal status = %d, want 400 (%s)", rr.Code, rr.Body.String())
+	}
+
+	// 2. Empty concepts rejected with 400.
+	if rr := doExport(map[string]any{"artifact_ts": emptyTS}); rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "no verified concepts") {
+		t.Fatalf("empty concepts status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// 3. Missing default embedding model rejected with 400.
+	if rr := doExport(map[string]any{"artifact_ts": ts}); rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "no embedding model configured") {
+		t.Fatalf("missing embedding model status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// 4. Configure default embedding model and export end-to-end.
+	srv.cfgMu.Lock()
+	srv.cfg.RAG.DefaultEmbedding = "embed-model:latest"
+	srv.cfgMu.Unlock()
+
+	rr := doExport(map[string]any{"artifact_ts": ts})
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("export status = %d, want 201 (%s)", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Filename       string `json:"filename"`
+		Name           string `json:"name"`
+		Entries        int    `json:"entries"`
+		EmbeddingModel string `json:"embedding_model"`
+		Dimensions     int    `json:"dimensions"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response failed: %v", err)
+	}
+	if resp.Entries != 2 || resp.EmbeddingModel != "embed-model:latest" || resp.Dimensions != 2 || resp.Filename == "" {
+		t.Fatalf("unexpected export response: %+v", resp)
+	}
+
+	// 5. Verify exported .db file is valid and searchable via internal/rag.
+	ragDir, _ := srv.ragConfigSnapshot()
+	if _, statErr := os.Stat(filepath.Join(ragDir, resp.Filename)); statErr != nil {
+		t.Fatalf("exported .db missing: %v", statErr)
+	}
+	detail, err := rag.Get(ragDir, resp.Filename)
+	if err != nil {
+		t.Fatalf("rag.Get failed: %v", err)
+	}
+	if len(detail.Entries) != 2 || detail.Entries[0].Term != "Flux.2" {
+		t.Fatalf("unexpected exported entries: %+v", detail.Entries)
+	}
+	matches, err := rag.Search(context.Background(), ragDir, resp.Filename, detail.Meta, []float64{1, 0}, 2, 0.5)
+	if err != nil || len(matches) != 2 {
+		t.Fatalf("rag.Search failed: err=%v matches=%+v", err, matches)
+	}
+}

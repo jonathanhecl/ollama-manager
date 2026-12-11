@@ -1826,6 +1826,23 @@ function bindChatEvents() {
       } catch (err) {
         console.warn("Failed to send console log to server:", err);
       }
+      return;
+    }
+    if (e.origin === window.location.origin && e.data && e.data.type === "research-rag-exported") {
+      if (typeof chatRagFetchList === "function") {
+        void chatRagFetchList().then(() => {
+          if (typeof chatRagRenderSelection === "function") chatRagRenderSelection();
+        }).catch(() => { });
+      }
+      if (typeof currentView !== "undefined" && currentView === "rags" && typeof ragSubview === "function" && ragSubview() === "list" && typeof ragRefreshList === "function") {
+        void ragRefreshList();
+      }
+      if (typeof toast === "function" && typeof t === "function") {
+        toast(t("chat.research.rag_exported", {
+          n: e.data.entries || 0,
+          name: e.data.name || e.data.filename || "RAG",
+        }), "success");
+      }
     }
   });
 }

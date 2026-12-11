@@ -1912,6 +1912,23 @@ func toolUsageGuide(name string) string {
 			"  * 'query': string (keywords to search inside the saved source)\n" +
 			"  * 'offset': integer (rune offset, ignored when query is set)\n" +
 			"  * 'limit': integer (max runes to return, default 10000)"
+	case "research_save_concept":
+		return "\n\nCorrect usage of 'research_save_concept':\n" +
+			"- Description: Save or update a verified Concept Card in the in-research RAG after fetching primary sources.\n" +
+			"- Required Arguments:\n" +
+			"  * 'term': string (canonical term or concept name)\n" +
+			"  * 'definition': string (concise verified definition grounded in fetched sources)\n" +
+			"  * 'source_ids': integer[] (at least one FETCHED Source Ledger ID; snippet-only sources are rejected)\n" +
+			"- Optional Arguments:\n" +
+			"  * 'aliases': string[], 'category': string, 'facts': string[], 'distinctions': string[], 'corrected_prior': string, 'verified_by': string ('web_fetch' or 'exec' for code-only runs)"
+	case "research_lookup":
+		return "\n\nCorrect usage of 'research_lookup':\n" +
+			"- Description: Fast lookup across all verified Concept Cards and all fetched .research/sources/<id>.md texts.\n" +
+			"- Required Arguments:\n" +
+			"  * 'query': string (concept name, alias, technical identifier, or topic keywords)\n" +
+			"- Optional Arguments:\n" +
+			"  * 'scope': string ('all', 'concepts', or 'sources')\n" +
+			"  * 'limit': integer (1..12, default 6)"
 	case "finish_research":
 		return "\n\nCorrect usage of 'finish_research':\n" +
 			"- Required Arguments:\n" +

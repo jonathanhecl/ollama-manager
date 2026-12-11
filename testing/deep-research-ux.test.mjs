@@ -497,3 +497,53 @@ test("mobile artifact star toggles full-screen report vs chat+plan cleanly and r
   assert.equal(panel.hidden, false);
   assert.equal(splitter.hidden, false);
 });
+
+test("concept store tools and concepts_count pill are wired in app-svg.js and i18n.js", () => {
+  for (const key of [
+    "chat.tool.research_save_concept",
+    "chat.tool.research_lookup",
+    "chat.research.concepts",
+    "chat.research.rag_exported",
+  ]) {
+    assert.ok(i18nSrc.includes(`"${key}"`), `missing i18n key ${key}`);
+  }
+  assert.ok(svgSrc.includes("research_save_concept"));
+  assert.ok(svgSrc.includes("research_lookup"));
+
+  const sb = {
+    t: (k, vars = {}) => {
+      if (k === "chat.research.concepts") return `${vars.n} concepts`;
+      if (k === "chat.research.sources") return `${vars.n} sources`;
+      if (k === "chat.research.articles") return `${vars.n} articles`;
+      if (k === "chat.research.title") return `Deep Research · Goal #${vars.id}`;
+      return k;
+    },
+    escapeHtml: (s) => String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;"),
+    isResearchDockOpen: () => true,
+    formatMetaElapsed: (ms) => `${Math.round((Number(ms) || 0) / 1000)}s`,
+    Date,
+  };
+  vm.createContext(sb);
+  vm.runInContext(extractFunction(svgSrc, "renderResearchProgressCard"), sb);
+
+  const html = sb.renderResearchProgressCard({
+    goal_id: 1,
+    phase: "researching",
+    sources_count: 4,
+    concepts_count: 3,
+    articles_count: 1,
+    steps_done: 1,
+    steps_total: 2,
+    steps: [
+      { id: "s1", title: "Scout concepts", status: "done" },
+      { id: "s2", title: "Write chapter", status: "in_progress" },
+    ],
+  });
+  assert.ok(html.includes("4 sources"));
+  assert.ok(html.includes("3 concepts"));
+  assert.ok(html.includes("1 articles"));
+});

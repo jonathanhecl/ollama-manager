@@ -16,9 +16,11 @@ const agentModeSrc = fs.readFileSync(path.join(rootDir, "web", "app-agent_mode.j
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 
 function extractFunction(src, name) {
-  const sig = `function ${name}(`;
-  const start = src.indexOf(sig);
-  assert.notEqual(start, -1, `Could not find ${sig}`);
+  const asyncSig = `async function ${name}(`;
+  const syncSig = `function ${name}(`;
+  let start = src.indexOf(asyncSig);
+  if (start === -1) start = src.indexOf(syncSig);
+  assert.notEqual(start, -1, `Could not find ${syncSig}`);
   let parenDepth = 0;
   let paramEnd = src.indexOf("(", start);
   for (let i = paramEnd; i < src.length; i += 1) {
@@ -36,9 +38,23 @@ function extractFunction(src, name) {
   let inSingle = false;
   let inDouble = false;
   let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
   let escaped = false;
   for (let i = braceStart; i < src.length; i += 1) {
     const ch = src[i];
+    const next = src[i + 1];
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
     if (escaped) {
       escaped = false;
       continue;
@@ -46,6 +62,18 @@ function extractFunction(src, name) {
     if (ch === "\\" && (inSingle || inDouble || inTemplate)) {
       escaped = true;
       continue;
+    }
+    if (!inSingle && !inDouble && !inTemplate) {
+      if (ch === "/" && next === "/") {
+        inLineComment = true;
+        i += 1;
+        continue;
+      }
+      if (ch === "/" && next === "*") {
+        inBlockComment = true;
+        i += 1;
+        continue;
+      }
     }
     if (inSingle) {
       if (ch === "'") inSingle = false;
@@ -84,6 +112,7 @@ function buildSessionsHarness() {
   const sandbox = {
     chatSessions: new Map([["s1", { id: "s1", model: "m1", status: "running" }]]),
     chatSessionId: "s1",
+    chatSessionStopping: false,
     chatSessionRun: { raw: "", turnStartedAt: 1000, modelName: "m1" },
     chatSessionRunPending: false,
     chatSessionResetting: false,
@@ -548,4 +577,128 @@ test("concept store tools and concepts_count pill are wired in app-svg.js and i1
   assert.ok(html.includes("4 sources"));
   assert.ok(html.includes("3 concepts"));
   assert.ok(html.includes("1 articles"));
+});
+
+test("stopped progress state, stale openChatSession race guard, and showChatView session guard", async () => {
+  const sb = buildSessionsHarness();
+  sb.chatMessages[1].streaming = false;
+  sb.chatMessages[1].researchProgress = { phase: "researching", activity: "Thinking..." };
+
+  sb.handleChatSessionStreamEvent("cancelled", { data: "{}" });
+  assert.equal(sb.chatMessages[1].stopped, true);
+  assert.equal(sb.chatMessages[1].researchProgress.phase, "stopped");
+
+  const cardSb = {
+    t: (k) => (k === "chat.research.phase.stopped" ? "Stopped" : k),
+    escapeHtml: (s) => String(s ?? ""),
+    isResearchDockOpen: (p) => p !== "completed" && p !== "stopped",
+    formatMetaElapsed: (ms) => `${Math.round((Number(ms) || 0) / 1000)}s`,
+    Date,
+  };
+  vm.createContext(cardSb);
+  vm.runInContext(extractFunction(svgSrc, "renderResearchProgressCard"), cardSb);
+  const stoppedHtml = cardSb.renderResearchProgressCard({
+    goal_id: 1,
+    phase: "stopped",
+    steps_done: 1,
+    steps_total: 3,
+    elapsed_ms: 4000,
+    _receivedAt: 99999,
+  });
+  assert.ok(stoppedHtml.includes("chat-research-card--stopped"));
+  assert.ok(stoppedHtml.includes(">Stopped<"));
+  assert.ok(stoppedHtml.includes('data-research-received="0"'));
+  assert.ok(!stoppedHtml.includes("chat-research-activity"));
+
+  // openChatSession must close the previous SSE stream before fetching and ignore stale replies.
+  const resolvers = new Map();
+  let closeBeforeFetch = false;
+  let fetchCount = 0;
+  let activeStreamClosed = false;
+  const openSb = {
+    chatSessionId: "prev",
+    chatSessionStream: { close() { activeStreamClosed = true; } },
+    chatSessionStopping: true,
+    chatSessionRun: null,
+    chatSessionRunPending: false,
+    chatSessionResetting: false,
+    chatStreamLock: false,
+    activeStreamMessage: null,
+    chatSessions: new Map(),
+    currentView: "chat",
+    closeChatSessionStream() {
+      if (openSb.chatSessionStream) {
+        openSb.chatSessionStream.close();
+        openSb.chatSessionStream = null;
+      }
+    },
+    api(path) {
+      fetchCount += 1;
+      if (fetchCount === 1 && openSb.chatSessionStream === null && activeStreamClosed) {
+        closeBeforeFetch = true;
+      }
+      return new Promise((resolve) => {
+        resolvers.set(path, resolve);
+      });
+    },
+    loadChatSessions: async () => {},
+    settleSessionRun: () => {},
+    updateStreamBar: () => {},
+    updateChatSendEnabled: () => {},
+    applySessionTranscript: () => {},
+    mergeSessionSummary: (d) => { openSb.chatSessions.set(d.id, d); },
+    openChatSessionStream: () => {},
+    markChatSessionSeen: () => {},
+    renderSessionList: () => {},
+    renderSessionBadges: () => {},
+    saveActiveChatSession: () => {},
+    showChatView: () => {},
+    toast: () => {},
+    t: (k) => k,
+    encodeURIComponent,
+    Promise,
+  };
+  vm.createContext(openSb);
+  vm.runInContext(`let openChatSessionSeq = 0;\n${extractFunction(sessionsSrc, "openChatSession")}`, openSb);
+  const p1 = openSb.openChatSession("s1");
+  const p2 = openSb.openChatSession("s2");
+  resolvers.get("/api/chat/sessions/s2")({ id: "s2", model: "m2", status: "idle", seq: 2, messages: [] });
+  await p2;
+  resolvers.get("/api/chat/sessions/s1")({ id: "s1", model: "m1", status: "idle", seq: 1, messages: [] });
+  await p1;
+  assert.equal(closeBeforeFetch, true, "expected SSE closed before fetching next session");
+  assert.equal(openSb.chatSessionId, "s2", "expected stale s1 response to be ignored");
+
+  // showChatView must NOT call applyChatDefaultsForModel when a persistent session is active.
+  let applyDefaultsCalled = 0;
+  const chatSrc = fs.readFileSync(path.join(rootDir, "web", "app-chat.js"), "utf8");
+  const viewSb = {
+    $: (id) => (id === "chat-view"
+      ? { classList: { remove: () => {}, contains: () => false }, hidden: false }
+      : { classList: { add: () => {}, remove: () => {} }, hidden: false, value: "m1", focus: () => {} }),
+    currentView: "models",
+    chatMessages: [{ id: "u1", role: "user", content: "hi" }],
+    chatSessionId: "s1",
+    activeName: null,
+    window: { location: { pathname: "/" } },
+    document: { querySelectorAll: () => [] },
+    hideAllMainViews: () => {},
+    updateChatSessionChrome: () => {},
+    syncChatPanels: () => {},
+    syncChatModelOptions: () => {},
+    updateChatCapabilityUI: () => {},
+    chatRagValidateSelection: () => {},
+    updateChatContextMeter: () => {},
+    updateChatSendEnabled: () => {},
+    applyChatDefaultsForModel() { applyDefaultsCalled += 1; },
+    syncChatModelScope: () => {},
+    markChatSessionSeen: () => {},
+    setTimeout: () => {},
+    toast: () => {},
+    t: (k) => k,
+  };
+  vm.createContext(viewSb);
+  vm.runInContext(extractFunction(chatSrc, "showChatView"), viewSb);
+  viewSb.showChatView();
+  assert.equal(applyDefaultsCalled, 0, "expected showChatView not to overwrite active session settings");
 });

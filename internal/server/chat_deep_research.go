@@ -48,7 +48,10 @@ var (
 	deepResearchMaxConsecutiveStalls          = 4
 	deepResearchMaxConsecutiveToolParseErrors = 5
 	deepResearchToolParseRetryDelay           = 250 * time.Millisecond
+	deepResearchMaxThinkingRunesPerRound      = 24000
+	deepResearchMaxConsecutiveLoops           = 3
 	errDeepResearchStreamStall                = errors.New("model stream stalled")
+	errDeepResearchThinkingLoop               = errors.New("model entered repetitive thinking loop")
 )
 
 type deepResearchProfile struct {
@@ -1640,7 +1643,9 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	}
 
 	if artifactDir == "" {
-		digest := s.artifactModelDigest(ctx, body.Model)
+		digestCtx, cancelDigest := context.WithTimeout(ctx, 10*time.Second)
+		digest := s.artifactModelDigest(digestCtx, body.Model)
+		cancelDigest()
 		if digest == "" {
 			digest = cleanModelName(body.Model)
 		}
@@ -1720,6 +1725,21 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 	}()
 
+	emitProgress := func(phase string, round int, activity string) {
+		var roundElapsed int64
+		if round > 0 {
+			roundElapsed = time.Since(startedAt).Milliseconds()
+		}
+		if rp := buildResearchProgressPayload(activeGoal(), state, profile, phase, round, activity, goalElapsedMs(), roundElapsed); rp != nil {
+			send("research_progress", rp)
+		}
+	}
+	emitStoppedProgress := func(roundNum int) {
+		if rp := buildResearchProgressPayload(activeGoal(), state, profile, "stopped", roundNum, "Stopped", goalElapsedMs(), 0); rp != nil {
+			send("research_progress", rp)
+		}
+	}
+
 	artifactLoaded := false
 	if info, err := os.Stat(filepath.Join(artifactDir, "index.html")); err == nil && !info.IsDir() {
 		artifactLoaded = true
@@ -1730,6 +1750,9 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			"workspace_only": true,
 		})
 	}
+	// Emit the initial planning dock immediately so the UI shows Goal progress
+	// before metadata/MCP/brief lookups run.
+	emitProgress(inferResearchPhase(activeGoal(), state, false), 0, "Preparing research workspace...")
 
 	// Prepare system prompt and user messages cleanly.
 	var customSystem string
@@ -1747,7 +1770,19 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 	}
 
-	hasVision := s.sessionModelCaps(ctx, body.Model).HasVision
+	isExternal := s.externalModels != nil && s.externalModels.IsExternal(body.Model)
+	hasVision := false
+	modelMaxCtx := 0
+	if isExternal {
+		hasVision = s.sessionModelCaps(ctx, body.Model).HasVision
+		if rec, ok := s.externalModels.Get(body.Model); ok && rec.ContextLength > 0 {
+			modelMaxCtx = int(rec.ContextLength)
+		}
+	} else if show, showErr := s.showOllamaModelBounded(ctx, body.Model, 15*time.Second); showErr == nil && show != nil {
+		caps := withoutProjectorCaps(show.Capabilities, len(show.ProjectorInfo) > 0, show.Details.Format)
+		hasVision = sessionInfoFromCapabilities(caps).HasVision
+		modelMaxCtx = int(extractContextLength(show))
+	}
 	comfyOn := s.comfyToolEnabled(body)
 	ragOn := s.ragAgentEnabled(ctx, body)
 	skills := s.selectedSkillsForChat(body)
@@ -1796,17 +1831,6 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	}
 
 	body.Options = cloneOptionsMap(body.Options)
-	isExternal := s.externalModels != nil && s.externalModels.IsExternal(body.Model)
-	modelMaxCtx := 0
-	if isExternal {
-		if rec, ok := s.externalModels.Get(body.Model); ok && rec.ContextLength > 0 {
-			modelMaxCtx = int(rec.ContextLength)
-		}
-	} else if s.ollama != nil {
-		if show, err := s.ollama.Show(ctx, body.Model); err == nil && show != nil {
-			modelMaxCtx = int(extractContextLength(show))
-		}
-	}
 
 	compactToolsMode := false
 	activeSysPrompt := baseSysPrompt
@@ -1834,7 +1858,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	}
 
 	roundStartedAt := startedAt
-	emitProgress := func(phase string, round int, activity string) {
+	emitProgress = func(phase string, round int, activity string) {
 		var roundElapsed int64
 		if round > 0 {
 			roundElapsed = time.Since(roundStartedAt).Milliseconds()
@@ -1855,7 +1879,14 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 	}
 
-	modelNumCtx := s.resolveDeepResearchNumCtx(ctx, body)
+	modelNumCtx := int(numFromAny(body.Options["num_ctx"]))
+	if modelNumCtx <= 0 {
+		if modelMaxCtx > 0 {
+			modelNumCtx = modelMaxCtx
+		} else {
+			modelNumCtx = s.resolveDeepResearchNumCtx(ctx, body)
+		}
+	}
 	maxWorkingChars, _ := computeDeepResearchWorkingBudget(modelNumCtx)
 	if !resumedGoal && len(filteredMessages) > 1 && estimateDeepResearchRequestTokens(msgs, initTools) > modelNumCtx*75/100 {
 		msgs = []ollama.ChatMessage{
@@ -1864,13 +1895,12 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 	}
 
-	emitProgress(inferResearchPhase(activeGoal(), state, false), 0, "Preparing research workspace...")
-
 	accComp := 0
 	var accEvalNS int64
 	researchCompleted := false
 	consecutiveNoToolRounds := 0
 	consecutiveStreamStalls := 0
+	consecutiveThinkingLoops := 0
 	consecutiveCtxOverflows := 0
 	consecutiveToolParseErrors := 0
 	consecutiveWebOnlyRounds := 0
@@ -1996,6 +2026,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	for round := 0; ; round++ {
 		if ctx.Err() != nil {
 			log.Printf("[deep-research] context cancelled at round %d", round)
+			emitStoppedProgress(round + 1)
 			return
 		}
 		roundStartedAt = time.Now()
@@ -2043,12 +2074,26 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				reqOptions["temperature"] = floorTemp
 			}
 		}
+		if consecutiveThinkingLoops > 0 {
+			minRepeatPenalty := 1.15
+			if consecutiveThinkingLoops >= 2 {
+				minRepeatPenalty = 1.20
+			}
+			if _, hasRP := reqOptions["repeat_penalty"]; !hasRP || numFromAny(reqOptions["repeat_penalty"]) < minRepeatPenalty {
+				reqOptions["repeat_penalty"] = minRepeatPenalty
+			}
+		}
+		reqThink := body.Think
+		if consecutiveThinkingLoops >= 2 && reqThink != nil && *reqThink != "off" {
+			lowThink := ollama.ThinkLevel("low")
+			reqThink = &lowThink
+		}
 
 		req := ollama.ChatRequest{
 			Model:    body.Model,
 			Messages: msgs,
 			Stream:   true,
-			Think:    body.Think,
+			Think:    reqThink,
 			Options:  reqOptions,
 			Tools:    tools,
 		}
@@ -2058,7 +2103,11 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		acc.Role = "assistant"
 		sentTools := make(map[int]*toolSentState)
 		firstChunkNotified := false
-		stopWaitHB := startPrefillWaitHeartbeat(ctx, func(d time.Duration) {
+		roundCtx, roundCancel := context.WithCancel(ctx)
+		var loopReason string
+		var loopTripped atomic.Bool
+		lastLoopCheckRunes := 0
+		stopWaitHB := startPrefillWaitHeartbeat(roundCtx, func(d time.Duration) {
 			if baseWaitRP == nil {
 				return
 			}
@@ -2069,7 +2118,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			send("research_progress", &rpCopy)
 		})
 
-		err := s.chatWithModelWithRetry(ctx, req, func(ev ollama.ChatChunk) error {
+		err := s.chatWithModelWithRetry(roundCtx, req, func(ev ollama.ChatChunk) error {
 			last = ev
 			m := ev.Message
 			if !firstChunkNotified && (m.Thinking != "" || m.Content != "" || len(m.ToolCalls) > 0) {
@@ -2192,13 +2241,47 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				}
 			}
 			send("chunk", ev)
+			if len(acc.ToolCalls) == 0 {
+				curLen := len(acc.Thinking) + len(acc.Content)
+				if curLen-lastLoopCheckRunes >= 256 {
+					lastLoopCheckRunes = curLen
+					if reason, looped := detectDegenerateThinkingLoop(acc.Thinking, acc.Content); looped {
+						loopReason = reason
+						loopTripped.Store(true)
+						roundCancel()
+						return errDeepResearchThinkingLoop
+					}
+				}
+			}
 			return nil
 		})
 		stopWaitHB()
+		roundCancel()
 		if err != nil {
 			if ctx.Err() != nil {
 				log.Printf("[deep-research] context cancelled during round %d (%v)", round+1, ctx.Err())
+				emitStoppedProgress(round + 1)
 				return
+			}
+			if (loopTripped.Load() || errors.Is(err, errDeepResearchThinkingLoop)) && ctx.Err() == nil {
+				consecutiveThinkingLoops++
+				if consecutiveThinkingLoops >= deepResearchMaxConsecutiveLoops {
+					doneSteps, totalSteps := countResearchStepProgress(activeGoal())
+					errMsg := fmt.Sprintf("deep research stopped: model entered a repetitive thinking loop %d consecutive times (%s) with Goal #%d unfinished (%d/%d steps completed). Resume the session to continue from the saved state.",
+						consecutiveThinkingLoops, loopReason, activeGoal().ID, doneSteps, totalSteps)
+					log.Printf("[deep-research] %s", errMsg)
+					if rp := buildResearchProgressPayload(activeGoal(), state, profile, "stopped", round+1, "Stopped — thinking loop", goalElapsedMs(), 0); rp != nil {
+						send("research_progress", rp)
+					}
+					send("error", map[string]any{"error": errMsg})
+					return
+				}
+				log.Printf("[deep-research] thinking loop detected at round %d (%d/%d): %s; resetting context and retrying",
+					round+1, consecutiveThinkingLoops, deepResearchMaxConsecutiveLoops, loopReason)
+				emitProgress(curPhase, round+1, fmt.Sprintf("Thinking loop detected — resetting context (%d/%d)...", consecutiveThinkingLoops, deepResearchMaxConsecutiveLoops))
+				lastFailureNote = "Previous turn entered a repetitive thinking loop without calling a tool (" + loopReason + "). Keep thinking VERY brief (2-4 short sentences), never repeat phrases, and emit ONE concrete tool call immediately."
+				msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "thinking_loop", lastFailureNote)
+				continue
 			}
 			if isPromptTooLongError(err) && ctx.Err() == nil {
 				consecutiveCtxOverflows++
@@ -2297,6 +2380,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 					select {
 					case <-ctx.Done():
 						timer.Stop()
+						emitStoppedProgress(round + 1)
 						return
 					case <-timer.C:
 					}
@@ -2307,6 +2391,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			return
 		}
 		consecutiveStreamStalls = 0
+		consecutiveThinkingLoops = 0
 		consecutiveCtxOverflows = 0
 		consecutiveToolParseErrors = 0
 		if acc.Role == "" {
@@ -2418,6 +2503,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		for tcIdx, tc := range assistant.ToolCalls {
 			if ctx.Err() != nil {
 				log.Printf("[deep-research] context cancelled before tool %q at round %d", tc.Function.Name, round+1)
+				emitStoppedProgress(round + 1)
 				return
 			}
 			n := tc.Function.Name
@@ -2592,6 +2678,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 
 			if ctx.Err() != nil {
 				log.Printf("[deep-research] context cancelled during tool %q at round %d", n, round+1)
+				emitStoppedProgress(round + 1)
 				return
 			}
 			if toolErr != nil {
@@ -2889,7 +2976,7 @@ func (s *Server) chatWithModelWithRetry(ctx context.Context, req ollama.ChatRequ
 			return nil
 		}
 		lastErr = err
-		if ctx.Err() != nil || chunkSeen || errors.Is(err, errDeepResearchStreamStall) || isPromptTooLongError(err) || isOllamaToolParseError(err) || attempt >= len(deepResearchRetryDelays) {
+		if ctx.Err() != nil || chunkSeen || errors.Is(err, errDeepResearchStreamStall) || errors.Is(err, errDeepResearchThinkingLoop) || isPromptTooLongError(err) || isOllamaToolParseError(err) || attempt >= len(deepResearchRetryDelays) {
 			return err
 		}
 		delay := deepResearchRetryDelays[attempt]
@@ -4523,6 +4610,102 @@ func recordDeepResearchExperiment(artifactDir string, state *researchState, goal
 	return true
 }
 
+func (s *Server) showOllamaModelBounded(ctx context.Context, model string, timeout time.Duration) (*ollama.ShowResponse, error) {
+	if s.ollama == nil || strings.TrimSpace(model) == "" {
+		return nil, errors.New("ollama client or model unavailable")
+	}
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	showCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return s.ollama.Show(showCtx, model)
+}
+
+func hasContiguousRuneRepeat(runes []rune, minPeriod, maxPeriod, minRepeats int) bool {
+	n := len(runes)
+	for period := minPeriod; period <= maxPeriod && period*minRepeats <= n; period++ {
+		tailStart := n - period
+		matched := true
+		for rep := 1; rep < minRepeats; rep++ {
+			cmpStart := n - (rep+1)*period
+			for j := 0; j < period; j++ {
+				if runes[cmpStart+j] != runes[tailStart+j] {
+					matched = false
+					break
+				}
+			}
+			if !matched {
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func checkRepetitiveLoopText(text string, minRunes int) (string, bool) {
+	runes := []rune(text)
+	if len(runes) < minRunes {
+		return "", false
+	}
+	winStart := len(runes) - 3200
+	if winStart < 0 {
+		winStart = 0
+	}
+	window := string(runes[winStart:])
+
+	counts := make(map[string]int)
+	for _, line := range strings.Split(strings.ReplaceAll(window, "\r\n", "\n"), "\n") {
+		norm := strings.ToLower(strings.Join(strings.Fields(line), " "))
+		if utf8.RuneCountInString(norm) >= 24 {
+			counts[norm]++
+			if counts[norm] >= 6 {
+				return "repeated reasoning/output phrase loop", true
+			}
+		}
+		for _, sep := range []string{". ", "? ", "! "} {
+			if !strings.Contains(line, sep) {
+				continue
+			}
+			for _, part := range strings.Split(line, sep) {
+				pnorm := strings.ToLower(strings.Join(strings.Fields(part), " "))
+				if utf8.RuneCountInString(pnorm) >= 24 {
+					counts[pnorm]++
+					if counts[pnorm] >= 6 {
+						return "repeated reasoning/output phrase loop", true
+					}
+				}
+			}
+		}
+	}
+
+	tailStart := len(runes) - 1200
+	if tailStart < 0 {
+		tailStart = 0
+	}
+	tailNorm := strings.ToLower(strings.Join(strings.Fields(string(runes[tailStart:])), " "))
+	if tailRunes := []rune(tailNorm); len(tailRunes) >= 96 && hasContiguousRuneRepeat(tailRunes, 24, 200, 4) {
+		return "contiguous repetitive token loop", true
+	}
+	return "", false
+}
+
+func detectDegenerateThinkingLoop(thinking, content string) (string, bool) {
+	if utf8.RuneCountInString(thinking) > deepResearchMaxThinkingRunesPerRound && strings.TrimSpace(content) == "" {
+		return "runaway thinking without emitting a tool call or response", true
+	}
+	if reason, looped := checkRepetitiveLoopText(thinking, 1000); looped {
+		return reason, true
+	}
+	if reason, looped := checkRepetitiveLoopText(content, 1600); looped {
+		return reason, true
+	}
+	return "", false
+}
+
 func (s *Server) resolveDeepResearchNumCtx(ctx context.Context, body chatRequestBody) int {
 	if body.Options != nil {
 		if n := int(numFromAny(body.Options["num_ctx"])); n > 0 {
@@ -4535,7 +4718,7 @@ func (s *Server) resolveDeepResearchNumCtx(ctx context.Context, body chatRequest
 		}
 	}
 	if s.ollama != nil && (s.externalModels == nil || !s.externalModels.IsExternal(body.Model)) {
-		if show, err := s.ollama.Show(ctx, body.Model); err == nil && show != nil {
+		if show, err := s.showOllamaModelBounded(ctx, body.Model, 15*time.Second); err == nil && show != nil {
 			if n := int(extractContextLength(show)); n > 0 {
 				return n
 			}

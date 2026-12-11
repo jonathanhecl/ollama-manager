@@ -590,9 +590,9 @@ func (s *Server) handleChatSessionSend(w http.ResponseWriter, r *http.Request) {
 		}
 		queueID = qid
 	}
-	// Sending a message counts as wanting the queue to move: a queue paused by
-	// Stop picks up where it left off, with the new message at the end.
-	s.chatSessions.Resume(id)
+	// Sending a message counts as wanting the queue to move: clear any Stop pause
+	// before dispatching so only this turn is queued without creating a duplicate closure.
+	s.chatSessions.Unpause(id)
 	s.dispatchSessionTurn(id)
 	sum := s.chatSessions.Summary(id)
 	if sum == nil {

@@ -3748,7 +3748,7 @@ let chatResearchStepsOpen = null;
 
 function isResearchDockOpen(phase) {
   if (chatResearchStepsOpen !== null) return Boolean(chatResearchStepsOpen);
-  if (phase === "completed") return false;
+  if (phase === "completed" || phase === "stopped") return false;
   const isCompact = typeof window !== "undefined" && Number(window.innerWidth) > 0 && window.innerWidth <= 900;
   return !isCompact;
 }
@@ -3766,12 +3766,13 @@ function latestChatResearchProgress() {
 function renderResearchProgressCard(rp) {
   if (!rp) return "";
   const phase = String(rp.phase || "planning");
+  const isTerminal = phase === "completed" || phase === "stopped";
   const phaseKey = `chat.research.phase.${phase}`;
   const phaseLabel = t(phaseKey) !== phaseKey ? t(phaseKey) : phase;
   const total = Math.max(0, Number(rp.steps_total) || 0);
   const done = Math.max(0, Number(rp.steps_done) || 0);
   const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : (phase === "completed" ? 100 : 10);
-  const recvAt = phase !== "completed" && rp._receivedAt ? Number(rp._receivedAt) : 0;
+  const recvAt = !isTerminal && rp._receivedAt ? Number(rp._receivedAt) : 0;
   const roundNum = Number(rp.round) || 0;
   const roundMs = Number(rp.round_elapsed_ms) || 0;
   const totalMs = Number(rp.elapsed_ms) || 0;
@@ -3807,7 +3808,7 @@ function renderResearchProgressCard(rp) {
     if (Number(rp.concepts_count) > 0) compactParts.push(`<span>${escapeHtml(t("chat.research.concepts", { n: rp.concepts_count }))}</span>`);
     if (Number(rp.articles_count) > 0) compactParts.push(`<span>${escapeHtml(t("chat.research.articles", { n: rp.articles_count }))}</span>`);
     if (Number(rp.experiments_count) > 0) compactParts.push(`<span>${escapeHtml(t("chat.research.experiments", { n: rp.experiments_count }))}</span>`);
-    if (phase !== "completed") {
+    if (!isTerminal) {
       const snippetRaw = String(rp.activity || rp.current_step || "").trim();
       if (snippetRaw) {
         const snippet = snippetRaw.length > 72 ? `${snippetRaw.slice(0, 69)}...` : snippetRaw;
@@ -3817,10 +3818,10 @@ function renderResearchProgressCard(rp) {
   }
   const compactLineHtml = compactParts.join(" · ");
 
-  const currentStepHtml = rp.current_step && phase !== "completed"
+  const currentStepHtml = rp.current_step && !isTerminal
     ? `<div class="chat-research-current-step">▸ ${escapeHtml(rp.current_step)}</div>`
     : "";
-  const activityHtml = rp.activity && phase !== "completed"
+  const activityHtml = rp.activity && !isTerminal
     ? `<div class="chat-research-activity"><span class="chat-research-activity-dot" aria-hidden="true"></span><span>${escapeHtml(rp.activity)}</span></div>`
     : "";
   const stepsList = Array.isArray(rp.steps) ? rp.steps : [];
@@ -5621,9 +5622,9 @@ function updateStreamBar() {
       const bits = [];
       if (Number(rp.round) > 0) bits.push(`R${rp.round}`);
       if (Number(rp.steps_total) > 0) bits.push(`${Math.max(0, Number(rp.steps_done) || 0)}/${rp.steps_total}`);
-      const liveTotalMs = (Number(rp.elapsed_ms) || 0) + (rp._receivedAt && rp.phase !== "completed" ? Math.max(0, Date.now() - rp._receivedAt) : 0);
+      const liveTotalMs = (Number(rp.elapsed_ms) || 0) + (rp._receivedAt && rp.phase !== "completed" && rp.phase !== "stopped" ? Math.max(0, Date.now() - rp._receivedAt) : 0);
       if (liveTotalMs > 0) bits.push(t("chat.research.total_time", { time: formatMetaElapsed(liveTotalMs) }));
-      if (rp.activity && rp.phase !== "completed") {
+      if (rp.activity && rp.phase !== "completed" && rp.phase !== "stopped") {
         const act = String(rp.activity).trim();
         bits.push(act.length > 44 ? `${act.slice(0, 41)}...` : act);
       }
@@ -5640,7 +5641,9 @@ function updateStreamBar() {
     }
   }
   if (btn) {
-    btn.disabled = !chatStreamLock;
+    const stopping = typeof chatSessionStopping !== "undefined" && chatSessionStopping;
+    btn.disabled = !chatStreamLock || stopping;
+    btn.textContent = stopping ? (t("chat.stopping") || "Stopping…") : t("chat.stop");
     btn.title = t("chat.stop_hint");
   }
   const sendBtn = $("chat-send-btn");

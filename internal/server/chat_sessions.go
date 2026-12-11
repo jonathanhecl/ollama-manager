@@ -690,6 +690,13 @@ func (st *chatSessionStore) Cancel(id string) bool {
 		st.mu.Lock()
 		if msg := pendingMessageLocked(sess); msg != nil {
 			msg.Pending = false
+			if msg.DoneReason == "" {
+				msg.DoneReason = "aborted"
+			}
+			if msg.ResearchProgress != nil && msg.ResearchProgress.Phase != "completed" {
+				msg.ResearchProgress.Phase = "stopped"
+				msg.ResearchProgress.Activity = "Stopped"
+			}
 		}
 		sess.Status = chatSessionCancelled
 		sess.Error = ""
@@ -698,6 +705,7 @@ func (st *chatSessionStore) Cancel(id string) bool {
 		sum := summaryOf(sess)
 		st.mu.Unlock()
 		st.broadcast(ChatSessionEvent{Kind: chatSessionUpdate, Session: &sum})
+		st.broadcast(ChatSessionEvent{Kind: chatSessionEventStream, ID: id, Event: "cancelled"})
 		return true
 	}
 	return running
@@ -886,11 +894,27 @@ func (st *chatSessionStore) Start(id string, run func()) {
 	go run()
 }
 
+// Unpause clears an explicit Stop pause without starting a duplicate run.
+func (st *chatSessionStore) Unpause(id string) {
+	st.mu.Lock()
+	st.paused[id] = false
+	st.mu.Unlock()
+}
+
 // bindRunning records the cancel func of a turn that just claimed a slot.
+// If the session was already cancelled, reset, or removed before bindRunning
+// executed, cancel is invoked immediately so an early Stop cannot be missed.
 func (st *chatSessionStore) bindRunning(id string, cancel context.CancelFunc) {
 	st.mu.Lock()
-	st.running[id] = cancel
+	sess := st.sessions[id]
+	alreadyAborted := sess == nil || sess.Cancelled || sess.ResetPending
+	if sess != nil {
+		st.running[id] = cancel
+	}
 	st.mu.Unlock()
+	if alreadyAborted && cancel != nil {
+		cancel()
+	}
 }
 
 // Resume starts the next parked turn after an explicit Stop paused the queue.
@@ -901,15 +925,18 @@ func (st *chatSessionStore) Resume(id string) {
 		st.mu.Unlock()
 		return
 	}
-	st.startNextLocked(id)
+	queuedSum := st.startNextLocked(id)
 	st.mu.Unlock()
+	if queuedSum != nil {
+		st.broadcast(ChatSessionEvent{Kind: chatSessionUpdate, Session: queuedSum})
+	}
 }
 
 // startNextLocked pops the next parked turn and starts it, respecting the global
 // concurrency limit. Callers must hold st.mu and must have checked the session is
 // not running and not paused. When no parked run is left (for example a queue
 // restored after a restart) it rebuilds one from the default runner.
-func (st *chatSessionStore) startNextLocked(id string) {
+func (st *chatSessionStore) startNextLocked(id string) *SessionSummary {
 	var next func()
 	if len(st.pending[id]) > 0 {
 		next = st.pending[id][0]
@@ -923,14 +950,23 @@ func (st *chatSessionStore) startNextLocked(id string) {
 		}
 	}
 	if next == nil {
-		return
+		return nil
 	}
 	if len(st.running) >= maxConcurrentChatSessions {
 		st.queue = append(st.queue, queuedTurn{id: id, start: next})
-		return
+		if sess := st.sessions[id]; sess != nil && sess.Status != chatSessionRunning {
+			sess.Status = chatSessionQueued
+			sess.QueuedAt = time.Now()
+			sess.UpdatedAt = sess.QueuedAt
+			st.saveLocked(sess)
+			sum := summaryOf(sess)
+			return &sum
+		}
+		return nil
 	}
 	st.running[id] = nil
 	go next()
+	return nil
 }
 
 // hasQueuedWorkLocked reports whether a session has a turn ready to run, either
@@ -958,8 +994,11 @@ func (st *chatSessionStore) releaseRunning(id string) {
 		return
 	}
 	if st.hasQueuedWorkLocked(id) {
-		st.startNextLocked(id)
+		queuedSum := st.startNextLocked(id)
 		st.mu.Unlock()
+		if queuedSum != nil {
+			st.broadcast(ChatSessionEvent{Kind: chatSessionUpdate, Session: queuedSum})
+		}
 		return
 	}
 	st.mu.Unlock()
@@ -988,7 +1027,7 @@ func (st *chatSessionStore) pump() {
 		}
 		st.running[next.id] = nil
 		st.mu.Unlock()
-		next.start()
+		go next.start()
 	}
 }
 

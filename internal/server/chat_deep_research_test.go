@@ -4080,3 +4080,256 @@ func TestResearchPlanAcceptsOptionalBrief(t *testing.T) {
 		t.Fatalf("expected research_plan to populate Goal.Brief, got %+v", goal.Brief)
 	}
 }
+
+func TestDetectDegenerateThinkingLoop(t *testing.T) {
+	normal := strings.Repeat("Inspecting architecture documentation for model quantization and memory layout details. ", 5)
+	if reason, looped := detectDegenerateThinkingLoop(normal, ""); looped {
+		t.Fatalf("did not expect normal thinking to trip loop detector: %q", reason)
+	}
+
+	repeatedPhrase := strings.Repeat("Wait let me re-verify the exact architecture parameter before calling tools.\n", 18)
+	if reason, looped := detectDegenerateThinkingLoop(repeatedPhrase, ""); !looped || reason == "" {
+		t.Fatalf("expected repeated reasoning phrase to trip loop detector, got looped=%t reason=%q", looped, reason)
+	}
+
+	// No punctuation or newlines: repeated 26-rune pattern without separators.
+	contiguous := strings.Repeat("recheck previous hypothesis ", 50)
+	if reason, looped := detectDegenerateThinkingLoop(contiguous, ""); !looped {
+		t.Fatalf("expected contiguous repetition without newlines/punctuation to trip detector, got looped=%t reason=%q", looped, reason)
+	}
+
+	origBudget := deepResearchMaxThinkingRunesPerRound
+	deepResearchMaxThinkingRunesPerRound = 200
+	t.Cleanup(func() {
+		deepResearchMaxThinkingRunesPerRound = origBudget
+	})
+	var unique strings.Builder
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&unique, "step-%d ", i)
+	}
+	if reason, looped := detectDegenerateThinkingLoop(unique.String(), ""); !looped {
+		t.Fatalf("expected runaway thinking above rune budget to trip detector, got looped=%t reason=%q", looped, reason)
+	}
+}
+
+func TestDeepResearchThinkingLoopRecoveryAndStopProgress(t *testing.T) {
+	t.Run("thinking_loop_interrupt_and_recovery", func(t *testing.T) {
+		var mu sync.Mutex
+		var reqCount int
+		var sawLoopCheckpoint bool
+		var retryRepeatPenalty float64
+
+		ollSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/tags":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"models": []map[string]any{{"name": "think-loop:latest", "model": "think-loop:latest", "digest": "sha256:loopdig"}},
+				})
+			case "/api/show":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"capabilities": []string{"completion", "tools", "thinking"},
+					"model_info":   map[string]any{"qwen3.context_length": 32768},
+				})
+			case "/api/chat":
+				var body ollama.ChatRequest
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				reqCount++
+				cur := reqCount
+				mu.Unlock()
+
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				flusher, _ := w.(http.Flusher)
+
+				if cur == 1 {
+					// Stream enough repeated thinking to trip the live detector, then block until interrupted.
+					for i := 0; i < 20; i++ {
+						chunk, _ := json.Marshal(ollama.ChatChunk{
+							Model: body.Model,
+							Message: ollama.ChatMessage{
+								Role:     "assistant",
+								Thinking: "Wait let me double check the exact user requirement again carefully.\n",
+							},
+						})
+						fmt.Fprintf(w, "%s\n", chunk)
+						if flusher != nil {
+							flusher.Flush()
+						}
+					}
+					select {
+					case <-r.Context().Done():
+						return
+					case <-time.After(10 * time.Second):
+						return
+					}
+				}
+
+				if cur == 2 {
+					mu.Lock()
+					for _, m := range body.Messages {
+						if strings.Contains(m.Content, "reason=thinking_loop") {
+							sawLoopCheckpoint = true
+						}
+					}
+					if body.Options != nil {
+						if rp, ok := body.Options["repeat_penalty"].(float64); ok {
+							retryRepeatPenalty = rp
+						}
+					}
+					mu.Unlock()
+				}
+
+				// Return a clean tool call followed by done, then cancel once recovery is verified.
+				planArgs, _ := json.Marshal(map[string]any{
+					"portal_title": "Loop Recovery Check",
+					"steps": []map[string]any{
+						{"id": "s1", "title": "Inspect core architecture", "kind": "research", "status": "in_progress"},
+					},
+				})
+				tc := ollama.ToolCall{Type: "function"}
+				tc.Function.Name = "research_plan"
+				tc.Function.Arguments = planArgs
+				doneChunk, _ := json.Marshal(ollama.ChatChunk{
+					Model:      body.Model,
+					Message:    ollama.ChatMessage{Role: "assistant", ToolCalls: []ollama.ToolCall{tc}},
+					Done:       true,
+					DoneReason: "stop",
+				})
+				fmt.Fprintf(w, "%s\n", doneChunk)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ollSrv.Close()
+
+		srv := newTestServer(t, ollSrv.URL)
+		t.Chdir(t.TempDir())
+		sess := srv.chatSessions.Create("think-loop:latest", SessionSettings{
+			WebTools:     true,
+			Artifacts:    true,
+			DeepResearch: true,
+		})
+		srv.chatSessions.AppendUser(sess.ID, "Investigate KV cache architecture", nil)
+
+		ch, unsub := srv.chatSessions.Subscribe()
+		defer unsub()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			srv.runSessionTurn(ctx, sess.ID)
+		}()
+
+		// Wait until round 2's research_plan succeeds, then cancel cleanly so we don't spin more rounds.
+		deadline := time.After(6 * time.Second)
+		for {
+			select {
+			case ev := <-ch:
+				if ev.Kind == chatSessionEventStream && ev.ID == sess.ID && ev.Event == "tool" {
+					if m, ok := ev.Data.(map[string]any); ok && m["phase"] == "done" && m["name"] == "research_plan" {
+						cancel()
+						goto waited
+					}
+				}
+			case <-deadline:
+				cancel()
+				t.Fatal("timed out waiting for loop recovery round to run research_plan")
+			}
+		}
+	waited:
+		<-doneCh
+
+		mu.Lock()
+		defer mu.Unlock()
+		if reqCount < 2 {
+			t.Fatalf("expected at least 2 requests (loop interrupted + recovery retry), got %d", reqCount)
+		}
+		if !sawLoopCheckpoint {
+			t.Fatal("expected recovery retry to rebuild checkpoint with reason=thinking_loop")
+		}
+		if retryRepeatPenalty < 1.15 {
+			t.Fatalf("expected recovery retry to set repeat_penalty >= 1.15, got %v", retryRepeatPenalty)
+		}
+	})
+
+	t.Run("stop_emits_stopped_progress_and_aborted_reason", func(t *testing.T) {
+		ollSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/tags":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"models": []map[string]any{{"name": "stop-m:latest", "model": "stop-m:latest", "digest": "sha256:stopdig"}},
+				})
+			case "/api/show":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"capabilities": []string{"completion", "tools", "thinking"},
+					"model_info":   map[string]any{"qwen3.context_length": 32768},
+				})
+			case "/api/chat":
+				<-r.Context().Done()
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ollSrv.Close()
+
+		srv := newTestServer(t, ollSrv.URL)
+		t.Chdir(t.TempDir())
+		sess := srv.chatSessions.Create("stop-m:latest", SessionSettings{
+			WebTools:     true,
+			Artifacts:    true,
+			DeepResearch: true,
+		})
+		srv.chatSessions.AppendUser(sess.ID, "Research something long", nil)
+
+		ch, unsub := srv.chatSessions.Subscribe()
+		defer unsub()
+
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			srv.sessionTurn(sess.ID)
+		}()
+
+		// Wait until the initial planning research_progress event fires, then cancel.
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case ev := <-ch:
+				if ev.Kind == chatSessionEventStream && ev.ID == sess.ID && ev.Event == "research_progress" {
+					srv.chatSessions.Cancel(sess.ID)
+					goto waitStop
+				}
+			case <-deadline:
+				srv.chatSessions.Cancel(sess.ID)
+				t.Fatal("timed out waiting for initial research_progress event")
+			}
+		}
+	waitStop:
+		select {
+		case <-doneCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("sessionTurn did not stop within 5s after Cancel")
+		}
+
+		got := srv.chatSessions.Get(sess.ID)
+		if got.Status != chatSessionCancelled {
+			t.Fatalf("expected status=%q, got %q", chatSessionCancelled, got.Status)
+		}
+		last := got.Messages[len(got.Messages)-1]
+		if last.DoneReason != "aborted" {
+			t.Fatalf("expected DoneReason=aborted, got %q", last.DoneReason)
+		}
+		if last.ResearchProgress == nil || last.ResearchProgress.Phase != "stopped" {
+			t.Fatalf("expected persisted ResearchProgress.Phase=stopped, got %+v", last.ResearchProgress)
+		}
+	})
+}

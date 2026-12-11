@@ -1308,8 +1308,9 @@ function bindChatEvents() {
       }
       if (currentView === "chat" && chatStreamLock) {
         const activeResearch = typeof latestChatResearchProgress === "function" ? latestChatResearchProgress() : null;
+        const rpPhase = String(activeResearch?.phase || "");
         const deepResearchRunning = Boolean(
-          (activeResearch && String(activeResearch.phase || "") !== "completed") ||
+          (activeResearch && rpPhase !== "completed" && rpPhase !== "stopped") ||
           (typeof chatSessionId !== "undefined" && chatSessionId && $("chat-deep-research")?.checked)
         );
         if (deepResearchRunning) return;

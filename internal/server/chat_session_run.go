@@ -232,8 +232,11 @@ func (s *Server) buildSessionBody(ctx context.Context, sess *ChatSession, caps s
 		body.RAGEnabled = st.RAGEnabled
 		body.RAGPaths = append([]string(nil), st.RAGPaths...)
 		body.RAGEditable = append([]string(nil), filterRAGEditable(st.RAGEditable, st.RAGPaths)...)
-		if s.externalModels == nil || !s.externalModels.IsExternal(sess.Model) {
-			if show, err := s.ollama.Show(ctx, sess.Model); err == nil && show != nil {
+		if (s.externalModels == nil || !s.externalModels.IsExternal(sess.Model)) && s.ollama != nil {
+			showCtx, cancelShow := context.WithTimeout(ctx, 15*time.Second)
+			show, showErr := s.ollama.Show(showCtx, sess.Model)
+			cancelShow()
+			if showErr == nil && show != nil {
 				if toks := sessionNumCtxTokens(st.NumCtxPct, extractContextLength(show)); toks > 0 {
 					body.Options["num_ctx"] = toks
 				}
@@ -339,7 +342,9 @@ func (s *Server) sessionModelCaps(ctx context.Context, model string) sessionMode
 		log.Printf("[chat-sessions] model=%q capability_lookup=ok capabilities=%q source=external", model, caps)
 		return sessionInfoFromCapabilities(caps)
 	}
-	show, err := s.ollama.Show(ctx, model)
+	showCtx, cancelShow := context.WithTimeout(ctx, 15*time.Second)
+	show, err := s.ollama.Show(showCtx, model)
+	cancelShow()
 	if err != nil || show == nil {
 		reason := "empty_response"
 		if err != nil {
@@ -527,6 +532,15 @@ func (s *Server) finishSession(id string, startedAt time.Time) {
 	if msg := pendingMessageLocked(sess); msg != nil {
 		pendingErr = msg.Error
 		msg.Pending = false
+		if sess.Cancelled {
+			if msg.DoneReason == "" {
+				msg.DoneReason = "aborted"
+			}
+			if msg.ResearchProgress != nil && msg.ResearchProgress.Phase != "completed" {
+				msg.ResearchProgress.Phase = "stopped"
+				msg.ResearchProgress.Activity = "Stopped"
+			}
+		}
 	}
 	switch {
 	case sess.Cancelled:
@@ -591,7 +605,19 @@ func (s *Server) failSession(id, reason string) {
 	if msg := pendingMessageLocked(sess); msg != nil {
 		msg.Pending = false
 		msg.Error = reason
+	} else {
+		sess.Messages = append(sess.Messages, SessionMessage{
+			Role:      "assistant",
+			Model:     sess.Model,
+			Pending:   false,
+			Error:     reason,
+			CreatedAt: time.Now(),
+		})
 	}
+	sess.Seq++
+	errSeq := sess.Seq
+	errPayload := map[string]any{"error": reason}
+	st.appendReplayLocked(sess, errSeq, "error", errPayload)
 	sess.Error = reason
 	sess.Status = chatSessionError
 	// A turn that never got off the ground is unread by definition: there is no
@@ -602,6 +628,13 @@ func (s *Server) failSession(id, reason string) {
 	sum := summaryOf(sess)
 	st.mu.Unlock()
 	st.broadcast(ChatSessionEvent{Kind: chatSessionUpdate, Session: &sum})
+	st.broadcast(ChatSessionEvent{
+		Kind:  chatSessionEventStream,
+		ID:    id,
+		Seq:   errSeq,
+		Event: "error",
+		Data:  errPayload,
+	})
 	st.releaseRunning(id)
 }
 

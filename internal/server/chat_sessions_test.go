@@ -2874,3 +2874,97 @@ doneCancelled:
 		t.Fatalf("unexpected settled session: status=%q unseen=%t err=%q", got.Status, got.Unseen, got.Error)
 	}
 }
+
+func TestCancelBeforeBindRunningCancelsImmediately(t *testing.T) {
+	st := newTestSessionStore(t)
+	sess := st.Create("m", SessionSettings{})
+
+	st.mu.Lock()
+	st.running[sess.ID] = nil
+	st.mu.Unlock()
+
+	st.Cancel(sess.ID)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st.bindRunning(sess.ID, cancel)
+
+	if ctx.Err() == nil {
+		t.Fatal("expected bindRunning to immediately cancel ctx when Cancel fired before bindRunning")
+	}
+}
+
+func TestHandleChatSessionSendDoesNotDuplicateQueuedRun(t *testing.T) {
+	st := newTestSessionStore(t)
+	enabled := true
+	cfg := &config.Config{ChatSessions: config.ChatSessionsConfig{Enabled: &enabled}}
+	srv := &Server{cfg: cfg, chatSessions: st}
+	sess := st.Create("m", SessionSettings{})
+
+	st.mu.Lock()
+	st.paused[sess.ID] = true
+	st.running[sess.ID] = func() {}
+	st.mu.Unlock()
+
+	body := bytes.NewBufferString(`{"content":"hello world"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/sessions/"+sess.ID+"/messages", body)
+	req.SetPathValue("id", sess.ID)
+	rec := httptest.NewRecorder()
+	srv.handleChatSessionSend(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202 (%s)", rec.Code, rec.Body.String())
+	}
+
+	st.mu.Lock()
+	pendingCount := len(st.pending[sess.ID])
+	queuedLen := len(st.queue)
+	paused := st.paused[sess.ID]
+	st.mu.Unlock()
+
+	if pendingCount != 1 {
+		t.Fatalf("pending closures = %d, want 1 (no duplicate dispatch)", pendingCount)
+	}
+	if queuedLen != 0 {
+		t.Fatalf("global queue len = %d, want 0", queuedLen)
+	}
+	if paused {
+		t.Fatal("expected handleChatSessionSend to unpause the session queue")
+	}
+}
+
+func TestFailSessionBeforeBeginTurnAppendsErrorAndBroadcastsEvent(t *testing.T) {
+	st := newTestSessionStore(t)
+	srv := &Server{chatSessions: st}
+	sess := st.Create("m", SessionSettings{})
+	st.AppendUser(sess.ID, "initial prompt", nil)
+
+	ch, unsub := st.Subscribe()
+	defer unsub()
+
+	reason := "the selected model does not support tools required by this session"
+	srv.failSession(sess.ID, reason)
+
+	var sawStreamErr bool
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Kind == chatSessionEventStream && ev.ID == sess.ID && ev.Event == "error" {
+				sawStreamErr = true
+			}
+		default:
+			goto doneErrCheck
+		}
+	}
+doneErrCheck:
+	if !sawStreamErr {
+		t.Fatal("expected failSession before beginTurn to broadcast stream error event")
+	}
+	got := st.Get(sess.ID)
+	if len(got.Messages) != 2 {
+		t.Fatalf("messages len = %d, want 2 (user + assistant error)", len(got.Messages))
+	}
+	last := got.Messages[1]
+	if last.Role != "assistant" || last.Error != reason || last.Pending {
+		t.Fatalf("unexpected failure assistant message: %+v", last)
+	}
+}

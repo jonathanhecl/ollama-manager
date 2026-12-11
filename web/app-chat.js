@@ -511,7 +511,9 @@ function showChatView() {
   }
   updateChatContextMeter();
   updateChatSendEnabled();
-  void applyChatDefaultsForModel($("chat-model").value);
+  if (!(typeof chatSessionId !== "undefined" && chatSessionId)) {
+    void applyChatDefaultsForModel($("chat-model").value);
+  }
   // The session panel is scoped to the selected model, so a full view switch
   // has to re-apply that filter (and drop a session that belongs elsewhere).
   if (typeof syncChatModelScope === "function") syncChatModelScope();

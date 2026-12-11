@@ -33,6 +33,10 @@ let chatSessionFeedRetry = 0;
 // chatSessionsEnabled mirrors the server setting. It starts true so the panel is
 // usable before the first /api/chat/sessions round trip answers.
 let chatSessionsEnabled = true;
+// openChatSessionSeq discards stale GET responses when switching sessions quickly.
+let openChatSessionSeq = 0;
+// chatSessionStopping locks the Stop button while a cancel request is in flight.
+let chatSessionStopping = false;
 
 // ---------- badges ----------
 
@@ -194,7 +198,7 @@ function renderSessionList() {
 
 function mergeSessionSummary(sum) {
   if (!sum || !sum.id) return;
-  if (sum.status === "error" && !sum.messages) {
+  if (sum.status === "error" && typeof sum.messages === "number" && sum.messages === 0) {
     chatSessions.delete(sum.id);
   } else {
     chatSessions.set(sum.id, sum);
@@ -341,6 +345,9 @@ function sessionMessageToChatMessage(m) {
     out.streaming = !!m.pending;
     out.hasDebug = !m.pending;
     out.streamStartedAt = m.stream_started_at || 0;
+    if (!m.pending && String(m.done_reason || "").toLowerCase() === "aborted") {
+      out.stopped = true;
+    }
   }
   return out;
 }
@@ -473,16 +480,22 @@ function syncChatModelScope() {
 }
 
 async function openChatSession(id) {
+  const reqSeq = ++openChatSessionSeq;
+  // Close any active SSE stream BEFORE fetching the next session so the browser
+  // never exhausts its per-origin socket pool while switching sessions.
+  closeChatSessionStream();
   let detail;
   try {
     detail = await api(`/api/chat/sessions/${encodeURIComponent(id)}`);
   } catch (e) {
+    if (reqSeq !== openChatSessionSeq) return;
     toast(t("toast.error", { msg: e.message }), "error");
     await loadChatSessions();
     return;
   }
-  closeChatSessionStream();
+  if (reqSeq !== openChatSessionSeq) return;
   chatSessionId = id;
+  chatSessionStopping = false;
   chatSessionRunPending = false;
   chatSessionResetting = false;
   // Detach whatever the previous session was streaming before the transcript is
@@ -498,17 +511,14 @@ async function openChatSession(id) {
     updateStreamBar();
     updateChatSendEnabled();
   }
-  mergeSessionSummary(detail);
+  // Apply the restored transcript BEFORE merging status so syncSessionRunWithStatus
+  // adopts the new session's transcript instead of touching the previous one.
   applySessionTranscript(detail);
+  mergeSessionSummary(detail);
 
   if (currentView !== "chat") showChatView();
 
   if (detail.status === "running" || detail.status === "queued") {
-    // The transcript is in place before the run is re-adopted, so the live
-    // message and chatSessionRun.raw start from what is already on screen. Doing
-    // it the other way around left chatSessionRun pointing at the empty snapshot
-    // from before the reload, and the next chunk overwrote the restored reply
-    // with just the tail.
     chatSessionRun = null;
     activeStreamMessage = null;
     syncSessionRunWithStatus({ status: detail.status, model: detail.model });
@@ -652,11 +662,15 @@ function handleChatSessionStreamEvent(name, ev) {
     return;
   }
   if (name === "cancelled") {
-    const live = sessionLiveMessage();
+    const live = sessionLiveMessage() || (chatMessages.length && chatMessages[chatMessages.length - 1]?.role === "assistant" ? chatMessages[chatMessages.length - 1] : null);
     if (live) {
       live.streaming = false;
       live.stopped = true;
+      if (live.researchProgress && live.researchProgress.phase !== "completed") {
+        live.researchProgress = { ...live.researchProgress, phase: "stopped", activity: "Stopped" };
+      }
     }
+    chatSessionStopping = false;
     chatSessionRunPending = false;
     settleSessionRun();
     return;
@@ -872,6 +886,16 @@ async function sendChatSessionMessage(text, attachments, opts = {}) {
     if (optimisticQueueId && !chatSessionQueueHas(optimisticQueueId)) {
       chatPendingQueue = chatPendingQueue.filter((q) => q.id !== optimisticQueueId);
       renderChatQueue();
+    }
+    if (startsNow && res && res.status === "queued") {
+      chatMessages = chatMessages.filter((m) => !m._optimistic && m !== assistantMsg && !m._awaitingServerTurn);
+      chatSessionRunPending = false;
+      chatSessionRun = null;
+      settleSessionRun();
+      if (sum) mergeSessionSummary({ ...sum, status: "queued" });
+      if (typeof toast === "function") void toast(t("chat.session_status_queued"), "info");
+      saveActiveChatSession();
+      return;
     }
     if (startsNow) {
       // The server accepted the turn. If no chunk has arrived yet the barrier is
@@ -1143,12 +1167,36 @@ async function clearAllChatSessions() {
 }
 
 async function cancelChatSession(id) {
+  if (!id || chatSessionStopping) return;
+  chatSessionStopping = true;
+  const stopBtn = $("chat-stop-btn");
+  if (stopBtn) {
+    stopBtn.disabled = true;
+    stopBtn.textContent = t("chat.stopping") || "Stopping…";
+  }
   try {
     await api(`/api/chat/sessions/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+    await loadChatSessions();
+    if (chatSessionId === id) {
+      const refreshed = chatSessions.get(id);
+      if (!refreshed || (refreshed.status !== "running" && refreshed.status !== "queued")) {
+        const last = chatMessages.length ? chatMessages[chatMessages.length - 1] : null;
+        if (last && last.role === "assistant") {
+          last.streaming = false;
+          last.stopped = true;
+          if (last.researchProgress && last.researchProgress.phase !== "completed") {
+            last.researchProgress = { ...last.researchProgress, phase: "stopped", activity: "Stopped" };
+          }
+        }
+        settleSessionRun();
+      }
+    }
   } catch {
     // A session that finished on its own is not worth complaining about.
+  } finally {
+    chatSessionStopping = false;
+    updateStreamBar();
   }
-  await loadChatSessions();
 }
 
 async function markChatSessionSeen(id) {

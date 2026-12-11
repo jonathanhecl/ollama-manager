@@ -1706,6 +1706,9 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	consecutiveToolParseErrors := 0
 	consecutiveWebOnlyRounds := 0
 	roundsSinceProgress := 0
+	stallToolCounts := make(map[string]int)
+	stallRecoveryLevel := 0
+	suppressReadWebToolsThisRound := false
 	recentCallCounts := make(map[string]int)
 	failedFetchURLs := make(map[string]string)
 	failedHostCounts := make(map[string]int)
@@ -1800,6 +1803,9 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 		msgs = append(msgs, userMsg)
 		roundsSinceProgress = 0
+		stallRecoveryLevel = 0
+		stallToolCounts = make(map[string]int)
+		suppressReadWebToolsThisRound = false
 		consecutiveNoToolRounds = 0
 		return userMsg, true
 	}
@@ -1825,6 +1831,10 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 
 		tools := s.buildDeepResearchTools(compactToolsMode, artifactDir, body, hasVision, webOn, ragOn, skillsOn, mcpTurn, comfyOn)
+		if suppressReadWebToolsThisRound {
+			tools = filterStallLoopTools(tools)
+			suppressReadWebToolsThisRound = false
+		}
 
 		reqOptions := cloneOptionsMap(body.Options)
 		if consecutiveToolParseErrors >= 2 {
@@ -1832,9 +1842,22 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			if consecutiveToolParseErrors >= 3 {
 				capTemp = 0.1
 			}
-			curTemp, hasTemp := reqOptions["temperature"].(float64)
+			_, hasTemp := reqOptions["temperature"]
+			curTemp := numFromAny(reqOptions["temperature"])
 			if !hasTemp || curTemp > capTemp {
 				reqOptions["temperature"] = capTemp
+			}
+		} else if stallRecoveryLevel >= 2 {
+			floorTemp := 0.35
+			if stallRecoveryLevel == 3 {
+				floorTemp = 0.50
+			} else if stallRecoveryLevel >= 4 {
+				floorTemp = 0.65
+			}
+			_, hasTemp := reqOptions["temperature"]
+			curTemp := numFromAny(reqOptions["temperature"])
+			if !hasTemp || curTemp < floorTemp {
+				reqOptions["temperature"] = floorTemp
 			}
 		}
 
@@ -2218,8 +2241,9 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			if n == "" {
 				continue
 			}
+			stallToolCounts[n]++
 			switch n {
-			case "research_plan", "research_publish_article", "research_append_section", "research_edit_section", "finish_research", "write_file", "patch_file", "replace_in_file", "append_to_file", "exec":
+			case "research_plan", "research_save_concept", "research_publish_article", "research_append_section", "research_edit_section", "finish_research", "write_file", "patch_file", "replace_in_file", "append_to_file", "exec":
 				hadNonWebAction = true
 			}
 			if isWebTool(n) {
@@ -2465,7 +2489,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		} else if hadWebAction {
 			consecutiveWebOnlyRounds++
 			if consecutiveWebOnlyRounds >= 4 && len(msgs) > 0 && msgs[len(msgs)-1].Role == "tool" {
-				msgs[len(msgs)-1].Content += fmt.Sprintf("\n\n[RESEARCH PACING]: You have run %d consecutive web search/fetch rounds (%d total sources gathered). STOP searching for now and SYNTHESIZE what you already read: update 'research_plan' (mark completed steps 'done') and write or expand your portal articles using 'research_append_section' or 'research_publish_article'.",
+				msgs[len(msgs)-1].Content += fmt.Sprintf("\n\n[RESEARCH PACING]: You have run %d consecutive web search/fetch rounds (%d total sources gathered). STOP searching for now and SYNTHESIZE what you already read: save verified concepts ('research_save_concept'), update 'research_plan' (mark completed steps 'done'), and write or expand your portal articles using 'research_append_section' or 'research_publish_article'.",
 					consecutiveWebOnlyRounds, len(state.Sources))
 			}
 			if consecutiveWebOnlyRounds >= 6 {
@@ -2478,6 +2502,9 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 
 		if roundProgress {
 			roundsSinceProgress = 0
+			stallRecoveryLevel = 0
+			stallToolCounts = make(map[string]int)
+			suppressReadWebToolsThisRound = false
 			if !hadToolErrorThisRound {
 				lastFailureNote = ""
 			}
@@ -2494,18 +2521,35 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			}
 		} else if roundsSinceProgress >= deepResearchMaxStallRounds {
 			doneSteps, totalSteps := countResearchStepProgress(activeGoal())
-			errMsg := fmt.Sprintf("deep research stalled: %d consecutive rounds without advancing plan, sources, or articles (%d/%d steps completed). Resume the session to continue from saved progress.",
+			errMsg := fmt.Sprintf("deep research stalled: %d consecutive rounds without advancing plan, concepts, sources, or articles (%d/%d steps completed). Resume the session to continue from saved progress.",
 				roundsSinceProgress, doneSteps, totalSteps)
 			log.Printf("[deep-research] %s", errMsg)
 			emitProgress(inferResearchPhase(activeGoal(), state, false), round+1, "Stalled — saving state")
 			send("error", map[string]any{"error": errMsg})
 			return
 		} else if roundsSinceProgress > 0 && roundsSinceProgress%5 == 0 {
-			if hadReadOnlyResearchLookup {
-				msgs = checkpointDeepResearchPreservingLatestTools(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stall_recovery", lastFailureNote, msgs)
-			} else {
-				msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stall_recovery", lastFailureNote)
+			stallRecoveryLevel++
+			consecutiveWebOnlyRounds = 0
+			diag := summarizeStallLoopDiagnostics(stallToolCounts, roundsSinceProgress, activeGoal(), state, profile)
+			recoveryNote := diag
+			if strings.TrimSpace(lastFailureNote) != "" {
+				recoveryNote = truncateRunes(diag+"\nLast error: "+strings.TrimSpace(lastFailureNote), 700)
 			}
+			hasPrimaryEvidence := totalFetchedSources(state) > 0 || (activeGoal() != nil && len(activeGoal().Experiments) > 0)
+			if stallRecoveryLevel >= 3 && isPureReadOrWebStall(stallToolCounts) && hasPrimaryEvidence {
+				suppressReadWebToolsThisRound = true
+			}
+			if stallRecoveryLevel == 1 && hadReadOnlyResearchLookup && !hadToolErrorThisRound {
+				msgs = checkpointDeepResearchPreservingLatestTools(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stall_recovery", recoveryNote, msgs)
+			} else {
+				msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "stall_recovery", recoveryNote)
+			}
+			maxRecoveryAttempts := (deepResearchMaxStallRounds / 5) - 1
+			if maxRecoveryAttempts < 1 {
+				maxRecoveryAttempts = 1
+			}
+			emitProgress(inferResearchPhase(activeGoal(), state, false), round+1,
+				fmt.Sprintf("Auto-recovering from loop (attempt %d/%d)...", stallRecoveryLevel, maxRecoveryAttempts))
 			if hadLiveSteering {
 				msgs = append(msgs, steeredMsg)
 			}
@@ -4704,7 +4748,7 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 	case "audit_feedback":
 		sb.WriteString("DIRECTIVE: Address the ACTIVE AUDITOR FEEDBACK above using tools ('research_read_source', 'web_fetch', 'research_append_section', 'research_publish_article', 'research_plan'), then call 'finish_research' again.")
 	case "stall_recovery":
-		sb.WriteString("DIRECTIVE: Previous rounds did not advance plan/sources/articles. Check LAST ISSUE above if present, call 'research_read_source' on a fetched source if you need material, or emit ONE compact authoring tool call ('research_publish_article' or 'research_append_section').")
+		sb.WriteString("DIRECTIVE: Auto-recovery after consecutive rounds without advancing the plan, verified concepts, or articles. DO NOT repeat read-only lookups or redundant web searches. Check LAST ISSUE above and immediately execute ONE concrete state-advancing tool call: save a verified concept ('research_save_concept'), update/close completed steps ('research_plan'), publish or expand an article ('research_publish_article' / 'research_append_section' / 'research_edit_section'), or call 'finish_research' if all requirements are met.")
 	case "stream_stall":
 		sb.WriteString("DIRECTIVE: The previous model stream stalled or timed out, so working memory was reset to this clean checkpoint. Immediately resume execution with ONE compact tool call (never batch multiple articles in one turn).")
 	case "tool_parse_error":
@@ -4720,6 +4764,114 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 		{Role: "user", Content: goalPrompt},
 		{Role: "user", Content: sb.String()},
 	}
+}
+
+func isStallLoopReadOrWebTool(name string) bool {
+	switch name {
+	case "web_search", "web_fetch", "research_read_source", "research_lookup",
+		"research_get_article", "research_status", "read_file", "list_dir":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPureReadOrWebStall(counts map[string]int) bool {
+	total := 0
+	readOrWeb := 0
+	for name, c := range counts {
+		if c <= 0 {
+			continue
+		}
+		total += c
+		if isStallLoopReadOrWebTool(name) {
+			readOrWeb += c
+		}
+	}
+	return total > 0 && readOrWeb*4 >= total*3
+}
+
+func filterStallLoopTools(tools []any) []any {
+	if len(tools) == 0 {
+		return tools
+	}
+	filtered := make([]any, 0, len(tools))
+	for _, def := range tools {
+		name := toolDefName(def)
+		if name == "" || !isStallLoopReadOrWebTool(name) {
+			filtered = append(filtered, def)
+		}
+	}
+	if len(filtered) == 0 {
+		return tools
+	}
+	return filtered
+}
+
+func summarizeStallLoopDiagnostics(counts map[string]int, roundsSinceProgress int, goal *researchGoal, state *researchState, profile deepResearchProfile) string {
+	type toolStat struct {
+		name  string
+		count int
+	}
+	stats := make([]toolStat, 0, len(counts))
+	for name, c := range counts {
+		if c > 0 {
+			stats = append(stats, toolStat{name: name, count: c})
+		}
+	}
+	sort.Slice(stats, func(i, j int) bool {
+		if stats[i].count != stats[j].count {
+			return stats[i].count > stats[j].count
+		}
+		return stats[i].name < stats[j].name
+	})
+
+	var repeatedParts []string
+	var readLoopNames []string
+	for i, st := range stats {
+		if i < 3 {
+			repeatedParts = append(repeatedParts, fmt.Sprintf("%s (%dx)", st.name, st.count))
+		}
+		if isStallLoopReadOrWebTool(st.name) && len(readLoopNames) < 3 {
+			readLoopNames = append(readLoopNames, st.name)
+		}
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Loop detected across %d rounds without progress", roundsSinceProgress)
+	if len(repeatedParts) > 0 {
+		fmt.Fprintf(&sb, " — repeated tools: %s", strings.Join(repeatedParts, ", "))
+	}
+	sb.WriteString(".")
+	if len(readLoopNames) > 0 {
+		fmt.Fprintf(&sb, " STOP calling %s.", strings.Join(readLoopNames, "/"))
+	}
+
+	// Recommend exact next productive action.
+	if goal != nil && state != nil {
+		touched := goalTouchedArticleSet(goal)
+		for _, a := range state.Articles {
+			if a.GoalID != goal.ID && !touched[a.Slug] {
+				continue
+			}
+			q := analyzeArticleQuality(a.Markdown)
+			if q.TotalWords < profile.MinWordsPerArticle || q.HeadingCount < profile.MinHeadingsPerArticle {
+				fmt.Fprintf(&sb, " NEXT ACTION: Expand [TOO SHORT] article %q (slug=%q, has %d/%d words, %d/%d sections) via 'research_append_section'.",
+					a.Title, a.Slug, q.TotalWords, profile.MinWordsPerArticle, q.HeadingCount, profile.MinHeadingsPerArticle)
+				return truncateRunes(sb.String(), 600)
+			}
+		}
+	}
+	if next := firstOpenResearchStep(goal); next != nil {
+		fmt.Fprintf(&sb, " NEXT ACTION: Advance open step %q (id=%s) using 'research_save_concept', 'research_publish_article', or 'research_plan' (mark completed steps 'done').",
+			next.Title, next.ID)
+	} else if goal != nil && strings.TrimSpace(goal.AuditNote) != "" {
+		fmt.Fprintf(&sb, " NEXT ACTION: Resolve Auditor note (%s) and call 'finish_research'.",
+			truncateToolPreview(goal.AuditNote, 180))
+	} else {
+		sb.WriteString(" NEXT ACTION: Save verified concepts ('research_save_concept'), update 'research_plan', publish/expand an article, or call 'finish_research'.")
+	}
+	return truncateRunes(sb.String(), 600)
 }
 
 func formatResearchChecklist(goal *researchGoal, state *researchState) string {

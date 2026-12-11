@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gense/ollama-manager/internal/ollama"
@@ -504,5 +505,279 @@ func TestExportResearchConceptsToRAG(t *testing.T) {
 	matches, err := rag.Search(context.Background(), ragDir, resp.Filename, detail.Meta, []float64{1, 0}, 2, 0.5)
 	if err != nil || len(matches) != 2 {
 		t.Fatalf("rag.Search failed: err=%v matches=%+v", err, matches)
+	}
+}
+
+func TestDeepResearchAutoRecoveryEscalatesAndBreaksReadLoop(t *testing.T) {
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	const fetchURL = "http://93.184.216.34/stall-loop-spec"
+	pageText := "Primary spec: AlphaMode uses deterministic routing without weights."
+	stubbedWebTransport(t, fake.srv.URL, fetchURL, &pageText)
+
+	var mu sync.Mutex
+	roundIdx := 0
+	var stage1HadNoReadEncouragement bool
+	var stage2CleanCheckpoint bool
+	var stage2HadDiag bool
+	var stage2Temp float64
+	var stage3FilteredTools bool
+	var postBreakRestoredTools bool
+
+	toolNamesInReq := func(req ollama.ChatRequest) map[string]bool {
+		out := make(map[string]bool)
+		if tools, ok := req.Tools.([]any); ok {
+			for _, td := range tools {
+				if n := toolDefName(td); n != "" {
+					out[n] = true
+				}
+			}
+		}
+		return out
+	}
+
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		if isAuditorRequest(req) {
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"recovered and complete"}`}
+		}
+		mu.Lock()
+		r := roundIdx
+		roundIdx++
+		mu.Unlock()
+
+		names := toolNamesInReq(req)
+		cpMsg := ""
+		for _, m := range req.Messages {
+			if m.Role == "user" && strings.Contains(m.Content, "WORKING MEMORY CHECKPOINT — reason=stall_recovery") {
+				cpMsg = m.Content
+			}
+		}
+
+		// Round 0: plan
+		if r == 0 {
+			return ragAgentChatStep{toolName: "research_plan", toolArgs: map[string]any{
+				"portal_title": "Auto-Recovery Study",
+				"steps": []map[string]any{
+					{"id": "s1", "title": "Fetch spec", "kind": "research", "status": "done"},
+					{"id": "s2", "title": "Publish findings", "kind": "write", "status": "in_progress"},
+				},
+			}}
+		}
+		// Round 1: fetch primary page (progress -> roundsSinceProgress=0)
+		if r == 1 {
+			return ragAgentChatStep{toolName: "web_fetch", toolArgs: map[string]any{"url": fetchURL}}
+		}
+		// Rounds 2..6 (5 read-only rounds): trigger Stage 1 stall_recovery after round 6
+		if r >= 2 && r <= 6 {
+			return ragAgentChatStep{toolName: "research_read_source", toolArgs: map[string]any{"id": 1, "query": "AlphaMode"}}
+		}
+		// Round 7: Stage 1 recovery active. Keep looping 5 more read rounds to trigger Stage 2.
+		if r == 7 {
+			if cpMsg != "" && !strings.Contains(cpMsg, "call 'research_read_source'") && strings.Contains(cpMsg, "DO NOT repeat read-only lookups") {
+				stage1HadNoReadEncouragement = true
+			}
+			return ragAgentChatStep{toolName: "research_read_source", toolArgs: map[string]any{"id": 1, "query": "routing"}}
+		}
+		if r >= 8 && r <= 11 {
+			return ragAgentChatStep{toolName: "research_read_source", toolArgs: map[string]any{"id": 1, "query": "routing"}}
+		}
+		// Round 12: Stage 2 recovery active -> full 3-msg clean reset + diagnostics + temp >= 0.35.
+		if r == 12 {
+			if len(req.Messages) == 3 && cpMsg != "" {
+				stage2CleanCheckpoint = true
+			}
+			if strings.Contains(cpMsg, "Loop detected across 10 rounds without progress") && strings.Contains(cpMsg, "research_read_source") {
+				stage2HadDiag = true
+			}
+			stage2Temp = numFromAny(req.Options["temperature"])
+			// Keep looping 5 more rounds to trigger Stage 3 (tool filtering).
+			return ragAgentChatStep{toolName: "research_lookup", toolArgs: map[string]any{"query": "AlphaMode"}}
+		}
+		if r >= 13 && r <= 16 {
+			return ragAgentChatStep{toolName: "research_lookup", toolArgs: map[string]any{"query": "AlphaMode"}}
+		}
+		// Round 17: Stage 3 recovery active -> read/web tools temporarily suppressed!
+		if r == 17 {
+			if !names["research_read_source"] && !names["web_search"] && !names["web_fetch"] && !names["research_lookup"] &&
+				names["research_publish_article"] && names["research_save_concept"] && names["research_plan"] {
+				stage3FilteredTools = true
+			}
+			// Now break out by saving a verified concept (progress -> resets stall state & restores tools).
+			return ragAgentChatStep{toolName: "research_save_concept", toolArgs: map[string]any{
+				"term":       "AlphaMode",
+				"definition": "Deterministic routing mode verified in primary spec.",
+				"source_ids": []int{1},
+			}}
+		}
+		// Round 18: verify full tools restored after progress, then publish article & mark step done.
+		if r == 18 {
+			if names["research_read_source"] && names["web_search"] && names["research_publish_article"] {
+				postBreakRestoredTools = true
+			}
+			return ragAgentChatStep{toolName: "research_plan", toolArgs: map[string]any{
+				"steps": []map[string]any{
+					{"id": "s1", "title": "Fetch spec", "kind": "research", "status": "done"},
+					{"id": "s2", "title": "Publish findings", "kind": "write", "status": "done"},
+				},
+			}}
+		}
+		if r == 19 {
+			return ragAgentChatStep{toolName: "research_publish_article", toolArgs: map[string]any{
+				"slug": "alphamode", "order": 1, "title": "AlphaMode Guide", "markdown": testSubstantiveMarkdown(230, "[1]"),
+			}}
+		}
+		if r == 20 {
+			return ragAgentChatStep{toolName: "finish_research", toolArgs: map[string]any{"summary": "Auto-recovered from stall loop cleanly."}}
+		}
+		return ragAgentChatStep{content: "Completed after auto-recovery."}
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+		Temperature:  0.1,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Investigate AlphaMode thoroughly", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got := srv.chatSessions.Get(sess.ID)
+	if got == nil || got.Status != chatSessionIdle {
+		t.Fatalf("expected idle session, got %+v", got)
+	}
+	asst := got.Messages[len(got.Messages)-1]
+	if asst.Error != "" {
+		t.Fatalf("unexpected assistant error after auto-recovery: %q", asst.Error)
+	}
+	if !stage1HadNoReadEncouragement {
+		t.Fatal("Stage 1 stall_recovery directive did not forbid read-only loops cleanly")
+	}
+	if !stage2CleanCheckpoint || !stage2HadDiag || stage2Temp < 0.35 {
+		t.Fatalf("Stage 2 checks failed: clean=%t diag=%t temp=%.2f", stage2CleanCheckpoint, stage2HadDiag, stage2Temp)
+	}
+	if !stage3FilteredTools {
+		t.Fatal("Stage 3 did not temporarily filter out read/web tools while keeping state-advancing tools")
+	}
+	if !postBreakRestoredTools {
+		t.Fatal("tools were not restored on the round after breaking out of stall")
+	}
+}
+
+func TestDeepResearchSaveConceptResetsWebOnlyPacingCounter(t *testing.T) {
+	fake := newFakeOllamaRAGAgent()
+	defer fake.Close()
+	srv := newTestServer(t, fake.srv.URL)
+	t.Chdir(t.TempDir())
+
+	pageText := "Verified primary content."
+	stubbedWebTransport(t, fake.srv.URL, "http://93.184.216.34/", &pageText)
+
+	steps := []ragAgentChatStep{
+		{toolName: "research_plan", toolArgs: map[string]any{
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Scout & save concepts", "kind": "research", "status": "done"},
+				{"id": "s2", "title": "Write portal", "kind": "write", "status": "done"},
+			},
+		}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/p1"}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/p2"}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/p3"}},
+		// Saving a concept MUST reset consecutiveWebOnlyRounds so subsequent fetches do not trigger [RESEARCH PACING].
+		{toolName: "research_save_concept", toolArgs: map[string]any{
+			"term": "Concept A", "definition": "Verified from sources 1-3.", "source_ids": []int{1, 2, 3},
+		}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/p4"}},
+		{toolName: "web_fetch", toolArgs: map[string]any{"url": "http://93.184.216.34/p5"}},
+		{toolName: "research_publish_article", toolArgs: map[string]any{
+			"slug": "pacing-ok", "order": 1, "title": "Pacing OK", "markdown": testSubstantiveMarkdown(230, "[1]"),
+		}},
+		{toolName: "finish_research", toolArgs: map[string]any{"summary": "Completed without false pacing warning."}},
+		{content: "Done."},
+	}
+
+	idx := 0
+	var sawPacing bool
+	fake.mu.Lock()
+	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
+		for _, m := range req.Messages {
+			if m.Role == "tool" && strings.Contains(m.Content, "[RESEARCH PACING]") {
+				sawPacing = true
+			}
+		}
+		if isAuditorRequest(req) {
+			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
+		}
+		if idx >= len(steps) {
+			return ragAgentChatStep{content: "done"}
+		}
+		st := steps[idx]
+		idx++
+		return st
+	}
+	fake.mu.Unlock()
+
+	sess := srv.chatSessions.Create("chat-model:latest", SessionSettings{
+		WebTools:     true,
+		Artifacts:    true,
+		DeepResearch: true,
+	})
+	srv.chatSessions.AppendUser(sess.ID, "Interleaved web_fetch and research_save_concept", nil)
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	got := srv.chatSessions.Get(sess.ID)
+	asst := got.Messages[len(got.Messages)-1]
+	if asst.Error != "" {
+		t.Fatalf("unexpected error: %q", asst.Error)
+	}
+	if sawPacing {
+		t.Fatal("did not expect [RESEARCH PACING] after research_save_concept reset web-only counter")
+	}
+}
+
+func TestDeepResearchStallDoesNotSuppressWebWhenNoPrimaryEvidence(t *testing.T) {
+	if !isPureReadOrWebStall(map[string]int{"research_read_source": 4, "web_search": 2}) {
+		t.Fatal("expected pure read/web counts to be classified as pure read/web stall")
+	}
+	if isPureReadOrWebStall(map[string]int{"research_publish_article": 2, "research_read_source": 2}) {
+		t.Fatal("did not expect mixed publish+read counts to be classified as pure read/web stall")
+	}
+	if isPureReadOrWebStall(map[string]int{}) {
+		t.Fatal("expected empty counts to return false")
+	}
+
+	tools := append(deepResearchToolDefinitions(), webToolDefinitions()...)
+	filtered := filterStallLoopTools(tools)
+	filteredNames := make(map[string]bool)
+	for _, d := range filtered {
+		if n := toolDefName(d); n != "" {
+			filteredNames[n] = true
+		}
+	}
+	for _, banned := range []string{"web_search", "web_fetch", "research_read_source", "research_lookup", "research_get_article", "research_status"} {
+		if filteredNames[banned] {
+			t.Fatalf("expected filterStallLoopTools to remove %q", banned)
+		}
+	}
+	for _, kept := range []string{"research_plan", "research_save_concept", "research_publish_article", "research_append_section", "research_edit_section", "finish_research"} {
+		if !filteredNames[kept] {
+			t.Fatalf("expected filterStallLoopTools to keep %q", kept)
+		}
+	}
+
+	// Verify state with 0 fetched sources and 0 experiments does NOT qualify for read/web suppression.
+	state := &researchState{Sources: []researchSource{{ID: 1, Fetched: false}}}
+	goal := &researchGoal{ID: 1, Steps: []researchStep{{ID: "s1", Title: "Scout spec", Status: "pending"}}}
+	hasPrimary := totalFetchedSources(state) > 0 || len(goal.Experiments) > 0
+	if hasPrimary {
+		t.Fatal("expected hasPrimary=false with only snippet sources and no experiments")
+	}
+	diag := summarizeStallLoopDiagnostics(map[string]int{"research_read_source": 5}, 10, goal, state, deepResearchProfileFor("standard"))
+	if !strings.Contains(diag, "research_read_source (5x)") || !strings.Contains(diag, "Scout spec") {
+		t.Fatalf("unexpected diagnostic text: %q", diag)
 	}
 }

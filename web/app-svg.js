@@ -5919,7 +5919,7 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
       assistantMsg.artifactGenerating = true;
       activeArtifactName = assistantMsg.artifactName;
       activeArtifactUrl = assistantMsg.artifactUrl;
-      showArtifactPanel(assistantMsg.artifactUrl, assistantMsg.artifactName, true);
+      showArtifactPanel(assistantMsg.artifactUrl, assistantMsg.artifactName, true, { auto: true });
       updateArtifactResourceBtn();
       scheduleRenderChatMessages();
     } else if (data?.loaded) {
@@ -5928,10 +5928,11 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
       const url = data?.url || assistantMsg.artifactUrl || "";
       assistantMsg.artifactUrl = url;
       activeArtifactUrl = url;
-      showArtifactPanel(url, assistantMsg.artifactName || data?.name || "Artifact", false);
+      showArtifactPanel(url, assistantMsg.artifactName || data?.name || "Artifact", false, { auto: true });
+      updateArtifactResourceBtn();
       scheduleRenderChatMessages();
     } else if (data?.reload) {
-      // Reload the iframe if the artifact panel is already visible.
+      // Reload the iframe if the artifact panel is already visible, or mark stale so reopening fetches fresh content.
       const panel = $("chat-artifact-panel");
       const frame = $("chat-artifact-frame");
       if (panel && !panel.hidden && frame && frame.src) {
@@ -5940,6 +5941,9 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
         const u = new URL(frame.src, window.location.href);
         u.searchParams.set("_t", Date.now());
         frame.src = u.toString();
+        if (typeof chatArtifactNeedsReload !== "undefined") chatArtifactNeedsReload = false;
+      } else if (typeof chatArtifactNeedsReload !== "undefined") {
+        chatArtifactNeedsReload = true;
       }
     } else {
       assistantMsg.artifactUrl = data?.url || "";
@@ -5947,7 +5951,7 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
       assistantMsg.artifactDescription = data?.description || "";
       activeArtifactName = assistantMsg.artifactName;
       activeArtifactUrl = assistantMsg.artifactUrl;
-      showArtifactPanel(assistantMsg.artifactUrl, assistantMsg.artifactName);
+      showArtifactPanel(assistantMsg.artifactUrl, assistantMsg.artifactName, false, { auto: true });
       updateArtifactResourceBtn();
       scheduleRenderChatMessages();
     }
@@ -6005,7 +6009,7 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
         if (data.artifact_name) {
           assistantMsg.artifactName = data.artifact_name;
         }
-        showArtifactPanel(null, assistantMsg.artifactName || "Artifact", true);
+        showArtifactPanel(null, assistantMsg.artifactName || "Artifact", true, { auto: true });
       }
     } else if (data?.phase === "start") {
       if (!assistantMsg._toolActiveStart) {
@@ -6063,7 +6067,7 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
         if (data.artifact_name) {
           assistantMsg.artifactName = data.artifact_name;
         }
-        showArtifactPanel(null, assistantMsg.artifactName || "Artifact", true);
+        showArtifactPanel(null, assistantMsg.artifactName || "Artifact", true, { auto: true });
       }
     } else if (data?.phase === "done") {
       if (assistantMsg._toolActiveStart) {

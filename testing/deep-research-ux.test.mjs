@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 
+const htmlSrc = fs.readFileSync(path.join(rootDir, "web", "index.html"), "utf8");
+const styleSrc = fs.readFileSync(path.join(rootDir, "web", "style.css"), "utf8");
 const svgSrc = fs.readFileSync(path.join(rootDir, "web", "app-svg.js"), "utf8");
 const sessionsSrc = fs.readFileSync(path.join(rootDir, "web", "app-sessions.js"), "utf8");
 const agentModeSrc = fs.readFileSync(path.join(rootDir, "web", "app-agent_mode.js"), "utf8");
@@ -17,7 +19,19 @@ function extractFunction(src, name) {
   const sig = `function ${name}(`;
   const start = src.indexOf(sig);
   assert.notEqual(start, -1, `Could not find ${sig}`);
-  let braceStart = src.indexOf("{", start);
+  let parenDepth = 0;
+  let paramEnd = src.indexOf("(", start);
+  for (let i = paramEnd; i < src.length; i += 1) {
+    if (src[i] === "(") parenDepth += 1;
+    else if (src[i] === ")") {
+      parenDepth -= 1;
+      if (parenDepth === 0) {
+        paramEnd = i;
+        break;
+      }
+    }
+  }
+  const braceStart = src.indexOf("{", paramEnd);
   let depth = 0;
   let inSingle = false;
   let inDouble = false;
@@ -311,4 +325,175 @@ test("renderAssistantToolLogEntry renders user_steering and research_read_source
   );
   assert.ok(srcHtml.includes("chat.tool.research_read_source"));
   assert.ok(srcHtml.includes("source#4"));
+});
+
+test("HTML & CSS configure mobile full-screen report view and star toggle button", () => {
+  assert.ok(htmlSrc.includes('id="chat-artifact-head-star"'), "header star toggle missing in index.html");
+  assert.ok(i18nSrc.includes('"chat.artifact.back_to_chat": "Back to chat & plan"'));
+  assert.ok(i18nSrc.includes('"chat.artifact.back_to_chat": "Volver al chat y plan"'));
+  assert.ok(styleSrc.includes(".chat-artifact-star-btn"));
+  assert.ok(styleSrc.includes(".chat-view.artifact-open:not(.chat-options-open) .chat-transcript-wrap"));
+  assert.ok(styleSrc.includes("flex: 1 1 100%;"));
+  assert.ok(styleSrc.includes("max-height: none;"));
+  assert.ok(!styleSrc.includes("max-height: 48vh;"));
+});
+
+test("mobile artifact star toggles full-screen report vs chat+plan cleanly and respects auto-open guard", () => {
+  function makeClassList() {
+    const set = new Set();
+    return {
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+      contains: (c) => set.has(c),
+      toggle: (c, force) => {
+        const next = force === undefined ? !set.has(c) : Boolean(force);
+        if (next) set.add(c);
+        else set.delete(c);
+        return next;
+      },
+    };
+  }
+  function makeEl(id, hidden = false) {
+    const attrs = {};
+    const styleProps = {};
+    return {
+      id,
+      hidden,
+      textContent: "",
+      src: "",
+      srcdoc: "",
+      dataset: {},
+      classList: makeClassList(),
+      setAttribute(k, v) {
+        attrs[k] = String(v);
+        if (k === "srcdoc") this.srcdoc = String(v);
+      },
+      getAttribute(k) {
+        return attrs[k];
+      },
+      hasAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(attrs, k);
+      },
+      removeAttribute(k) {
+        delete attrs[k];
+        if (k === "srcdoc") this.srcdoc = "";
+      },
+      style: {
+        setProperty(k, v) { styleProps[k] = v; },
+        getPropertyValue(k) { return styleProps[k] || ""; },
+      },
+    };
+  }
+
+  const chatView = makeEl("chat-view", false);
+  const panel = makeEl("chat-artifact-panel", true);
+  const frame = makeEl("chat-artifact-frame", false);
+  const titleEl = makeEl("chat-artifact-title", false);
+  const splitter = makeEl("chat-splitter", true);
+  const starBtn = makeEl("chat-artifact-btn", true);
+  const headStarBtn = makeEl("chat-artifact-head-star", false);
+  const optionsToggle = makeEl("chat-options-toggle", false);
+  const els = {
+    "chat-view": chatView,
+    "chat-artifact-panel": panel,
+    "chat-artifact-frame": frame,
+    "chat-artifact-title": titleEl,
+    "chat-splitter": splitter,
+    "chat-artifact-btn": starBtn,
+    "chat-artifact-head-star": headStarBtn,
+    "chat-options-toggle": optionsToggle,
+  };
+
+  let now = 50000;
+  class MockDate extends Date {
+    static now() { return now; }
+  }
+
+  const sb = {
+    window: { innerWidth: 390, location: { href: "http://localhost:7860/chat" } },
+    localStorage: { getItem: () => null },
+    URL,
+    Date: MockDate,
+    Boolean,
+    String,
+    Math,
+    $: (id) => els[id] || null,
+    activeArtifactUrl: "",
+    activeArtifactTimestamp: "",
+    activeArtifactName: "",
+    chatArtifactVisibleBeforeOptions: false,
+    chatArtifactWidthSet: false,
+    t: (k) => k,
+    escapeHtml: (s) => String(s ?? ""),
+    applyArtifactWidth: (cv, w) => {
+      cv.style.setProperty("--chat-right-width", String(w));
+    },
+  };
+
+  vm.createContext(sb);
+  const code = [
+    "let chatArtifactNeedsReload = false;",
+    extractFunction(agentModeSrc, "updateArtifactResourceBtn"),
+    extractFunction(agentModeSrc, "isMobileChatViewport"),
+    extractFunction(agentModeSrc, "showArtifactPanel"),
+    extractFunction(agentModeSrc, "hideArtifactPanel"),
+    extractFunction(agentModeSrc, "toggleArtifactPanel"),
+    extractFunction(agentModeSrc, "syncChatPanels"),
+  ].join("\n\n");
+  vm.runInContext(code, sb);
+
+  const reportUrl = "/api/artifacts/m/2026-12-10_01-00-00/";
+
+  // 1. Automatic SSE event on mobile keeps report hidden and lights up star button instead.
+  sb.showArtifactPanel(reportUrl, "Flux Report", false, { auto: true });
+  assert.equal(panel.hidden, true);
+  assert.equal(chatView.classList.contains("artifact-open"), false);
+  assert.equal(starBtn.hidden, false);
+  assert.equal(starBtn.classList.contains("is-active"), false);
+
+  // 2. First star tap opens full-screen report and loads the URL.
+  sb.toggleArtifactPanel();
+  assert.equal(panel.hidden, false);
+  assert.equal(chatView.classList.contains("artifact-open"), true);
+  assert.equal(splitter.hidden, true);
+  assert.ok(frame.src.includes(reportUrl));
+  assert.equal(frame.dataset.loadedUrl, reportUrl);
+  assert.equal(starBtn.classList.contains("is-active"), true);
+  assert.equal(starBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(headStarBtn.getAttribute("aria-pressed"), "true");
+
+  // 3. Second star tap hides report back to chat+plan while preserving frame.src.
+  const loadedSrcBeforeHide = frame.src;
+  sb.toggleArtifactPanel();
+  assert.equal(panel.hidden, true);
+  assert.equal(chatView.classList.contains("artifact-open"), false);
+  assert.equal(frame.src, loadedSrcBeforeHide);
+  assert.equal(starBtn.classList.contains("is-active"), false);
+  assert.equal(headStarBtn.getAttribute("aria-pressed"), "false");
+
+  // 4. Third star tap reopens without reloading frame.src when nothing changed.
+  now += 1000;
+  sb.toggleArtifactPanel();
+  assert.equal(panel.hidden, false);
+  assert.equal(frame.src, loadedSrcBeforeHide);
+
+  // 5. Background update while hidden marks needsReload so reopening fetches fresh content.
+  sb.toggleArtifactPanel();
+  assert.equal(panel.hidden, true);
+  vm.runInContext("chatArtifactNeedsReload = true;", sb);
+  now += 2000;
+  sb.toggleArtifactPanel();
+  assert.equal(panel.hidden, false);
+  assert.ok(frame.src.includes(`_t=${now}`), `expected cache-busted reload URL, got ${frame.src}`);
+
+  // 6. Explicit hideArtifactPanel() (without keepFrame) clears iframe.
+  sb.hideArtifactPanel();
+  assert.equal(panel.hidden, true);
+  assert.equal(frame.src, "about:blank");
+
+  // 7. Desktop (> 1135px) still auto-opens side-by-side with splitter visible.
+  sb.window.innerWidth = 1280;
+  sb.showArtifactPanel(reportUrl, "Flux Report", false, { auto: true });
+  assert.equal(panel.hidden, false);
+  assert.equal(splitter.hidden, false);
 });

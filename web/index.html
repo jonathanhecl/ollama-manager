@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ollama Manager</title>
   <link rel="stylesheet" href="/static/katex/katex.min.css">
-  <link rel="stylesheet" href="/static/style.css?v=20261210_01">
+  <link rel="stylesheet" href="/static/style.css?v=20261210_04">
 </head>
 <body>
   <header class="topbar">
@@ -263,7 +263,11 @@
     <aside id="chat-artifact-panel" class="chat-artifact-panel" hidden>
       <header class="chat-artifact-head">
         <div class="chat-artifact-title-row">
-          <span class="chat-artifact-icon" aria-hidden="true">✦</span>
+          <button id="chat-artifact-head-star" type="button" class="chat-artifact-star-btn" data-i18n-attr="title aria-label" data-i18n="chat.artifact.back_to_chat" title="Back to chat &amp; plan" aria-label="Back to chat &amp; plan" aria-pressed="true">
+            <svg class="chat-media-icon" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
+              <path d="M12 2C12 7.523 7.523 12 2 12C7.523 12 12 16.477 12 22C12 16.477 16.477 12 22 12C16.477 12 12 7.523 12 2Z"/>
+            </svg>
+          </button>
           <span id="chat-artifact-title" class="chat-artifact-title">Artifact</span>
         </div>
         <div class="chat-artifact-actions">
@@ -3393,7 +3397,7 @@
   <div id="toast"></div>
 
   <script src="/static/katex/katex.min.js"></script>
-  <script src="/static/i18n.js?v=20261210_03"></script>
+  <script src="/static/i18n.js?v=20261210_04"></script>
   <script src="/static/app-helpers.js?v=20261121_01"></script>
   <script src="/static/app-state.js?v=20261008_08"></script>
   <script src="/static/app-api.js?v=20261004_01"></script>
@@ -3407,8 +3411,8 @@
   <script src="/static/app-tests.js?v=20260908_02"></script>
   <script src="/static/app-analytics.js?v=20261023_03"></script>
   <script src="/static/app-rag.js?v=20261008_14"></script>
-  <script src="/static/app-svg.js?v=20261210_03"></script>
-  <script src="/static/app-agent_mode.js?v=20261210_03"></script>
+  <script src="/static/app-svg.js?v=20261210_04"></script>
+  <script src="/static/app-agent_mode.js?v=20261210_04"></script>
   <script src="/static/app-comfy.js?v=20261008_11"></script>
   <script src="/static/app-delete.js?v=20260820"></script>
   <script src="/static/app-downloads.js?v=20261121_01"></script>
@@ -3419,7 +3423,7 @@
   <script src="/static/app-opencode.js?v=20261008_01"></script>
   <script src="/static/app-opencode-actions.js?v=20260821"></script>
   <script src="/static/app-agent-session.js?v=20260820"></script>
-  <script src="/static/app-sessions.js?v=20261210_03"></script>
+  <script src="/static/app-sessions.js?v=20261210_04"></script>
   <script src="/static/app-battery.js?v=20261111_01"></script>
   <script src="/static/app-test-history.js?v=20260828_01"></script>
   <script src="/static/app-group-history.js?v=20260910_06"></script>

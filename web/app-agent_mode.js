@@ -207,7 +207,13 @@ function applyArtifactWidth(cv, desiredWidth) {
   return clamped;
 }
 
-function showArtifactPanel(url, name, generating) {
+let chatArtifactNeedsReload = false;
+
+function isMobileChatViewport() {
+  return typeof window !== "undefined" && window.innerWidth <= 1135;
+}
+
+function showArtifactPanel(url, name, generating, opts = {}) {
   const panel = $("chat-artifact-panel");
   const frame = $("chat-artifact-frame");
   const title = $("chat-artifact-title");
@@ -228,8 +234,16 @@ function showArtifactPanel(url, name, generating) {
   updateArtifactResourceBtn();
 
   if (title && name) title.textContent = name;
+  if (opts && opts.auto && isMobileChatViewport() && panel.hidden) {
+    // On mobile, keep Chat + Plan unobstructed during automatic background creation/updates;
+    // the star button lets the user toggle full-screen report view whenever they want.
+    chatArtifactNeedsReload = true;
+    return;
+  }
   if (generating) {
     const loadingText = escapeHtml(t("chat.artifact.generating") || "Generating artifact…");
+    if (frame.dataset) frame.dataset.loadedUrl = "";
+    chatArtifactNeedsReload = true;
     frame.removeAttribute("src");
     frame.srcdoc = `<!DOCTYPE html>
 <html>
@@ -457,30 +471,54 @@ html, body {
 </body>
 </html>`;
   } else if (url) {
-    frame.removeAttribute("srcdoc");
-    frame.src = url;
+    const alreadyLoaded = Boolean(frame.dataset?.loadedUrl === url && !chatArtifactNeedsReload && !frame.hasAttribute("srcdoc"));
+    if (!alreadyLoaded) {
+      let loadUrl = url;
+      if (chatArtifactNeedsReload) {
+        if (typeof window !== "undefined" && window.location?.href) {
+          const u = new URL(url, window.location.href);
+          u.searchParams.set("_t", String(Date.now()));
+          loadUrl = u.toString();
+        } else {
+          loadUrl = `${url}${url.includes("?") ? "&" : "?"}_t=${Date.now()}`;
+        }
+      }
+      frame.removeAttribute("srcdoc");
+      frame.src = loadUrl;
+      if (frame.dataset) frame.dataset.loadedUrl = url;
+      chatArtifactNeedsReload = false;
+    }
   }
   panel.hidden = false;
   // Close options panel so the artifact gets the full right/top area.
   chatView?.classList.remove("chat-options-open");
   // Show splitter on desktop and set default width on open (clamped so chat has >= 35%).
-  if (chatView && splitter && window.innerWidth > 1135) {
+  if (chatView && splitter && !isMobileChatViewport()) {
     const savedWidth = localStorage.getItem("ollama_manager_artifact_width");
     applyArtifactWidth(chatView, savedWidth || "50%");
     chatArtifactWidthSet = true;
     splitter.hidden = false;
+  } else if (splitter) {
+    splitter.hidden = true;
   }
   syncChatPanels(chatView);
 }
 
-function hideArtifactPanel() {
+function hideArtifactPanel(opts = {}) {
   const panel = $("chat-artifact-panel");
   const frame = $("chat-artifact-frame");
   const splitter = $("chat-splitter");
   const chatView = $("chat-view");
   if (!panel) return;
   panel.hidden = true;
-  if (frame) frame.src = "about:blank";
+  if (!opts?.keepFrame) {
+    if (frame) {
+      frame.removeAttribute("srcdoc");
+      frame.src = "about:blank";
+      if (frame.dataset) frame.dataset.loadedUrl = "";
+    }
+    chatArtifactNeedsReload = false;
+  }
   if (splitter) splitter.hidden = true;
   // Restore default options sidebar width.
   if (chatView) {
@@ -488,6 +526,20 @@ function hideArtifactPanel() {
   }
   chatArtifactVisibleBeforeOptions = false;
   syncChatPanels(chatView);
+  if (typeof updateArtifactResourceBtn === "function") updateArtifactResourceBtn();
+}
+
+function toggleArtifactPanel() {
+  if (!activeArtifactTimestamp && !activeArtifactUrl) return;
+  const panel = $("chat-artifact-panel");
+  const isShowing = Boolean(panel && !panel.hidden);
+  if (isShowing) {
+    hideArtifactPanel({ keepFrame: true });
+    return;
+  }
+  const url = activeArtifactUrl || ("/api/artifacts/" + activeArtifactTimestamp + "/");
+  const name = activeArtifactName || "Artifact";
+  showArtifactPanel(url, name, false);
 }
 
 function swapToOptions(cv) {
@@ -528,11 +580,25 @@ function syncChatPanels(cv) {
   if (!cv) cv = $("chat-view");
   if (!cv) return;
   const panel = $("chat-artifact-panel");
+  const splitter = $("chat-splitter");
   const artifactOpen = !!(panel && !panel.hidden);
   cv.classList.toggle("artifact-open", artifactOpen);
   if (artifactOpen) {
-    const currentW = cv.style.getPropertyValue("--chat-right-width") || localStorage.getItem("ollama_manager_artifact_width") || "50%";
-    applyArtifactWidth(cv, currentW);
+    if (isMobileChatViewport()) {
+      if (splitter) splitter.hidden = true;
+    } else {
+      const currentW = cv.style.getPropertyValue("--chat-right-width") || localStorage.getItem("ollama_manager_artifact_width") || "50%";
+      applyArtifactWidth(cv, currentW);
+    }
+  }
+  const starBtn = $("chat-artifact-btn");
+  if (starBtn) {
+    starBtn.classList.toggle("is-active", artifactOpen);
+    starBtn.setAttribute("aria-pressed", artifactOpen ? "true" : "false");
+  }
+  const headStarBtn = $("chat-artifact-head-star");
+  if (headStarBtn) {
+    headStarBtn.setAttribute("aria-pressed", artifactOpen ? "true" : "false");
   }
   const toggle = $("chat-options-toggle");
   if (toggle) toggle.setAttribute("aria-expanded", cv.classList.contains("chat-options-open") ? "true" : "false");
@@ -1221,7 +1287,7 @@ function bindChatEvents() {
       }
       const artPanel = $("chat-artifact-panel");
       if (artPanel && !artPanel.hidden) {
-        hideArtifactPanel();
+        hideArtifactPanel({ keepFrame: true });
         e.preventDefault();
         return;
       }
@@ -1655,28 +1721,28 @@ function bindChatEvents() {
     }
   });
 
-  // Artifact resource button in chat compose bar
+  // Artifact resource button in chat compose bar & header star toggle
   const chatArtBtn = $("chat-artifact-btn");
   if (chatArtBtn) {
     chatArtBtn.addEventListener("click", (e) => {
       e.preventDefault();
-      if (!activeArtifactTimestamp) return;
-      const panel = $("chat-artifact-panel");
-      const isShowing = panel && !panel.hidden;
-      if (!isShowing) {
-        const url = activeArtifactUrl || ("/api/artifacts/" + activeArtifactTimestamp + "/");
-        const name = activeArtifactName || "Artifact";
-        showArtifactPanel(url, name, false);
-      }
+      toggleArtifactPanel();
     });
     chatArtBtn.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       unloadSessionArtifact();
     });
   }
+  const headStarBtn = $("chat-artifact-head-star");
+  if (headStarBtn) {
+    headStarBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      toggleArtifactPanel();
+    });
+  }
 
   // Artifact panel controls
-  $("chat-artifact-close")?.addEventListener("click", hideArtifactPanel);
+  $("chat-artifact-close")?.addEventListener("click", () => hideArtifactPanel({ keepFrame: true }));
   $("chat-artifact-options")?.addEventListener("click", () => {
     const cv = $("chat-view");
     if (!cv) return;
@@ -1735,12 +1801,13 @@ function bindChatEvents() {
     });
 
     window.addEventListener("resize", () => {
-      if (window.innerWidth > 1135) {
-        const panel = $("chat-artifact-panel");
-        if (panel && !panel.hidden && chatView) {
-          const currentW = chatView.style.getPropertyValue("--chat-right-width");
-          if (currentW) applyArtifactWidth(chatView, currentW);
-        }
+      const panel = $("chat-artifact-panel");
+      if (isMobileChatViewport()) {
+        splitter.hidden = true;
+      } else if (panel && !panel.hidden && chatView) {
+        splitter.hidden = false;
+        const currentW = chatView.style.getPropertyValue("--chat-right-width");
+        if (currentW) applyArtifactWidth(chatView, currentW);
       }
     });
   }

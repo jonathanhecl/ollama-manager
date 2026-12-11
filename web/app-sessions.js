@@ -440,7 +440,7 @@ function applySessionTranscript(detail) {
     activeArtifactName = artifactMsg.artifactName || "";
     activeArtifactUrl = artifactMsg.artifactUrl || "";
     if (!artifactMsg.artifactGenerating) {
-      showArtifactPanel(artifactMsg.artifactUrl, artifactMsg.artifactName);
+      showArtifactPanel(artifactMsg.artifactUrl, artifactMsg.artifactName, false, { auto: true });
     }
   }
 

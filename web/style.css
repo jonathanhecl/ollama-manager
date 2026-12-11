@@ -4905,7 +4905,8 @@ button.chat-edit-attach-thumb-wrap:hover {
   grid-column: span 2;
   width: 100%;
 }
-.chat-media-btn--artifact:hover {
+.chat-media-btn--artifact:hover,
+.chat-media-btn--artifact.is-active {
   border-color: #c084fc;
   color: #f5f3ff;
   box-shadow: inset 0 1px 0 rgba(216, 180, 254, 0.18), 0 0 0 1px color-mix(in srgb, #c084fc 35%, transparent), 0 8px 20px rgba(70, 20, 100, 0.35);
@@ -5831,6 +5832,29 @@ button.chat-send:disabled:hover {
   font-size: 14px;
   flex-shrink: 0;
 }
+.chat-artifact-star-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, #a855f7 60%, var(--border));
+  color: #f5f3ff;
+  background: linear-gradient(165deg, #32164e 0%, #1a0d2b 100%);
+  box-shadow: inset 0 1px 0 rgba(216, 180, 254, 0.14);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.chat-artifact-star-btn:hover {
+  border-color: #c084fc;
+  box-shadow: inset 0 1px 0 rgba(216, 180, 254, 0.22), 0 0 0 1px color-mix(in srgb, #c084fc 35%, transparent);
+}
+.chat-artifact-star-btn .chat-media-icon {
+  width: 16px;
+  height: 16px;
+}
 .chat-artifact-title {
   font-size: 13px;
   font-weight: 600;
@@ -6349,23 +6373,28 @@ button.chat-send:disabled:hover {
     overflow-anchor: none;
     -webkit-overflow-scrolling: touch;
   }
+  /* When an artifact/report is open on mobile: report takes 100% of the chat pane; tap the star to toggle back to chat & plan */
+  .chat-view.artifact-open:not(.chat-options-open) .chat-head,
+  .chat-view.artifact-open:not(.chat-options-open) .chat-dropzone,
+  .chat-view.artifact-open:not(.chat-options-open) #chat-research-dock,
+  .chat-view.artifact-open:not(.chat-options-open) .chat-transcript-wrap,
+  .chat-view.artifact-open:not(.chat-options-open) .chat-scroll-shell,
+  .chat-view.artifact-open:not(.chat-options-open) .chat-compose {
+    display: none !important;
+  }
   #chat-artifact-panel,
   .chat-view.artifact-open #chat-artifact-panel {
-    order: 4;
+    order: 1;
     grid-column: auto !important;
     grid-row: auto !important;
     width: 100% !important;
     max-width: 100% !important;
-    flex: 1.2 1 0;
-    min-height: 180px;
-    max-height: 48vh;
-    max-height: 48dvh;
-    height: auto !important;
-    border-top: 1px solid var(--border);
-    border-bottom: 1px solid var(--border);
-    border-left: none;
-    border-right: none;
-    border-radius: 0;
+    flex: 1 1 100%;
+    min-height: 0;
+    max-height: none;
+    height: 100% !important;
+    border: none;
+    border-radius: inherit;
     box-shadow: none;
     align-self: stretch;
     box-sizing: border-box;

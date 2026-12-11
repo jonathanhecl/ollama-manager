@@ -806,15 +806,18 @@ func TestLiveDirectiveStepsPrioritizedProtectedAndRescuedOnResume(t *testing.T) 
 	if added2 := ensureUserDirectiveSteps(goal, true); len(added2) != 0 {
 		t.Fatalf("expected second call to be idempotent, got %v", added2)
 	}
-	// s1 (done) -> user-d1 -> user-d2 -> s2 (in_progress) -> s3 (pending)
+	// s1 (done) -> user-d1 (in_progress) -> user-d2 (pending) -> s2 (paused to pending) -> s3 (pending)
 	if len(goal.Steps) != 5 || goal.Steps[0].ID != "s1" || goal.Steps[1].ID != "user-d1" || goal.Steps[2].ID != "user-d2" || goal.Steps[3].ID != "s2" {
 		t.Fatalf("unexpected step insertion order: %+v", goal.Steps)
 	}
+	if goal.Steps[1].Status != "in_progress" || goal.Steps[2].Status != "pending" || goal.Steps[3].Status != "pending" {
+		t.Fatalf("expected user-d1=in_progress, user-d2=pending, s2=pending; got %+v", goal.Steps)
+	}
 
-	// 2. firstOpenResearchStep prioritizes pending user-d1 even when regular step s2 is in_progress.
+	// 2. firstOpenResearchStep prioritizes active user-d1 even when regular steps remain.
 	next := firstOpenResearchStep(goal)
 	if next == nil || next.ID != "user-d1" {
-		t.Fatalf("expected user-d1 prioritized over s2 in_progress, got %+v", next)
+		t.Fatalf("expected user-d1 prioritized, got %+v", next)
 	}
 
 	// 3. validateDeepResearchGate rejects finish_research while user-* steps remain pending.
@@ -830,14 +833,15 @@ func TestLiveDirectiveStepsPrioritizedProtectedAndRescuedOnResume(t *testing.T) 
 		t.Fatalf("expected gate to block unfinished user-d1, got: %s", gateErr)
 	}
 
-	// 4. Checkpoint explicitly surfaces PENDING USER DIRECTIVES and sets NEXT STEP TO EXECUTE NOW to user-d1.
+	// 4. Checkpoint splits ACTIVE USER REQUEST TO COMPLETE NOW (user-d1) vs QUEUED (user-d2).
 	cp := buildDeepResearchCheckpointMessages("sys", "goal", t.TempDir(), gateState, goal, deepResearchProfileFor("standard"), 4, "context_refresh", "")
-	if len(cp) < 3 || !strings.Contains(cp[2].Content, "PENDING USER DIRECTIVES (HIGHEST PRIORITY") ||
-		!strings.Contains(cp[2].Content, "NEXT STEP TO EXECUTE NOW: [pending] User instruction: Add section about memory bandwidth bottlenecks (id=user-d1") {
+	if len(cp) < 3 || !strings.Contains(cp[2].Content, "ACTIVE USER REQUEST TO COMPLETE NOW (1 OF 2") ||
+		!strings.Contains(cp[2].Content, "QUEUED USER REQUESTS AFTER THIS ONE") ||
+		!strings.Contains(cp[2].Content, "NEXT STEP TO EXECUTE NOW: [in_progress] User instruction: Add section about memory bandwidth bottlenecks (id=user-d1") {
 		t.Fatalf("unexpected checkpoint content:\n%s", cp[2].Content)
 	}
 
-	// 5. research_plan(replace: true) preserves unfinished user-d1/user-d2 if omitted, and allows closing them explicitly.
+	// 5. research_plan(replace: true) preserves unfinished user-d1/user-d2 if omitted, and closing user-d1 promotes user-d2.
 	srv := &Server{}
 	dir := t.TempDir()
 	loaded := false
@@ -863,18 +867,30 @@ func TestLiveDirectiveStepsPrioritizedProtectedAndRescuedOnResume(t *testing.T) 
 		t.Fatalf("expected research_plan(replace=true) to protect unfinished user-d1/user-d2, got %+v", goal.Steps)
 	}
 
-	closeArgs, _ := json.Marshal(map[string]any{
+	closeOneArgs, _ := json.Marshal(map[string]any{
 		"steps": []map[string]any{
 			{"id": "user-d1", "title": "Applied bandwidth section", "status": "done"},
+		},
+	})
+	if _, _, _, _, err := srv.runDeepResearchTool(context.Background(), nopSink{}, chatRequestBody{}, dir, "m/t", gateState, goal, deepResearchProfileFor("standard"), &loaded, "research_plan", closeOneArgs, nil); err != nil {
+		t.Fatalf("research_plan close user-d1 err: %v", err)
+	}
+	nextAfterOne := firstOpenResearchStep(goal)
+	if nextAfterOne == nil || nextAfterOne.ID != "user-d2" || nextAfterOne.Status != "in_progress" {
+		t.Fatalf("expected user-d2 promoted to in_progress after closing user-d1, got %+v", nextAfterOne)
+	}
+
+	closeTwoArgs, _ := json.Marshal(map[string]any{
+		"steps": []map[string]any{
 			{"id": "user-d2", "title": "Applied latency table", "status": "done"},
 		},
 	})
-	if _, _, _, _, err := srv.runDeepResearchTool(context.Background(), nopSink{}, chatRequestBody{}, dir, "m/t", gateState, goal, deepResearchProfileFor("standard"), &loaded, "research_plan", closeArgs, nil); err != nil {
-		t.Fatalf("research_plan close user steps err: %v", err)
+	if _, _, _, _, err := srv.runDeepResearchTool(context.Background(), nopSink{}, chatRequestBody{}, dir, "m/t", gateState, goal, deepResearchProfileFor("standard"), &loaded, "research_plan", closeTwoArgs, nil); err != nil {
+		t.Fatalf("research_plan close user-d2 err: %v", err)
 	}
 	nextAfterClose := firstOpenResearchStep(goal)
 	if nextAfterClose == nil || nextAfterClose.ID != "s_new" {
-		t.Fatalf("expected regular step s_new after closing user directives, got %+v", nextAfterClose)
+		t.Fatalf("expected regular step s_new after closing all user directives, got %+v", nextAfterClose)
 	}
 
 	// 6. Resuming a goal that already had saved directives rescues them as user-* steps automatically.
@@ -912,7 +928,7 @@ func TestLiveDirectiveStepsPrioritizedProtectedAndRescuedOnResume(t *testing.T) 
 			return ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`}
 		}
 		for _, m := range req.Messages {
-			if m.Role == "user" && strings.Contains(m.Content, "PENDING USER DIRECTIVES") && strings.Contains(m.Content, "user-d1") {
+			if m.Role == "user" && strings.Contains(m.Content, "ACTIVE USER REQUEST TO COMPLETE NOW") && strings.Contains(m.Content, "user-d1") {
 				sawRescuedInResumeCheckpoint = true
 			}
 		}
@@ -943,5 +959,95 @@ func TestLiveDirectiveStepsPrioritizedProtectedAndRescuedOnResume(t *testing.T) 
 
 	if !sawRescuedInResumeCheckpoint {
 		t.Fatal("expected resume checkpoint to automatically promote saved directive d1 into priority step user-d1")
+	}
+}
+
+func TestDeepResearchAntiRedundancyDeleteAndSequentialDirectiveReminders(t *testing.T) {
+	srv := &Server{}
+	dir := t.TempDir()
+	loaded := true
+	profile := deepResearchProfileFor("standard")
+	state := &researchState{
+		PortalTitle: "Dedup Portal",
+		Goals: []researchGoal{{
+			ID:     1,
+			Status: "active",
+			Prompt: "Initial topic",
+			Steps: []researchStep{
+				{ID: "user-d1", Title: "User instruction: Merge duplicate chapter", Kind: "write", Status: "in_progress"},
+				{ID: "user-d2", Title: "User instruction: Add caveat to architecture", Kind: "write", Status: "pending"},
+			},
+		}},
+		Sources: []researchSource{
+			{ID: 1, URL: "https://example.org/1", Title: "Src 1", Domain: "example.org", Fetched: true},
+			{ID: 2, URL: "https://example.org/2", Title: "Src 2", Domain: "example.org", Fetched: true},
+		},
+		Articles: []researchArticle{
+			{Slug: "architecture", GoalID: 1, Order: 1, Title: "Architecture", Markdown: "## Overview\n\nCore content [1].", Citations: []int{1}},
+			{Slug: "duplicate-arch", GoalID: 1, Order: 2, Title: "Duplicate Architecture", Markdown: "## Repeat\n\nRepeated content [2].", Citations: []int{2}},
+		},
+	}
+	goal := &state.Goals[0]
+	mustArgs := func(v any) json.RawMessage {
+		b, _ := json.Marshal(v)
+		return b
+	}
+
+	// 1. research_edit_section returns sequential directive check-off reminder.
+	editOut, _, editProg, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, chatRequestBody{}, dir, "m/t", state, goal, profile, &loaded,
+		"research_edit_section",
+		mustArgs(map[string]any{"slug": "architecture", "heading": "Overview", "markdown": "Consolidated non-redundant overview [1, 2]."}),
+		nil,
+	)
+	if err != nil || !editProg {
+		t.Fatalf("research_edit_section failed: prog=%t err=%v", editProg, err)
+	}
+	if !strings.Contains(editOut, "[ACTIVE USER REQUEST — CHECK OFF ONE BY ONE]") || !strings.Contains(editOut, `id="user-d1"`) {
+		t.Fatalf("expected active user request check-off reminder, got:\n%s", editOut)
+	}
+
+	// 2. activeUserDirectiveReminder("web") warns to reuse existing fetched sources instead of redundant searches.
+	if webNote := activeUserDirectiveReminder(goal, state, "web"); !strings.Contains(webNote, "[USER REQUEST FOCUS — AVOID EXTRA RESEARCH]") {
+		t.Fatalf("expected avoid-extra-research note when >=2 fetched sources exist, got: %q", webNote)
+	}
+
+	// 3. research_delete_article deletes redundant duplicate, reorders remaining, and updates index.html.
+	delOut, _, delProg, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, chatRequestBody{}, dir, "m/t", state, goal, profile, &loaded,
+		"research_delete_article",
+		mustArgs(map[string]any{"slug": "duplicate-arch", "reason": "Merged duplicate into architecture"}),
+		nil,
+	)
+	if err != nil || !delProg || len(state.Articles) != 1 || state.Articles[0].Slug != "architecture" || state.Articles[0].Order != 1 {
+		t.Fatalf("research_delete_article failed: out=%q prog=%t err=%v articles=%+v", delOut, delProg, err, state.Articles)
+	}
+	if !strings.Contains(delOut, "[ACTIVE USER REQUEST — CHECK OFF ONE BY ONE]") {
+		t.Fatalf("expected check-off reminder on research_delete_article, got: %q", delOut)
+	}
+
+	// 4. Refuses deleting the last remaining article.
+	lastOut, _, lastProg, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, chatRequestBody{}, dir, "m/t", state, goal, profile, &loaded,
+		"research_delete_article",
+		mustArgs(map[string]any{"slug": "architecture", "reason": "Delete last"}),
+		nil,
+	)
+	if err != nil || lastProg || !strings.Contains(lastOut, "cannot delete the only remaining article") {
+		t.Fatalf("expected refusal when deleting last article: out=%q prog=%t err=%v", lastOut, lastProg, err)
+	}
+
+	// 5. Even during Goal #1, system prompt shows EXISTING RESEARCH PORTAL CONTEXT + anti-redundancy + delete tool.
+	sys := buildDeepResearchSystemPrompt(dir, state, goal, profile, false)
+	for _, want := range []string{
+		"EXISTING RESEARCH PORTAL CONTEXT:",
+		"ANTI-REDUNDANCY & EDITORIAL UPGRADE RULE",
+		"ORDERED USER DIRECTIVES RULE",
+		"research_delete_article",
+		`slug="architecture"`,
+	} {
+		if !strings.Contains(sys, want) {
+			t.Fatalf("system prompt missing %q", want)
+		}
 	}
 }

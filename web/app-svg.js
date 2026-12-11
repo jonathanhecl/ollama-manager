@@ -3512,6 +3512,7 @@ function renderAssistantToolLogEntry(e, toolIdx, msgId) {
     research_publish_article: "chat.tool.research_publish_article",
     research_append_section: "chat.tool.research_append_section",
     research_edit_section: "chat.tool.research_edit_section",
+    research_delete_article: "chat.tool.research_delete_article",
     research_get_article: "chat.tool.research_get_article",
     research_read_source: "chat.tool.research_read_source",
     research_save_concept: "chat.tool.research_save_concept",

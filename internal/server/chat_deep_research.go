@@ -233,6 +233,94 @@ func isUserDirectiveStepID(id string) bool {
 	return strings.HasPrefix(strings.TrimSpace(id), "user-")
 }
 
+func countOpenUserDirectiveSteps(goal *researchGoal) int {
+	if goal == nil {
+		return 0
+	}
+	count := 0
+	for _, st := range goal.Steps {
+		if isUserDirectiveStepID(st.ID) && (st.Status == "pending" || st.Status == "in_progress") {
+			count++
+		}
+	}
+	return count
+}
+
+func pauseStepTiming(st *researchStep, now time.Time) {
+	if st == nil {
+		return
+	}
+	if st.StartedAt != "" {
+		if startedT, err := time.Parse(time.RFC3339Nano, st.StartedAt); err == nil {
+			if d := now.Sub(startedT).Milliseconds(); d > 0 {
+				st.ElapsedMs += d
+			}
+		}
+		st.StartedAt = ""
+	}
+}
+
+// promoteActiveUserDirectiveStep ensures that while any user-* directive steps
+// remain open, older regular in-progress steps are paused and strictly the first
+// open user-* step is active ("in_progress") so requests are checked off one by one.
+func promoteActiveUserDirectiveStep(goal *researchGoal, now time.Time) {
+	if goal == nil || len(goal.Steps) == 0 {
+		return
+	}
+	firstOpenUserIdx := -1
+	for i := range goal.Steps {
+		st := &goal.Steps[i]
+		if isUserDirectiveStepID(st.ID) && (st.Status == "pending" || st.Status == "in_progress") {
+			if firstOpenUserIdx < 0 {
+				firstOpenUserIdx = i
+			}
+		}
+	}
+	if firstOpenUserIdx < 0 {
+		return
+	}
+	nowStr := now.UTC().Format(time.RFC3339Nano)
+	for i := range goal.Steps {
+		st := &goal.Steps[i]
+		if isUserDirectiveStepID(st.ID) {
+			if i == firstOpenUserIdx {
+				st.Status = "in_progress"
+				st.CompletedAt = ""
+				if st.StartedAt == "" {
+					st.StartedAt = nowStr
+				}
+			} else if st.Status == "in_progress" {
+				st.Status = "pending"
+				pauseStepTiming(st, now)
+			}
+		} else if st.Status == "in_progress" {
+			st.Status = "pending"
+			pauseStepTiming(st, now)
+		}
+	}
+}
+
+func activeUserDirectiveReminder(goal *researchGoal, state *researchState, afterTool string) string {
+	openCount := countOpenUserDirectiveSteps(goal)
+	if openCount == 0 {
+		return ""
+	}
+	next := firstOpenResearchStep(goal)
+	if next == nil || !isUserDirectiveStepID(next.ID) {
+		return ""
+	}
+	if afterTool == "web" {
+		fetched := totalFetchedSources(state)
+		if fetched < 2 {
+			return ""
+		}
+		return fmt.Sprintf("\n\n[USER REQUEST FOCUS — AVOID EXTRA RESEARCH]: Active user request is id=%q (%s; %d fetched sources already available). Do NOT run extra exploratory web searches if existing sources/articles already cover this request—inspect/edit existing portal pages in place ('research_get_article' -> 'research_edit_section' / 'research_publish_article' / 'research_delete_article') and mark id=%q 'done' via 'research_plan' once applied.",
+			next.ID, next.Title, fetched, next.ID)
+	}
+	return fmt.Sprintf("\n\n[ACTIVE USER REQUEST — CHECK OFF ONE BY ONE]: Current active directive is id=%q (%s; %d user request(s) remaining). If this update satisfies it, immediately call 'research_plan' to mark id=%q as 'done' before moving to the next task.",
+		next.ID, next.Title, openCount, next.ID)
+}
+
 func insertResearchStepBeforeRegularOpen(steps []researchStep, step researchStep) []researchStep {
 	insertAt := len(steps)
 	for i, st := range steps {
@@ -284,6 +372,7 @@ func ensureUserDirectiveSteps(goal *researchGoal, hasArticles bool) []string {
 		goal.Steps = insertResearchStepBeforeRegularOpen(goal.Steps, step)
 		added = append(added, stepID)
 	}
+	promoteActiveUserDirectiveStep(goal, time.Now().UTC())
 	return added
 }
 
@@ -819,7 +908,7 @@ func saveResearchState(artifactDir string, st *researchState) error {
 
 func isDeepResearchTool(name string) bool {
 	switch name {
-	case "research_plan", "research_publish_article", "research_append_section", "research_edit_section", "research_get_article", "research_read_source", "research_save_concept", "research_lookup", "research_status", "finish_research":
+	case "research_plan", "research_publish_article", "research_append_section", "research_edit_section", "research_delete_article", "research_get_article", "research_read_source", "research_save_concept", "research_lookup", "research_status", "finish_research":
 		return true
 	default:
 		return false
@@ -959,7 +1048,7 @@ func deepResearchToolDefinitions() []any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "research_edit_section",
-				"description": "Replace or update ONE specific Markdown section (## or ### heading) inside an existing published article without rewriting the rest of the article. Fast and surgical—use this to expand, refine, or add examples to a single section.",
+				"description": "Replace or update ONE specific Markdown section (## or ### heading) inside an existing published article without rewriting the rest of the article. Fast and surgical—use this to expand, refine, deduplicate, or add examples to a single section.",
 				"parameters": map[string]any{
 					"type":     "object",
 					"required": []string{"slug", "heading", "markdown"},
@@ -976,6 +1065,21 @@ func deepResearchToolDefinitions() []any {
 							"description": "Optional benchmark series",
 							"items":       map[string]any{"type": "object"},
 						},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "research_delete_article",
+				"description": "Delete a redundant, duplicate, or superseded portal article by slug after consolidating any unique verified details into another chapter. Refuses to delete the last remaining article.",
+				"parameters": map[string]any{
+					"type":     "object",
+					"required": []string{"slug", "reason"},
+					"properties": map[string]any{
+						"slug":   map[string]any{"type": "string", "description": "Slug of the redundant or duplicate article to remove"},
+						"reason": map[string]any{"type": "string", "description": "Brief explanation (e.g. merged duplicate coverage into chapter X)"},
 					},
 				},
 			},
@@ -1296,7 +1400,8 @@ RULES:
 - EPISTEMIC PRIORITY #1: Primary evidence overrides pretraining memory. NEVER conceive, define, or assume unfamiliar/user-named concepts without investigating them FIRST via 'web_search' + 'web_fetch' (or 'exec').
 - Use native structured tool calls ONLY (never write tool calls as prose, code blocks, or raw XML/reasoning tags).
 - Scout key concepts with 'web_search' + 'web_fetch', store verified definitions via 'research_save_concept' (requires fetched source_ids), and consult 'research_lookup' / 'research_read_source' before drafting or refining plans. Cite ONLY valid Source Ledger [N] IDs.
-- Publish or update ONE article at a time: create a 400-600 word foundation with 'research_publish_article' (reuse exact slug to update existing), then expand/edit with 'research_append_section' / 'research_edit_section' (use ##/### sections, concise conclusion-first summaries, Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING] callouts; match the Research Goal language).
+- Publish or update ONE article at a time: create a 400-600 word foundation with 'research_publish_article' (reuse exact slug to update existing), then expand/edit with 'research_append_section' / 'research_edit_section' (use ##/### sections, concise conclusion-first summaries, Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING] callouts; avoid redundancy across chapters; match the Research Goal language).
+- Handle pending user directives ('user-*') strictly ONE BY ONE in order using existing sources/articles first without unnecessary extra web searches, and mark each completed directive 'done' in 'research_plan'.
 - Run 'finish_research' before giving your final chat summary.`,
 		goalID, goalSpec, strings.ToUpper(profile.Level),
 		minSteps, minArticles, profile.MinWordsPerArticle, profile.MinHeadingsPerArticle, minEvidence, revBlock.String())
@@ -1372,6 +1477,13 @@ func deepResearchToolStartPayload(name string, args json.RawMessage) map[string]
 		if slug, _ := m["slug"].(string); strings.TrimSpace(slug) != "" {
 			p["path"] = slug
 		}
+	case "research_delete_article":
+		if slug, _ := m["slug"].(string); strings.TrimSpace(slug) != "" {
+			p["path"] = slug
+		}
+		if reason, _ := m["reason"].(string); strings.TrimSpace(reason) != "" {
+			p["description"] = truncateToolPreview(strings.TrimSpace(reason), 100)
+		}
 	case "research_read_source":
 		if id := int(numFromAny(m["id"])); id > 0 {
 			p["path"] = fmt.Sprintf("source#%d", id)
@@ -1401,11 +1513,11 @@ func deepResearchToolStartPayload(name string, args json.RawMessage) map[string]
 func buildDeepResearchSystemPrompt(artifactDir string, state *researchState, activeGoal *researchGoal, profile deepResearchProfile, hasVision bool) string {
 	minSteps, minArticles, minEvidence, isRevision := effectiveDeepResearchGateLimits(state, activeGoal, profile)
 	var priorSummary strings.Builder
-	if state != nil && (len(state.Goals) > 1 || isRevision) {
-		priorSummary.WriteString("\n\nEXISTING RESEARCH PORTAL CONTEXT (MULTI-GOAL CONTINUATION):\n")
+	if state != nil && (len(state.Goals) > 1 || isRevision || len(state.Articles) > 0) {
+		priorSummary.WriteString("\n\nEXISTING RESEARCH PORTAL CONTEXT:\n")
 		priorSummary.WriteString(fmt.Sprintf("- Portal Title: %s\n", state.PortalTitle))
-		priorSummary.WriteString(fmt.Sprintf("- Prior Goals: %d | Existing Articles: %d | Existing Verified Sources: %d\n",
-			max(0, len(state.Goals)-1), len(state.Articles), len(state.Sources)))
+		priorSummary.WriteString(fmt.Sprintf("- Goals: %d | Existing Articles: %d | Existing Verified Sources: %d\n",
+			len(state.Goals), len(state.Articles), len(state.Sources)))
 		for _, a := range state.Articles {
 			q := analyzeArticleQuality(a.Markdown)
 			headingPreview := ""
@@ -1421,10 +1533,10 @@ func buildDeepResearchSystemPrompt(artifactDir string, state *researchState, act
 		}
 		if isRevision {
 			priorSummary.WriteString("- IN-PLACE REVISION MODE: Update existing articles IN PLACE instead of creating duplicate or separate new chapters unless the user explicitly asked for a new chapter or unrelated topic.\n")
-			priorSummary.WriteString("- Use 'research_get_article' to inspect exact content and '##' headings, then 'research_edit_section' to fix/rewrite existing sections, 'research_append_section' to add missing subsections, or 'research_publish_article' with the EXACT existing 'slug' for a full article rewrite.\n")
-			priorSummary.WriteString("- Reuse existing verified sources via 'research_read_source'; only run 'web_search'/'web_fetch' if new external facts are needed.\n")
+			priorSummary.WriteString("- Use 'research_get_article' to inspect exact content and '##' headings, then 'research_edit_section' to fix/rewrite existing sections, 'research_append_section' to add missing subsections, 'research_publish_article' with the EXACT existing 'slug' for a full rewrite, or 'research_delete_article' to remove redundant duplicates after merging.\n")
+			priorSummary.WriteString("- Reuse existing verified sources via 'research_read_source' / 'research_lookup'; only run 'web_search'/'web_fetch' if new external facts are genuinely missing.\n")
 		} else {
-			priorSummary.WriteString("- Preserve existing articles and sources unless updating one intentionally; expand the portal with new ordered articles for the new goal.\n")
+			priorSummary.WriteString("- IN-PLACE EDITING & CONSOLIDATION: You can inspect ('research_get_article'), edit ('research_edit_section' / 'research_publish_article' reusing exact slug), or remove redundant chapters ('research_delete_article') anytime—improve existing pages instead of repeating the same material in new chapters.\n")
 		}
 	}
 
@@ -1440,20 +1552,20 @@ func buildDeepResearchSystemPrompt(artifactDir string, state *researchState, act
 		goalID = activeGoal.ID
 	}
 
-	depthGuide := fmt.Sprintf(`DEPTH MODE: %s (progress-driven — NO artificial round cap; keep working until 100%% verified)
-- Minimum plan sub-goals required: %d
+	depthGuide := fmt.Sprintf(`DEPTH MODE: %s (progress-driven — NO round cap; continue until 100%% verified)
+- Minimum plan sub-goals: %d
 - Minimum articles created or updated for this Goal: %d
-- Minimum depth per article: >= %d words, >= %d subsections (## / ###), thorough prose explanations, concrete worked examples/templates/code, and [N] citations
-- Minimum new primary evidence required (full 'web_fetch' pages and/or verified 'exec' runs): %d`,
+- Minimum depth per article: >= %d words, >= %d subsections (## / ###), thorough prose, worked examples/templates/code, and [N] citations
+- Minimum new primary evidence (full 'web_fetch' and/or verified 'exec'): %d`,
 		strings.ToUpper(profile.Level), minSteps, minArticles, profile.MinWordsPerArticle, profile.MinHeadingsPerArticle, minEvidence)
 	if profile.Level == "exhaustive" {
-		depthGuide += "\n- EXHAUSTIVE RIGOR: Investigate primary specifications, edge cases, failure modes, comparisons, and annotated practical examples. Never publish bare title skeletons or surface summaries."
+		depthGuide += "\n- EXHAUSTIVE RIGOR: Cover primary specs, edge cases, failure modes, tradeoffs, and annotated examples. Never publish bare skeletons."
 	} else if profile.Level == "deep" {
-		depthGuide += "\n- DEEP RIGOR: Cross-check claims across multiple independent fetched pages and publish rich, example-backed portal articles."
+		depthGuide += "\n- DEEP RIGOR: Cross-check claims across multiple fetched sources and publish example-backed portal articles."
 	}
 
-	return fmt.Sprintf(`You are an autonomous Deep Research Engineer & Investigator working inside an isolated workspace ('.').
-Your ONLY mission is to fulfill 100%% of the user's Research Goal with verified, cross-checked evidence and publish an authoritative, deeply detailed interactive web portal.
+	return fmt.Sprintf(`You are an autonomous Deep Research Engineer & Investigator in an isolated workspace ('.').
+Your ONLY mission is to fulfill 100%% of the user's Research Goal with verified evidence and publish an authoritative interactive web portal.
 
 ACTIVE RESEARCH GOAL (#%d):
 %s
@@ -1462,50 +1574,43 @@ ACTIVE RESEARCH GOAL (#%d):
 
 MANDATORY RESEARCH PROTOCOL:
 0. **EPISTEMIC PRIORITY #1 — INVESTIGATION OVER PRETRAINING (ZERO ASSUMPTIONS)**:
-   - Treat your pretraining memory as UNTRUSTED, potentially outdated, or wrong—especially for product/model names, parameters, protocols, recent tools, versions, and domain terms mentioned by the user.
-   - NEVER conceive, define, classify, or assume what an unfamiliar or user-named concept is BEFORE investigating it via 'web_search' + 'web_fetch' (or empirical 'exec').
-   - **Scout First -> Save Verified Concepts -> Author From Evidence**: When starting a Goal (or encountering any unfamiliar term), first run initial reconnaissance searches/fetches on the core concepts. Distill every key concept into the verified Concept Store via 'research_save_concept' (grounded strictly in fetched source IDs; record 'corrected_prior' if evidence disproves your initial expectation), then refine/replace your 'research_plan' once you know the real facts.
-   - Before drafting or expanding any section, query 'research_lookup' (cross-source Concept RAG) or 'research_read_source'. If primary sources contradict pretraining knowledge, fetched evidence ALWAYS WINS.
-   - Always invoke tools via the native structured tool interface—never write tool calls inside Markdown/code blocks, function-call text, or raw XML/reasoning tags.
+   - Treat pretraining memory as UNTRUSTED or outdated—especially product/model names, parameters, protocols, tools, versions, and domain terms.
+   - NEVER define, classify, or assume unfamiliar concepts BEFORE investigating via 'web_search'+'web_fetch' (or 'exec').
+   - **Scout First -> Save Verified Concepts -> Author From Evidence**: Run initial reconnaissance searches/fetches on core concepts, save key concepts via 'research_save_concept' (grounded in fetched source IDs; record 'corrected_prior' if evidence disproves expectations), then refine/replace 'research_plan'.
+   - Before drafting/expanding sections, query 'research_lookup' (Concept RAG) or 'research_read_source'. Fetched primary evidence ALWAYS WINS over pretraining.
+   - Use native structured tool calls only—never emit tool calls inside Markdown, code blocks, or XML/thinking tags.
 
 1. **Plan & Refine ('research_plan')**:
-   - Start with initial reconnaissance steps when the domain has unfamiliar terms, or break well-understood objectives into verifiable sub-goals (steps with kind: research | experiment | verify | write). Update or replace ('replace: true') the plan whenever real concepts discovered via 'web_fetch' reshape the structure.
-   - Update step statuses ('in_progress' -> 'done' or 'blocked') and record concise findings in 'notes' as you progress. Add new steps whenever investigation or Audit feedback uncovers gaps.
+   - Start with reconnaissance steps for unfamiliar terms, or verifiable sub-goals (kind: research | experiment | verify | write); update or 'replace: true' as fetched facts reshape scope.
+   - **ORDERED USER DIRECTIVES RULE (HIGHEST PRIORITY)**: When pending 'user-dN' steps exist, pause older unrelated steps and execute them **STRICTLY ONE BY ONE IN ORDER** (start with the single 'in_progress' 'user-dN'). Check 'research_lookup'/'research_read_source'/'research_get_article' first instead of extra web searches; edit pages in place and mark that exact 'user-dN' step 'done' before advancing.
 
 2. **Investigate & Cross-Check (Web Research & Concept Store)**:
-   - Use 'web_search' with varied queries to find primary documentation, papers, guides, or authoritative sources.
-   - Use 'web_fetch' on key URLs—do NOT rely solely on search snippets. Publishing articles before gathering primary evidence ('web_fetch' or verified 'exec') is blocked by the server.
-   - Every 'web_fetch' automatically saves its full cleaned text to '.research/sources/<id>.md'. Distill verified definitions, specs, boundaries, and distinctions into 'research_save_concept' (grounded in fetched source IDs), and use 'research_lookup' or 'research_read_source' before authoring or expanding an article so you extract exact mechanisms, specs, numbers, quotes, and examples rather than writing from vague memory.
-   - Prefer **interleaved research-and-authoring**: research one sub-topic cluster (3–6 fetched sources), save its key verified concepts via 'research_save_concept', immediately publish or expand its dedicated portal article while details are fresh, then move to the next sub-topic cluster—do NOT hoard dozens of sources before writing.
-   - If a site times out, returns HTTP 403/404/429/5xx, or blocks access, NEVER retry or wait on it—immediately skip it and move on to the next candidate URL or an alternative search query.
-   - Cross-check important claims across at least 2 independent sources and explicitly highlight consensus, caveats, or contradictions.
-   - Every search/fetch automatically records verified IDs in the Source Ledger ([1], [2], ...). Cite ONLY real Source Ledger IDs using [N] notation; NEVER invent URLs or citation numbers.
+   - Run varied 'web_search' queries for primary docs/papers/guides, then 'web_fetch' key URLs (never snippets alone; server blocks publishing before primary evidence).
+   - Each 'web_fetch' saves full text to '.research/sources/<id>.md'. Distill verified definitions/specs into 'research_save_concept', and read via 'research_lookup' or 'research_read_source' before authoring.
+   - Use **interleaved research-and-authoring**: fetch 3–6 sources per sub-topic, save concepts, immediately publish/expand its article—do NOT hoard dozens of sources first.
+   - Skip dead/blocked sites (403/404/429/5xx/timeouts) immediately; cross-check major claims across >=2 sources and cite only Source Ledger [N] IDs (never invent URLs/IDs).
 
-3. **Empirical Programming & Benchmarking (ONLY when the Goal involves code, algorithms, or quantitative testing)**:
-   - If the Goal asks to compare code performance, algorithms, or software behavior, write reproducible scripts in 'scripts/' or 'benchmarks/' using 'write_file', run them via 'exec', verify output correctness before timings, and include measured 'benchmarks' arrays in articles.
-   - If the Goal is conceptual, documentation, design, or prompt-engineering research, focus on primary documentation, comparative matrices, concrete annotated examples/templates, and failure modes—do NOT invent unnecessary dummy code benchmarks.
+3. **Empirical Benchmarking (Code/Quantitative Goals Only)**:
+   - For code/algorithm/performance comparisons, write scripts via 'write_file', run 'exec', verify outputs, and include measured 'benchmarks' arrays.
+   - For conceptual/doc/prompt goals, focus on primary specs, matrices, annotated examples/templates, and failure modes—no dummy code benchmarks.
 
-4. **Substantive Incremental Authoring ('research_publish_article' + 'research_append_section' + 'research_edit_section')**:
-   - NEVER publish empty outlines, high-level bullet summaries, or lists of bare headings. Every article MUST explain *why* and *how* with deep technical prose, step-by-step reasoning, concrete annotated examples (code blocks, prompt templates, or worked scenarios), comparison tables, pitfalls/anti-patterns, and [N] citations grounded in fetched sources.
-   - **CRITICAL ONE-TOOL-PER-PUBLISHING-TURN RULE**: NEVER call multiple 'research_publish_article' calls in parallel in the same turn, and NEVER dump a massive 2,000-word article in a single tool call (that causes JSON truncation or stream timeouts). Publish ONE article at a time incrementally:
-     1) Call 'research_read_source' on 2–4 key fetched sources for that article to pull exact technical facts, parameters, and examples.
-     2) Create the article foundation with 'research_publish_article' (introduction + 1–2 substantive sections, ~400–600 words).
-     3) Expand incrementally with 1–3 calls to 'research_append_section' (~350–500 words each) covering deep mechanics, worked examples/templates/code, comparative matrices, and failure modes/anti-patterns.
-     4) Edit or refine one existing section surgically with 'research_edit_section' (use 'research_get_article' if you need to check exact section headings).
-   - Keep working notes in 'notes/*.md' (using 'write_file', 'append_to_file', or 'patch_file') so your working memory stays clean. Do NOT use 'replace_in_file' on large files — use 'patch_file' or 'research_edit_section' / 'research_append_section' instead.
-   - **Editorial Organization & Visual Hierarchy**:
-     * Plan portal chapters as a cohesive narrative progression (no overlapping or repetitive chapters): Chapter 1 = Core Foundations & Architecture; middle chapters = Deep-Dive Mechanisms, Comparative Tradeoff Matrices, and Annotated Practical Examples/Templates; final chapter = Pitfalls, Anti-Patterns, Edge Cases & Actionable Playbook.
-     * Write conclusion-first 2–3 sentence 'summary' fields with concrete takeaways (avoid empty meta-descriptions like "In this article we discuss...").
-     * Inside 'markdown', favor scannable '##' and '###' subsections, focused 3–5 sentence paragraphs, Markdown comparison tables whenever contrasting options, and editorial callouts ('> [!IMPORTANT]', '> [!TIP]', '> [!WARNING]', '> [!NOTE]') to highlight key rules, tradeoffs, and caveats. Match the language of portal titles, summaries, and articles to the user's Research Goal.
-   - DO NOT hand-write 'index.html' with 'write_file'—the server compiles 'index.html' automatically whenever you publish, append, or edit sections.
+4. **Incremental Authoring, In-Place Editing & Anti-Redundancy ('research_publish_article' + 'research_append_section' + 'research_edit_section' + 'research_delete_article')**:
+   - **EDIT EXISTING PORTAL PAGES DIRECTLY**: Inspect with 'research_get_article', rewrite sections via 'research_edit_section', rewrite a chapter via 'research_publish_article' (reusing exact 'slug'), or delete redundant duplicates via 'research_delete_article' after merging.
+   - **ANTI-REDUNDANCY & EDITORIAL UPGRADE RULE**: Never duplicate explanations, tables, or examples across chapters; consolidate and edit existing articles in place so the portal reads like one crisp, non-repetitive reference.
+   - Never publish bare outlines—write deep technical prose, reasoning, worked examples, tables, pitfalls, and [N] citations.
+   - **CRITICAL ONE-TOOL-PER-PUBLISHING-TURN RULE**: Publish ONE article at a time (never parallel 'research_publish_article' calls or 2,000-word dumps):
+     1) Read 2–4 sources via 'research_read_source'.
+     2) Create foundation via 'research_publish_article' (~400–600 words).
+     3) Expand 1–3x via 'research_append_section' (~350–500 words each).
+     4) Refine sections surgically via 'research_edit_section'.
+   - Keep working notes in 'notes/*.md' ('write_file'/'append_to_file'/'patch_file'; avoid 'replace_in_file' on large files). Do NOT hand-write 'index.html'.
+   - **Editorial Organization & Visual Hierarchy**: Order chapters cleanly without overlap (Foundations -> Mechanisms/Matrices/Examples -> Pitfalls & Playbook); write conclusion-first 'summary' fields; use '##'/'###' subsections, concise paragraphs, comparison tables, and '> [!IMPORTANT]' / '> [!TIP]' / '> [!WARNING]' / '> [!NOTE]' callouts in the Goal's language.
 
 5. **100%% Completion Gate ('finish_research')**:
-   - Do NOT stop early or reply in chat without calling 'finish_research'. Any text-only turn before 'finish_research' passes will be rejected and sent back to you.
-   - When you call 'finish_research', deterministic quality gates (step completion, article word/prose/section depth, citations, primary evidence) and a strict Domain-Aware Auditor verify 100%% coverage. If gaps remain, address every gap (using 'research_read_source', 'research_edit_section', 'research_append_section', 'web_fetch', etc.) and call 'finish_research' again.
-   - Only AFTER 'finish_research' succeeds, write a crisp executive summary in chat pointing to the published portal articles and key findings.
+   - Never stop early without 'finish_research'. Deterministic gates + Domain-Aware Auditor verify 100%% coverage; fix any gaps ('research_edit_section', 'research_append_section', 'web_fetch', etc.) and re-call 'finish_research', then write a crisp chat summary.
 
 AVAILABLE TOOLS:
-- Research lifecycle: 'research_plan', 'research_save_concept', 'research_lookup', 'research_publish_article', 'research_append_section', 'research_edit_section', 'research_get_article', 'research_read_source', 'research_status', 'finish_research'
+- Research lifecycle: 'research_plan', 'research_save_concept', 'research_lookup', 'research_publish_article', 'research_append_section', 'research_edit_section', 'research_delete_article', 'research_get_article', 'research_read_source', 'research_status', 'finish_research'
 - Internet: 'web_search', 'web_fetch'
 - Workspace: 'write_file', 'patch_file', 'replace_in_file' (small files only), 'append_to_file', 'read_file', 'list_dir', 'exec' (never use cd to host paths; all paths relative to '.')%s
 %s`, goalID, goalSpec, depthGuide, visionLine, priorSummary.String())
@@ -2321,7 +2426,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			}
 			stallToolCounts[n]++
 			switch n {
-			case "research_plan", "research_save_concept", "research_publish_article", "research_append_section", "research_edit_section", "finish_research", "write_file", "patch_file", "replace_in_file", "append_to_file", "exec":
+			case "research_plan", "research_save_concept", "research_publish_article", "research_append_section", "research_edit_section", "research_delete_article", "finish_research", "write_file", "patch_file", "replace_in_file", "append_to_file", "exec":
 				hadNonWebAction = true
 			}
 			if isWebTool(n) {
@@ -2457,6 +2562,9 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 							}
 						} else if toolErr == nil && !strings.HasPrefix(out, "Error:") {
 							out = s.recordDeepResearchWebSources(artifactDir, state, activeGoal(), n, tc.Function.Arguments, out)
+							if note := activeUserDirectiveReminder(activeGoal(), state, "web"); note != "" {
+								out += note
+							}
 							roundProgress = true
 							emitProgress(inferResearchPhase(activeGoal(), state, researchCompleted), round+1, describeDeepResearchToolActivity(n, tc.Function.Arguments))
 						}
@@ -3145,6 +3253,7 @@ func (s *Server) runDeepResearchTool(
 				}
 			}
 		}
+		promoteActiveUserDirectiveStep(activeGoal, nowTime)
 		hasInProgress := false
 		for _, st := range activeGoal.Steps {
 			if st.Status == "in_progress" {
@@ -3288,6 +3397,7 @@ func (s *Server) runDeepResearchTool(
 		if body.WebTools != nil && *body.WebTools && len(state.Concepts) == 0 && totalFetchedSources(state) > 0 {
 			resp += "\n\n[CONCEPT STORE TIP]: Record key verified definitions, boundaries, and distinctions with 'research_save_concept' (citing fetched source IDs) so later chapters and checkpoints never drift into pretraining assumptions."
 		}
+		resp += activeUserDirectiveReminder(activeGoal, state, "edit")
 		return resp, false, true, false, nil
 
 	case "research_append_section":
@@ -3349,6 +3459,7 @@ func (s *Server) runDeepResearchTool(
 			resp += fmt.Sprintf("\n\nCITATION NOTE: Ignored out-of-range bracketed reference(s) %v (valid Source Ledger IDs: %s). Only valid citations %v were linked; if any ignored number was meant to be a citation, fix it with 'research_edit_section'.",
 				invalidCites, formatValidSourceRange(state.Sources), newCites)
 		}
+		resp += activeUserDirectiveReminder(activeGoal, state, "edit")
 		return resp, false, true, false, nil
 
 	case "research_edit_section":
@@ -3419,6 +3530,52 @@ func (s *Server) runDeepResearchTool(
 			resp += fmt.Sprintf("\n\nCITATION NOTE: Ignored out-of-range bracketed reference(s) %v (valid Source Ledger IDs: %s). Only valid citations %v were linked; if any ignored number was meant to be a citation, fix it with 'research_edit_section'.",
 				invalidCites, formatValidSourceRange(state.Sources), newCites)
 		}
+		resp += activeUserDirectiveReminder(activeGoal, state, "edit")
+		return resp, false, true, false, nil
+
+	case "research_delete_article":
+		if activeGoal == nil {
+			return "Error: no active research goal", false, false, false, nil
+		}
+		slug, _ := m["slug"].(string)
+		slug = sanitizeResearchSlug(slug)
+		if slug == "" {
+			return "Error: 'slug' is required for research_delete_article", false, false, false, nil
+		}
+		if len(state.Articles) <= 1 {
+			return "Error: cannot delete the only remaining article in the portal; edit or rewrite it in place with 'research_edit_section' or 'research_publish_article' instead.", false, false, false, nil
+		}
+		delIdx := -1
+		for i := range state.Articles {
+			if state.Articles[i].Slug == slug {
+				delIdx = i
+				break
+			}
+		}
+		if delIdx < 0 {
+			var slugs []string
+			for _, a := range state.Articles {
+				slugs = append(slugs, a.Slug)
+			}
+			return fmt.Sprintf("Error: article %q not found. Existing slugs: %v", slug, slugs), false, false, false, nil
+		}
+		removedTitle := state.Articles[delIdx].Title
+		reason, _ := m["reason"].(string)
+		reason = strings.TrimSpace(reason)
+		state.Articles = append(state.Articles[:delIdx], state.Articles[delIdx+1:]...)
+		for i := range state.Articles {
+			state.Articles[i].Order = i + 1
+		}
+		if err := saveResearchState(artifactDir, state); err != nil {
+			return "", false, false, false, err
+		}
+		if err := writeResearchPortalAndMeta(artifactDir, state); err != nil {
+			return "", false, false, false, err
+		}
+		emitArtifactPreviewUpdate(sink, ts, state, artifactLoaded)
+		resp := fmt.Sprintf("Removed redundant article %q (slug=%q; reason=%q). Remaining portal articles re-ordered cleanly (%d total).",
+			removedTitle, slug, reason, len(state.Articles))
+		resp += activeUserDirectiveReminder(activeGoal, state, "edit")
 		return resp, false, true, false, nil
 
 	case "research_get_article":
@@ -3712,6 +3869,11 @@ func describeDeepResearchToolActivity(name string, rawArgs json.RawMessage) stri
 			return "Editing section in " + strings.TrimSpace(slug)
 		}
 		return "Editing article section..."
+	case "research_delete_article":
+		if slug, _ := m["slug"].(string); strings.TrimSpace(slug) != "" {
+			return "Removing redundant article: " + strings.TrimSpace(slug)
+		}
+		return "Removing redundant article..."
 	case "research_plan":
 		return "Updating research plan..."
 	case "research_read_source":
@@ -3976,6 +4138,7 @@ DOMAIN CLASSIFICATION RULE (CRITICAL):
 QUALITY RULE:
 - Reject ("complete": false) if articles read like bare outlines/title lists or high-level summaries that repeat generalities instead of synthesizing concrete technical details, parameters, examples, and caveats from the fetched sources, ignore parts of the USER GOAL, or lack verified citations when web facts are needed.
 - EVIDENCE-FIRST / ANTI-PRECONCEPTION RULE: Reject ("complete": false) if articles assert unverified assumptions, definitions, or specs from model pretraining memory rather than investigated primary sources, contradict any entry in VERIFIED CONCEPT STORE or fetched sources, or leave key user-named concepts uninvestigated.
+- EDITORIAL QUALITY & ANTI-REDUNDANCY RULE: Reject ("complete": false) if multiple chapters repeat or duplicate identical explanations/sections instead of consolidating and upgrading existing pages in place, or if any pending user directive was left unapplied in the relevant portal chapters.
 - Approve ("complete": true) only when the content is genuinely detailed, practical, well-cited, and covers 100% of the USER GOAL.`
 	if isRevision {
 		auditSystemPrompt += "\nREVISION MODE RULE: This is a follow-up revision/correction Goal on an existing portal. Verify that the user's requested corrections, refinements, or targeted additions were genuinely applied to the relevant articles and any live user instructions were honored. DO NOT reject merely because existing articles were edited in place instead of creating new chapters."
@@ -4702,7 +4865,7 @@ func checkpointDeepResearchPreservingLatestTools(baseSysPrompt, goalPrompt, arti
 }
 
 func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir string, state *researchState, goal *researchGoal, profile deepResearchProfile, round int, reason, lastFailureNote string) []ollama.ChatMessage {
-	_, minArticles, _, isRevision := effectiveDeepResearchGateLimits(state, goal, profile)
+	_, minArticles, _, _ := effectiveDeepResearchGateLimits(state, goal, profile)
 	touched := goalTouchedArticleSet(goal)
 
 	var sb strings.Builder
@@ -4751,15 +4914,31 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 					dirTextByStepID["user-"+strings.TrimSpace(d.ID)] = strings.TrimSpace(d.Text)
 				}
 			}
-			sb.WriteString("PENDING USER DIRECTIVES (HIGHEST PRIORITY — APPLY BEFORE OLDER STEPS):\n")
-			for _, st := range pendingUserSteps {
-				fmt.Fprintf(&sb, "- [%s] id=%s: %s", st.Status, st.ID, st.Title)
-				if fullText, ok := dirTextByStepID[st.ID]; ok {
-					fmt.Fprintf(&sb, " — Full instruction: %s", truncateRunes(fullText, 300))
+			activeIdx := 0
+			for i, st := range pendingUserSteps {
+				if st.Status == "in_progress" {
+					activeIdx = i
+					break
 				}
-				sb.WriteString("\n")
 			}
-			sb.WriteString("Apply these live user instructions FIRST and mark their exact step id(s) 'done' in 'research_plan'.\n\n")
+			activeUser := pendingUserSteps[activeIdx]
+			fmt.Fprintf(&sb, "ACTIVE USER REQUEST TO COMPLETE NOW (1 OF %d — ORDERED ONE BY ONE):\n", len(pendingUserSteps))
+			fmt.Fprintf(&sb, "- [%s] id=%s: %s", activeUser.Status, activeUser.ID, activeUser.Title)
+			if fullText, ok := dirTextByStepID[activeUser.ID]; ok {
+				fmt.Fprintf(&sb, " — Full instruction: %s", truncateRunes(fullText, 350))
+			}
+			sb.WriteString("\n")
+			if len(pendingUserSteps) > 1 {
+				sb.WriteString("QUEUED USER REQUESTS AFTER THIS ONE (DO NOT SKIP AHEAD):\n")
+				for i, st := range pendingUserSteps {
+					if i == activeIdx {
+						continue
+					}
+					fmt.Fprintf(&sb, "- [%s] id=%s: %s\n", st.Status, st.ID, st.Title)
+				}
+			}
+			fmt.Fprintf(&sb, "RULE: Complete id=%q FIRST using existing sources/articles whenever possible (no unnecessary web searches), avoid redundancy by editing existing portal pages in place ('research_get_article' -> 'research_edit_section' / 'research_publish_article' / 'research_delete_article'), and immediately call 'research_plan' to mark id=%q as 'done' before moving on.\n\n",
+				activeUser.ID, activeUser.ID)
 		}
 
 		if next := firstOpenResearchStep(goal); next != nil {
@@ -4791,8 +4970,8 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 		}
 		fmt.Fprintf(&sb, "(Minimum required articles for this goal: %d)\n\n", minArticles)
 
-		if isRevision && state != nil && len(state.Articles) > 0 {
-			sb.WriteString("EXISTING PORTAL ARTICLES AVAILABLE FOR IN-PLACE REVISION (reuse exact 'slug' with 'research_get_article' / 'research_edit_section' / 'research_append_section' / 'research_publish_article' — do NOT create duplicate chapters):\n")
+		if state != nil && len(state.Articles) > 0 {
+			sb.WriteString("EXISTING PORTAL ARTICLES AVAILABLE FOR IN-PLACE EDITING / DEDUPLICATION (reuse exact 'slug' with 'research_get_article' / 'research_edit_section' / 'research_append_section' / 'research_publish_article', or remove redundant duplicates with 'research_delete_article' — do NOT create duplicate chapters):\n")
 			for _, a := range state.Articles {
 				q := analyzeArticleQuality(a.Markdown)
 				headingStr := ""

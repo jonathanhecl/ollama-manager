@@ -1899,6 +1899,12 @@ func toolUsageGuide(name string) string {
 			"  * 'slug': string (existing article slug)\n" +
 			"  * 'heading': string (heading title of the section to replace)\n" +
 			"  * 'markdown': string (updated body content for that section)"
+	case "research_delete_article":
+		return "\n\nCorrect usage of 'research_delete_article':\n" +
+			"- Description: Remove a duplicate or redundant article by slug after consolidating unique material (refuses to delete the last remaining article).\n" +
+			"- Required Arguments:\n" +
+			"  * 'slug': string (slug of redundant article)\n" +
+			"  * 'reason': string (short explanation)"
 	case "research_get_article":
 		return "\n\nCorrect usage of 'research_get_article':\n" +
 			"- Required Arguments:\n" +

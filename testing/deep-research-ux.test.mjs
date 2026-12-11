@@ -502,6 +502,7 @@ test("concept store tools and concepts_count pill are wired in app-svg.js and i1
   for (const key of [
     "chat.tool.research_save_concept",
     "chat.tool.research_lookup",
+    "chat.tool.research_delete_article",
     "chat.research.concepts",
     "chat.research.rag_exported",
   ]) {
@@ -509,6 +510,7 @@ test("concept store tools and concepts_count pill are wired in app-svg.js and i1
   }
   assert.ok(svgSrc.includes("research_save_concept"));
   assert.ok(svgSrc.includes("research_lookup"));
+  assert.ok(svgSrc.includes("research_delete_article"));
 
   const sb = {
     t: (k, vars = {}) => {

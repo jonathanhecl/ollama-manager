@@ -1172,11 +1172,12 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 	var artifactDir string
 	var ts string
 	if body.ArtifactDir != "" {
-		candidate := filepath.Join("artifacts", filepath.Clean(body.ArtifactDir))
-		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-			artifactDir = candidate
+		if dir, dirErr := resolveArtifactDirUnderRoot(body.ArtifactDir); dirErr == nil {
+			artifactDir = dir
 			ts = artifactRelID(artifactDir)
 			log.Printf("[artifact] reusing existing dir: %s", artifactDir)
+		} else {
+			log.Printf("[artifact] ignoring invalid artifact dir %q: %v", body.ArtifactDir, dirErr)
 		}
 	}
 
@@ -1972,6 +1973,46 @@ func artifactRelID(artifactDir string) string {
 		return rel
 	}
 	return filepath.Base(artifactDir)
+}
+
+// errInvalidArtifactDir marks a client-provided artifact directory that is
+// malformed or escapes the artifacts/ root.
+var errInvalidArtifactDir = errors.New("invalid artifact directory")
+
+// resolveArtifactDirUnderRoot validates a client-provided artifact directory
+// path (relative to the artifacts/ root) and returns the cleaned relative
+// path, e.g. "artifacts/<digest>/<timestamp>". It refuses absolute paths,
+// backslashes, NUL bytes, empty or dot segments, and any path that resolves
+// outside artifacts/. A well-formed path that does not exist as a directory
+// returns os.ErrNotExist.
+func resolveArtifactDirUnderRoot(rawTS string) (string, error) {
+	ts := strings.TrimSpace(rawTS)
+	if ts == "" || strings.ContainsRune(ts, 0) || strings.Contains(ts, "\\") || strings.HasPrefix(ts, "/") {
+		return "", errInvalidArtifactDir
+	}
+	parts := strings.Split(ts, "/")
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." {
+			return "", errInvalidArtifactDir
+		}
+	}
+	rel := filepath.Join(append([]string{"artifacts"}, parts...)...)
+	rootAbs, err := filepath.Abs("artifacts")
+	if err != nil {
+		return "", err
+	}
+	targetAbs, err := filepath.Abs(rel)
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(targetAbs, rootAbs+string(filepath.Separator)) {
+		return "", errInvalidArtifactDir
+	}
+	info, err := os.Stat(targetAbs)
+	if err != nil || !info.IsDir() {
+		return "", os.ErrNotExist
+	}
+	return rel, nil
 }
 
 // artifactModelDigest returns the unique digest of modelName (without the

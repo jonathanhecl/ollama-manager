@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1138,5 +1139,33 @@ func TestAgentModeDirectIndexHTMLOpensPreview(t *testing.T) {
 	}
 	if names1 := ragAgentToolNames(reqs[1]); !names1["get_artifact_console"] || names1["create_artifact"] {
 		t.Errorf("round 1 after index.html tools mismatch: %v", names1)
+	}
+}
+
+func TestResolveArtifactDirUnderRoot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	validRel := filepath.Join("digest", "2026-01-01_00-00-00")
+	if err := os.MkdirAll(filepath.Join("artifacts", validRel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll("outside", 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := resolveArtifactDirUnderRoot(validRel)
+	if err != nil || got != filepath.Join("artifacts", validRel) {
+		t.Fatalf("valid dir: got %q, err %v", got, err)
+	}
+
+	for _, bad := range []string{
+		"", " ", "../outside", "digest/../../outside", "/etc", "digest//x", "digest/./x", "digest/../digest", `a\b`,
+	} {
+		if _, err := resolveArtifactDirUnderRoot(bad); !errors.Is(err, errInvalidArtifactDir) {
+			t.Fatalf("%q: expected errInvalidArtifactDir, got %v", bad, err)
+		}
+	}
+
+	if _, err := resolveArtifactDirUnderRoot(filepath.Join("digest", "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing dir: expected os.ErrNotExist, got %v", err)
 	}
 }

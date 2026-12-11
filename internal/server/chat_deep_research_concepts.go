@@ -709,36 +709,18 @@ func formatVerifiedConceptGlossaryForCheckpoint(concepts []researchConcept, maxI
 }
 
 func resolveSafeArtifactWorkspaceDir(rawTS string) (string, error) {
-	ts := strings.TrimSpace(rawTS)
-	if ts == "" || strings.ContainsRune(ts, 0) || strings.Contains(ts, "\\") || strings.HasPrefix(ts, "/") {
+	artifactDir, err := resolveArtifactDirUnderRoot(rawTS)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", os.ErrNotExist
+		}
 		return "", errors.New("invalid artifact_ts")
 	}
-	parts := strings.Split(ts, "/")
-	for _, p := range parts {
-		if p == "" || p == "." || p == ".." {
-			return "", errors.New("invalid artifact_ts")
-		}
-	}
-	rootAbs, err := filepath.Abs("artifacts")
-	if err != nil {
-		return "", err
-	}
-	targetAbs, err := filepath.Abs(filepath.Join(append([]string{"artifacts"}, parts...)...))
-	if err != nil {
-		return "", err
-	}
-	if !strings.HasPrefix(targetAbs, rootAbs+string(filepath.Separator)) {
-		return "", errors.New("invalid artifact_ts path")
-	}
-	info, err := os.Stat(targetAbs)
-	if err != nil || !info.IsDir() {
-		return "", os.ErrNotExist
-	}
-	stateFile := filepath.Join(targetAbs, deepResearchStateRelPath)
+	stateFile := filepath.Join(artifactDir, deepResearchStateRelPath)
 	if stInfo, err := os.Stat(stateFile); err != nil || stInfo.IsDir() {
 		return "", errors.New("research state not found for this artifact")
 	}
-	return targetAbs, nil
+	return artifactDir, nil
 }
 
 func formatConceptForRAGContent(c researchConcept, sources []researchSource) string {

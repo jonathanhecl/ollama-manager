@@ -2091,7 +2091,6 @@ func TestDeepResearchMalformedJSONAndLengthFinishRecovery(t *testing.T) {
 
 	origTransport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = origTransport })
-	http.DefaultTransport = http.DefaultTransport
 
 	fake := newFakeOllamaRAGAgent()
 	defer fake.Close()

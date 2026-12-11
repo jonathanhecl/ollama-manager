@@ -1626,11 +1626,12 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	var artifactDir string
 	var ts string
 	if body.ArtifactDir != "" {
-		candidate := filepath.Join("artifacts", filepath.Clean(body.ArtifactDir))
-		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-			artifactDir = candidate
+		if dir, dirErr := resolveArtifactDirUnderRoot(body.ArtifactDir); dirErr == nil {
+			artifactDir = dir
 			ts = artifactRelID(artifactDir)
 			log.Printf("[deep-research] reusing existing dir: %s", artifactDir)
+		} else {
+			log.Printf("[deep-research] ignoring invalid artifact dir %q: %v", body.ArtifactDir, dirErr)
 		}
 	}
 

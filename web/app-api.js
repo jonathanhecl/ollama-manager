@@ -1,5 +1,18 @@
 let pendingAuthPromise = null;
 
+// Surface unexpected async failures instead of leaving the UI silently stuck
+// (a rejected send used to keep the optimistic bubble spinning forever).
+// console.error keeps the full stack for DevTools; the toast makes it visible
+// without opening the console.
+window.addEventListener("unhandledrejection", (ev) => {
+  const err = ev.reason;
+  const msg = (err && err.message) || String(err || "unknown error");
+  console.error("Unhandled rejection:", err);
+  if (typeof toast === "function" && typeof t === "function") {
+    void toast(t("toast.error", { msg }), "error");
+  }
+});
+
 function promptInPlaceAuth() {
   if (pendingAuthPromise) return pendingAuthPromise;
   if (typeof saveActiveChatSession === "function") {

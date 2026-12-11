@@ -988,6 +988,60 @@ button { font-family: inherit; }
   padding: 18px 20px;
   margin-bottom: 16px;
 }
+.brief-objective {
+  margin: 6px 0 12px;
+  font-size: 0.96rem;
+  line-height: 1.55;
+  color: var(--text);
+}
+.brief-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  margin: 10px 0 14px;
+}
+.brief-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.brief-section-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.brief-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+.brief-list li + li { margin-top: 4px; }
+.brief-history {
+  margin: 8px 0 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 0.84rem;
+}
+.brief-history summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.brief-history-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-dim);
+}
 .step-row {
   display: flex;
   align-items: flex-start;
@@ -1793,13 +1847,44 @@ button { font-family: inherit; }
           const audit = g.audit_note
             ? '<div class="callout callout--note" style="margin-top:12px;"><div class="callout-head">Audit Note</div><div class="callout-body"><p>' + esc(g.audit_note) + "</p></div></div>"
             : "";
+          const brief = g.brief && g.brief.objective ? g.brief : null;
+          const directives = Array.isArray(g.directives) ? g.directives : [];
+          function renderBriefBox(label, items) {
+            if (!Array.isArray(items) || !items.length) return "";
+            return '<div class="brief-box"><div class="brief-section-label">' + esc(label) + '</div><ul class="brief-list">' +
+              items.map((x) => "<li>" + esc(x) + "</li>").join("") + "</ul></div>";
+          }
+          let goalBodyHtml = "";
+          if (brief) {
+            const boxes = [
+              renderBriefBox("Focus Areas", brief.focus_areas),
+              renderBriefBox("Constraints", brief.constraints),
+              renderBriefBox("Out of Scope / Superseded", brief.out_of_scope),
+            ].filter(Boolean).join("");
+            const dirsHtml = directives.length
+              ? directives.map((d) => '<div><span class="badge badge-muted">' + esc(d.source || "refinement") + "</span> " + esc(d.text) + "</div>").join("")
+              : "";
+            const historyHtml = (g.prompt || directives.length)
+              ? '<details class="brief-history"><summary>Original prompt &amp; refinements (' + directives.length + ')</summary><div class="brief-history-body">' +
+                  '<div><strong>Original Prompt:</strong> ' + esc(g.prompt || "") + "</div>" + dirsHtml + "</div></details>"
+              : "";
+            goalBodyHtml = '<p class="brief-objective"><strong>' + esc(brief.objective) + "</strong></p>" +
+              (boxes ? '<div class="brief-grid">' + boxes + "</div>" : "") + historyHtml;
+          } else {
+            const dirsHtml = directives.length
+              ? '<ul class="brief-list" style="margin-bottom:10px;">' +
+                  directives.map((d) => '<li><span class="badge badge-muted">' + esc(d.source || "refinement") + "</span> " + esc(d.text) + "</li>").join("") + "</ul>"
+              : "";
+            goalBodyHtml = '<p style="margin:4px 0 8px;"><strong>' + esc(g.prompt) + "</strong></p>" + dirsHtml;
+          }
           return '<section class="goal-card">' +
             '<div class="article-meta"><span class="badge">Goal #' + g.id + "</span>" +
+              (brief ? '<span class="badge badge-good">Refined v' + esc(brief.version || 1) + "</span>" : "") +
               (g.depth ? '<span class="badge badge-muted">' + esc(g.depth) + "</span>" : "") +
               '<span class="badge ' + (g.status === "completed" ? "badge-good" : "badge-muted") + '">' + esc(g.status) + "</span>" +
               (g.elapsed_ms ? '<span class="badge badge-muted">' + esc(fmtElapsed(g.elapsed_ms)) + "</span>" : "") +
             "</div>" +
-            '<p style="margin:4px 0 8px;"><strong>' + esc(g.prompt) + "</strong></p>" +
+            goalBodyHtml +
             '<div class="mini-bar" style="margin-bottom:12px;"><div class="mini-bar-fill" style="width:' + pct + '%"></div></div>' +
             stepsHtml + exps + audit + "</section>";
         }).join("");

@@ -42,12 +42,13 @@ var deepResearchRetryDelays = []time.Duration{
 }
 
 var (
-	deepResearchFirstChunkTimeout           = 5 * time.Minute
-	deepResearchChunkIdleTimeout            = 4 * time.Minute
-	deepResearchMaxConsecutiveStalls        = 4
+	deepResearchFirstChunkTimeout             = 5 * time.Minute
+	deepResearchChunkIdleTimeout              = 4 * time.Minute
+	deepResearchBriefSynthesisTimeout         = 45 * time.Second
+	deepResearchMaxConsecutiveStalls          = 4
 	deepResearchMaxConsecutiveToolParseErrors = 5
-	deepResearchToolParseRetryDelay         = 250 * time.Millisecond
-	errDeepResearchStreamStall              = errors.New("model stream stalled")
+	deepResearchToolParseRetryDelay           = 250 * time.Millisecond
+	errDeepResearchStreamStall                = errors.New("model stream stalled")
 )
 
 type deepResearchProfile struct {
@@ -176,7 +177,7 @@ func goalTouchedArticleSet(goal *researchGoal) map[string]bool {
 	return out
 }
 
-func buildLiveSteeringUserMessage(steeringText string, state *researchState) string {
+func buildLiveSteeringUserMessage(steeringText string, goal *researchGoal, state *researchState) string {
 	var sb strings.Builder
 	sb.WriteString("[LIVE USER INSTRUCTION — HIGH PRIORITY]\n")
 	sb.WriteString("The user sent a live follow-up message while this research session is active:\n\n")
@@ -184,6 +185,31 @@ func buildLiveSteeringUserMessage(steeringText string, state *researchState) str
 		sb.WriteString(strings.TrimSpace(steeringText))
 	} else {
 		sb.WriteString("(See attached media/files)")
+	}
+	if goal != nil && goal.Brief != nil && strings.TrimSpace(goal.Brief.Objective) != "" {
+		ver := goal.Brief.Version
+		if ver <= 0 {
+			ver = 1
+		}
+		fmt.Fprintf(&sb, "\n\nUPDATED LIVING RESEARCH BRIEF (v%d — newest instructions supersede prior scope):\n%s\n", ver, strings.TrimSpace(goal.Brief.Objective))
+		if len(goal.Brief.FocusAreas) > 0 {
+			sb.WriteString("Key Focus Areas:\n")
+			for _, f := range goal.Brief.FocusAreas {
+				fmt.Fprintf(&sb, "- %s\n", f)
+			}
+		}
+		if len(goal.Brief.Constraints) > 0 {
+			sb.WriteString("Constraints:\n")
+			for _, c := range goal.Brief.Constraints {
+				fmt.Fprintf(&sb, "- %s\n", c)
+			}
+		}
+		if len(goal.Brief.OutOfScope) > 0 {
+			sb.WriteString("Out of Scope / Superseded (do NOT include or pursue):\n")
+			for _, o := range goal.Brief.OutOfScope {
+				fmt.Fprintf(&sb, "- %s\n", o)
+			}
+		}
 	}
 	sb.WriteString("\n\nACTION REQUIRED NOW:\n")
 	sb.WriteString("- Absorb this instruction immediately into the current investigation/articles—do NOT ignore it or finish without applying it.\n")
@@ -198,6 +224,259 @@ func buildLiveSteeringUserMessage(steeringText string, state *researchState) str
 	return sb.String()
 }
 
+func isResumeNoOpPrompt(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return true
+	}
+	s = strings.TrimRight(s, "!?.…,:;")
+	s = strings.ToLower(strings.Join(strings.Fields(s), " "))
+	if s == "" {
+		return true
+	}
+	switch s {
+	case "continue", "continuar", "continua", "continuá",
+		"resume", "go on", "keep going", "proceed",
+		"sigue", "seguí", "segui", "seguir", "adelante", "dale",
+		"ok", "ok continua", "ok continuá", "ok continue", "ok sigue", "ok seguí",
+		"continua por favor", "continuá por favor", "continua porfavor", "continuá porfavor",
+		"sigue por favor", "seguí por favor", "sigue porfavor",
+		"continue please", "please continue", "resume please",
+		"retoma", "retomá", "retomar":
+		return true
+	default:
+		return false
+	}
+}
+
+func cleanUniqueStrings(items []string) []string {
+	var out []string
+	for _, item := range items {
+		out = appendUniqueString(out, item)
+	}
+	return out
+}
+
+func goalDirectiveTexts(goal *researchGoal) []string {
+	if goal == nil {
+		return nil
+	}
+	var out []string
+	for _, d := range goal.Directives {
+		out = appendUniqueString(out, d.Text)
+	}
+	for _, note := range goal.SteeringNotes {
+		out = appendUniqueString(out, note)
+	}
+	return out
+}
+
+func addGoalDirective(goal *researchGoal, text, source string) bool {
+	if goal == nil {
+		return false
+	}
+	clean := strings.TrimSpace(text)
+	if clean == "" || isResumeNoOpPrompt(clean) {
+		return false
+	}
+	if clean == strings.TrimSpace(goal.Prompt) {
+		return false
+	}
+	for _, existing := range goalDirectiveTexts(goal) {
+		if strings.TrimSpace(existing) == clean {
+			return false
+		}
+	}
+	goal.Directives = append(goal.Directives, researchDirective{
+		ID:        fmt.Sprintf("d%d", len(goal.Directives)+1),
+		Text:      clean,
+		Source:    strings.TrimSpace(source),
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	return true
+}
+
+func formatResearchGoalSpecification(goal *researchGoal, includeVerbatimBackup bool) string {
+	if goal == nil {
+		return ""
+	}
+	var sb strings.Builder
+	if goal.Brief != nil && strings.TrimSpace(goal.Brief.Objective) != "" {
+		ver := goal.Brief.Version
+		if ver <= 0 {
+			ver = 1
+		}
+		fmt.Fprintf(&sb, "DEVELOPED RESEARCH OBJECTIVE (v%d):\n%s", ver, strings.TrimSpace(goal.Brief.Objective))
+		if len(goal.Brief.FocusAreas) > 0 {
+			sb.WriteString("\n\nKEY FOCUS AREAS:")
+			for _, f := range goal.Brief.FocusAreas {
+				fmt.Fprintf(&sb, "\n- %s", f)
+			}
+		}
+		if len(goal.Brief.Constraints) > 0 {
+			sb.WriteString("\n\nCONSTRAINTS & REQUIREMENTS:")
+			for _, c := range goal.Brief.Constraints {
+				fmt.Fprintf(&sb, "\n- %s", c)
+			}
+		}
+		if len(goal.Brief.OutOfScope) > 0 {
+			sb.WriteString("\n\nOUT OF SCOPE / SUPERSEDED (DO NOT INCLUDE OR REQUIRE):")
+			for _, o := range goal.Brief.OutOfScope {
+				fmt.Fprintf(&sb, "\n- %s", o)
+			}
+		}
+		if includeVerbatimBackup {
+			if dirs := goalDirectiveTexts(goal); len(dirs) > 0 {
+				start := 0
+				if len(dirs) > 5 {
+					start = len(dirs) - 5
+				}
+				sb.WriteString("\n\nLATEST USER DIRECTIVES (VERBATIM — HIGHEST PRIORITY ON CONFLICT):")
+				for _, d := range dirs[start:] {
+					fmt.Fprintf(&sb, "\n- %s", truncateRunes(d, 500))
+				}
+			}
+		}
+		return sb.String()
+	}
+
+	sb.WriteString(strings.TrimSpace(goal.Prompt))
+	if dirs := goalDirectiveTexts(goal); len(dirs) > 0 {
+		sb.WriteString("\n\nACTIVE USER CORRECTIONS & REFINEMENTS (SUPERSEDE ORIGINAL OBJECTIVE WHERE CONFLICTING):")
+		for _, d := range dirs {
+			fmt.Fprintf(&sb, "\n- %s", truncateRunes(d, 500))
+		}
+	}
+	return sb.String()
+}
+
+func parseResearchGoalBrief(raw string) (*researchGoalBrief, bool) {
+	cleaned := reThinkTagBlock.ReplaceAllString(raw, "")
+	cleaned = strings.TrimSpace(cleaned)
+	if m := reJSONFence.FindStringSubmatch(cleaned); len(m) > 1 {
+		cleaned = m[1]
+	}
+	start := strings.IndexByte(cleaned, '{')
+	end := strings.LastIndexByte(cleaned, '}')
+	if start >= 0 && end > start {
+		cleaned = cleaned[start : end+1]
+	}
+	var out researchGoalBrief
+	if err := json.Unmarshal([]byte(cleaned), &out); err != nil {
+		return nil, false
+	}
+	out.Objective = strings.TrimSpace(out.Objective)
+	if out.Objective == "" {
+		return nil, false
+	}
+	out.RevisionNote = strings.TrimSpace(out.RevisionNote)
+	out.FocusAreas = cleanUniqueStrings(out.FocusAreas)
+	out.Constraints = cleanUniqueStrings(out.Constraints)
+	out.OutOfScope = cleanUniqueStrings(out.OutOfScope)
+	return &out, true
+}
+
+func (s *Server) synthesizeResearchGoalBrief(ctx context.Context, body chatRequestBody, state *researchState, goal *researchGoal, newInstruction string) (*researchGoalBrief, error) {
+	if s == nil || goal == nil || ctx.Err() != nil {
+		return nil, nil
+	}
+	isExt := s.externalModels != nil && s.externalModels.IsExternal(body.Model)
+	if s.ollama == nil && !isExt {
+		return nil, nil
+	}
+
+	var dossier strings.Builder
+	fmt.Fprintf(&dossier, "ORIGINAL USER PROMPT:\n%s\n\n", strings.TrimSpace(goal.Prompt))
+	if goal.Brief != nil && strings.TrimSpace(goal.Brief.Objective) != "" {
+		fmt.Fprintf(&dossier, "CURRENT DEVELOPED BRIEF (v%d):\nObjective: %s\n", goal.Brief.Version, goal.Brief.Objective)
+		if len(goal.Brief.FocusAreas) > 0 {
+			fmt.Fprintf(&dossier, "Focus Areas: %s\n", strings.Join(goal.Brief.FocusAreas, "; "))
+		}
+		if len(goal.Brief.Constraints) > 0 {
+			fmt.Fprintf(&dossier, "Constraints: %s\n", strings.Join(goal.Brief.Constraints, "; "))
+		}
+		if len(goal.Brief.OutOfScope) > 0 {
+			fmt.Fprintf(&dossier, "Out of Scope: %s\n", strings.Join(goal.Brief.OutOfScope, "; "))
+		}
+		dossier.WriteString("\n")
+	}
+	if dirs := goalDirectiveTexts(goal); len(dirs) > 0 {
+		dossier.WriteString("PRIOR REFINEMENT DIRECTIVES (chronological):\n")
+		for _, d := range dirs {
+			fmt.Fprintf(&dossier, "- %s\n", truncateRunes(d, 500))
+		}
+		dossier.WriteString("\n")
+	}
+	if state != nil && len(state.Articles) > 0 {
+		dossier.WriteString("EXISTING PORTAL ARTICLES:\n")
+		for _, a := range state.Articles {
+			fmt.Fprintf(&dossier, "- %s (slug=%s)\n", a.Title, a.Slug)
+		}
+		dossier.WriteString("\n")
+	}
+	fmt.Fprintf(&dossier, "NEWEST USER INSTRUCTION (HIGHEST PRIORITY):\n%s\n", strings.TrimSpace(newInstruction))
+
+	synthOpts := cloneOptionsMap(body.Options)
+	if synthOpts == nil {
+		synthOpts = map[string]any{}
+	}
+	synthOpts["temperature"] = 0.1
+
+	synthSystemPrompt := `You are a precise Research Goal Brief Synthesizer.
+Evolve the research objective by coherently integrating the original prompt, any prior brief/directives, and the NEWEST USER INSTRUCTION into a single conflict-free research specification.
+
+Reply ONLY with valid JSON matching this schema:
+{"objective":"1-2 cohesive paragraphs developing the active research objective","focus_areas":["concrete subtopic or question"],"constraints":["active requirement, format, depth, or language rule"],"out_of_scope":["items explicitly excluded, discarded, or replaced by newer instructions"],"revision_note":"1 concise sentence summarizing what changed"}
+
+RULES:
+- Match the language of the user's goal/instruction.
+- CONFLICT RESOLUTION RULE: If the newest instruction narrows, changes, or contradicts any earlier requirement, the newest instruction WINS cleanly and the superseded/dropped topic goes into "out_of_scope".
+- Preserve exact technical identifiers, versions, URLs, article slugs, model names, and quantitative targets verbatim.
+- Make "objective" richly directional so the researcher and auditor immediately understand both the big picture and the exact refinements.`
+
+	synthReq := ollama.ChatRequest{
+		Model:   body.Model,
+		Stream:  true,
+		Think:   body.Think,
+		Options: synthOpts,
+		Messages: []ollama.ChatMessage{
+			{Role: "system", Content: synthSystemPrompt},
+			{Role: "user", Content: dossier.String()},
+		},
+	}
+
+	timeout := deepResearchBriefSynthesisTimeout
+	if timeout <= 0 {
+		timeout = 45 * time.Second
+	}
+	synthCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var content strings.Builder
+	err := s.chatWithModelWatched(synthCtx, synthReq, timeout, timeout, func(ev ollama.ChatChunk) error {
+		if ev.Message.Content != "" {
+			content.WriteString(ev.Message.Content)
+		}
+		return nil
+	})
+	if err != nil {
+		log.Printf("[deep-research] brief synthesis skipped due to model call error: %v", err)
+		return nil, err
+	}
+	brief, ok := parseResearchGoalBrief(content.String())
+	if !ok {
+		log.Printf("[deep-research] brief synthesis returned unparseable output; falling back to structured directives")
+		return nil, errors.New("unparseable brief synthesis response")
+	}
+	prevVer := 0
+	if goal.Brief != nil {
+		prevVer = goal.Brief.Version
+	}
+	brief.Version = prevVer + 1
+	brief.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	return brief, nil
+}
+
 type researchState struct {
 	PortalTitle    string            `json:"portal_title"`
 	PortalSubtitle string            `json:"portal_subtitle,omitempty"`
@@ -207,23 +486,42 @@ type researchState struct {
 	UpdatedAt      string            `json:"updated_at"`
 }
 
+type researchGoalBrief struct {
+	Objective    string   `json:"objective"`
+	FocusAreas   []string `json:"focus_areas,omitempty"`
+	Constraints  []string `json:"constraints,omitempty"`
+	OutOfScope   []string `json:"out_of_scope,omitempty"`
+	RevisionNote string   `json:"revision_note,omitempty"`
+	Version      int      `json:"version,omitempty"`
+	UpdatedAt    string   `json:"updated_at,omitempty"`
+}
+
+type researchDirective struct {
+	ID        string `json:"id"`
+	Text      string `json:"text"`
+	Source    string `json:"source,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+}
+
 type researchGoal struct {
-	ID                  int            `json:"id"`
-	Mode                string         `json:"mode,omitempty"`
-	Depth               string         `json:"depth,omitempty"`
-	Prompt              string         `json:"prompt"`
-	Status              string         `json:"status"`
-	Steps               []researchStep `json:"steps"`
-	FetchedSourceIDs    []int          `json:"fetched_source_ids,omitempty"`
-	Experiments         []string       `json:"experiments,omitempty"`
-	TouchedArticleSlugs []string       `json:"touched_article_slugs,omitempty"`
-	SteeringNotes       []string       `json:"steering_notes,omitempty"`
-	Summary             string         `json:"summary,omitempty"`
-	AuditPasses         int            `json:"audit_passes,omitempty"`
-	AuditNote           string         `json:"audit_note,omitempty"`
-	ElapsedMs           int64          `json:"elapsed_ms,omitempty"`
-	CreatedAt           string         `json:"created_at"`
-	CompletedAt         string         `json:"completed_at,omitempty"`
+	ID                  int                 `json:"id"`
+	Mode                string              `json:"mode,omitempty"`
+	Depth               string              `json:"depth,omitempty"`
+	Prompt              string              `json:"prompt"`
+	Brief               *researchGoalBrief  `json:"brief,omitempty"`
+	Directives          []researchDirective `json:"directives,omitempty"`
+	Status              string              `json:"status"`
+	Steps               []researchStep      `json:"steps"`
+	FetchedSourceIDs    []int               `json:"fetched_source_ids,omitempty"`
+	Experiments         []string            `json:"experiments,omitempty"`
+	TouchedArticleSlugs []string            `json:"touched_article_slugs,omitempty"`
+	SteeringNotes       []string            `json:"steering_notes,omitempty"`
+	Summary             string              `json:"summary,omitempty"`
+	AuditPasses         int                 `json:"audit_passes,omitempty"`
+	AuditNote           string              `json:"audit_note,omitempty"`
+	ElapsedMs           int64               `json:"elapsed_ms,omitempty"`
+	CreatedAt           string              `json:"created_at"`
+	CompletedAt         string              `json:"completed_at,omitempty"`
 }
 
 type researchStep struct {
@@ -508,6 +806,16 @@ func deepResearchToolDefinitions() []any {
 						"replace": map[string]any{
 							"type":        "boolean",
 							"description": "If true, replace existing steps of the active goal instead of upserting by id",
+						},
+						"brief": map[string]any{
+							"type":        "object",
+							"description": "Optional consolidated specification of the active research goal",
+							"properties": map[string]any{
+								"objective":    map[string]any{"type": "string", "description": "Cohesive statement of the active research objective"},
+								"focus_areas":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+								"constraints":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+								"out_of_scope": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+							},
 						},
 						"steps": map[string]any{
 							"type":        "array",
@@ -824,10 +1132,20 @@ func compactDeepResearchToolDefinitions() []any {
 
 func buildCompactDeepResearchSystemPrompt(state *researchState, activeGoal *researchGoal, profile deepResearchProfile) string {
 	goalID := 1
-	goalPrompt := ""
+	goalSpec := ""
 	if activeGoal != nil {
 		goalID = activeGoal.ID
-		goalPrompt = activeGoal.Prompt
+		if activeGoal.Brief != nil && strings.TrimSpace(activeGoal.Brief.Objective) != "" {
+			goalSpec = strings.TrimSpace(activeGoal.Brief.Objective)
+			if len(activeGoal.Brief.OutOfScope) > 0 {
+				goalSpec += "\nOut of scope: " + strings.Join(activeGoal.Brief.OutOfScope, "; ")
+			}
+		} else {
+			goalSpec = activeGoal.Prompt
+		}
+		if dirs := goalDirectiveTexts(activeGoal); len(dirs) > 0 {
+			goalSpec += "\nLatest directive (supersedes prior scope): " + truncateRunes(dirs[len(dirs)-1], 240)
+		}
 	}
 	minSteps, minArticles, minEvidence, isRevision := effectiveDeepResearchGateLimits(state, activeGoal, profile)
 	var revBlock strings.Builder
@@ -847,7 +1165,7 @@ RULES:
 - Search with 'web_search', read pages with 'web_fetch' (saved to .research/sources/<id>.md), and re-read via 'research_read_source'. Cite ONLY valid Source Ledger [N] IDs.
 - Publish or update ONE article at a time: create a 400-600 word foundation with 'research_publish_article' (reuse exact slug to update existing), then expand/edit with 'research_append_section' / 'research_edit_section' (use ##/### sections, concise conclusion-first summaries, Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING] callouts; match the Research Goal language).
 - Run 'finish_research' before giving your final chat summary.`,
-		goalID, goalPrompt, strings.ToUpper(profile.Level),
+		goalID, goalSpec, strings.ToUpper(profile.Level),
 		minSteps, minArticles, profile.MinWordsPerArticle, profile.MinHeadingsPerArticle, minEvidence, revBlock.String())
 }
 
@@ -971,10 +1289,10 @@ func buildDeepResearchSystemPrompt(artifactDir string, state *researchState, act
 		visionLine = "\n- 'take_artifact_screenshot': Inspect rendered web portal visuals when a browser preview is open."
 	}
 
-	goalPrompt := ""
+	goalSpec := ""
 	goalID := 1
 	if activeGoal != nil {
-		goalPrompt = activeGoal.Prompt
+		goalSpec = formatResearchGoalSpecification(activeGoal, true)
 		goalID = activeGoal.ID
 	}
 
@@ -1042,7 +1360,7 @@ AVAILABLE TOOLS:
 - Research lifecycle: 'research_plan', 'research_publish_article', 'research_append_section', 'research_edit_section', 'research_get_article', 'research_read_source', 'research_status', 'finish_research'
 - Internet: 'web_search', 'web_fetch'
 - Workspace: 'write_file', 'patch_file', 'replace_in_file' (small files only), 'append_to_file', 'read_file', 'list_dir', 'exec' (never use cd to host paths; all paths relative to '.')%s
-%s`, goalID, goalPrompt, depthGuide, visionLine, priorSummary.String())
+%s`, goalID, goalSpec, depthGuide, visionLine, priorSummary.String())
 }
 
 func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body chatRequestBody) {
@@ -1094,6 +1412,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 
 	// Resume an interrupted active Goal rather than discarding its unfinished steps/articles.
 	resumedGoal := false
+	pendingResumeInstruction := ""
 	if len(state.Goals) > 0 && state.Goals[len(state.Goals)-1].Status == "active" {
 		g := &state.Goals[len(state.Goals)-1]
 		resumedGoal = true
@@ -1102,11 +1421,11 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		} else if g.Depth != "" {
 			profile = deepResearchProfileFor(g.Depth)
 		}
-		if goalPrompt != "" && goalPrompt != g.Prompt && !strings.Contains(g.Prompt, goalPrompt) {
-			g.Prompt = strings.TrimSpace(g.Prompt + "\n\nFollow-up instruction:\n" + goalPrompt)
+		if addGoalDirective(g, goalPrompt, "resume") {
+			pendingResumeInstruction = strings.TrimSpace(goalPrompt)
 		}
-		log.Printf("[deep-research] resuming interrupted Goal #%d (depth=%s, steps=%d, articles=%d)",
-			g.ID, profile.Level, len(g.Steps), len(state.Articles))
+		log.Printf("[deep-research] resuming interrupted Goal #%d (depth=%s, steps=%d, articles=%d, resume_instruction=%t)",
+			g.ID, profile.Level, len(g.Steps), len(state.Articles), pendingResumeInstruction != "")
 	} else {
 		goalID := len(state.Goals) + 1
 		goalMode := classifyFollowUpResearchGoalMode(goalPrompt, state)
@@ -1194,24 +1513,28 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	}
 
 	// Build baseSysPrompt ONCE and never mutate msgs[0] inside the loop so Ollama/MLX KV cache stays warm.
-	baseSysPrompt := buildDeepResearchSystemPrompt(artifactDir, state, activeGoal(), profile, hasVision)
-	if ragOn {
-		baseSysPrompt += "\n\n" + ragAgentSystemInstruction
-	}
-	if skillsOn {
-		baseSysPrompt += "\n\n" + skillsSystemPromptSection(skills, true, webOn)
-	}
-	if mcpTurn != nil {
-		if sec := mcpTurn.SystemPrompt(); sec != "" {
-			baseSysPrompt += "\n\n" + sec
+	buildFullSysPrompt := func() string {
+		sys := buildDeepResearchSystemPrompt(artifactDir, state, activeGoal(), profile, hasVision)
+		if ragOn {
+			sys += "\n\n" + ragAgentSystemInstruction
 		}
+		if skillsOn {
+			sys += "\n\n" + skillsSystemPromptSection(skills, true, webOn)
+		}
+		if mcpTurn != nil {
+			if sec := mcpTurn.SystemPrompt(); sec != "" {
+				sys += "\n\n" + sec
+			}
+		}
+		if comfyOn {
+			sys += "\n\n" + comfySystemPromptSection(s.comfyWorkflows.ListEnabled(), hasVision, body.ComfyWorkflow)
+		}
+		if customSystem != "" {
+			sys += "\n\nAdditional User System Instructions:\n" + customSystem
+		}
+		return sys
 	}
-	if comfyOn {
-		baseSysPrompt += "\n\n" + comfySystemPromptSection(s.comfyWorkflows.ListEnabled(), hasVision, body.ComfyWorkflow)
-	}
-	if customSystem != "" {
-		baseSysPrompt += "\n\nAdditional User System Instructions:\n" + customSystem
-	}
+	baseSysPrompt := buildFullSysPrompt()
 
 	anchorGoalPrompt := goalPrompt
 	if g := activeGoal(); g != nil && g.Prompt != "" {
@@ -1256,15 +1579,6 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 	}
 
-	modelNumCtx := s.resolveDeepResearchNumCtx(ctx, body)
-	maxWorkingChars, _ := computeDeepResearchWorkingBudget(modelNumCtx)
-	if !resumedGoal && len(filteredMessages) > 1 && estimateDeepResearchRequestTokens(msgs, initTools) > modelNumCtx*75/100 {
-		msgs = []ollama.ChatMessage{
-			{Role: "system", Content: activeSysPrompt},
-			{Role: "user", Content: anchorGoalPrompt},
-		}
-	}
-
 	roundStartedAt := startedAt
 	emitProgress := func(phase string, round int, activity string) {
 		var roundElapsed int64
@@ -1273,6 +1587,26 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 		if rp := buildResearchProgressPayload(activeGoal(), state, profile, phase, round, activity, goalElapsedMs(), roundElapsed); rp != nil {
 			send("research_progress", rp)
+		}
+	}
+
+	if resumedGoal && pendingResumeInstruction != "" && ctx.Err() == nil {
+		emitProgress(inferResearchPhase(activeGoal(), state, false), 0, "Refining research objective...")
+		if brief, synthErr := s.synthesizeResearchGoalBrief(ctx, body, state, activeGoal(), pendingResumeInstruction); synthErr == nil && brief != nil {
+			activeGoal().Brief = brief
+			_ = saveResearchState(artifactDir, state)
+			baseSysPrompt = buildFullSysPrompt()
+			activeSysPrompt = baseSysPrompt
+			msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, 0, "resume", lastFailureNote)
+		}
+	}
+
+	modelNumCtx := s.resolveDeepResearchNumCtx(ctx, body)
+	maxWorkingChars, _ := computeDeepResearchWorkingBudget(modelNumCtx)
+	if !resumedGoal && len(filteredMessages) > 1 && estimateDeepResearchRequestTokens(msgs, initTools) > modelNumCtx*75/100 {
+		msgs = []ollama.ChatMessage{
+			{Role: "system", Content: activeSysPrompt},
+			{Role: "user", Content: anchorGoalPrompt},
 		}
 	}
 
@@ -1303,8 +1637,13 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		var textParts []string
 		var steeringImages []string
 		for _, m := range drained {
-			part := strings.TrimSpace(m.Content)
-			if extra := sessionTextBlocks(m.Attach); extra != "" {
+			rawPart := strings.TrimSpace(m.Content)
+			extra := sessionTextBlocks(m.Attach)
+			if extra == "" && len(m.Attach) == 0 && isResumeNoOpPrompt(rawPart) {
+				continue
+			}
+			part := rawPart
+			if extra != "" {
 				if part != "" {
 					part += "\n\n" + extra
 				} else {
@@ -1324,13 +1663,20 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		if steeringText == "" && len(steeringImages) == 0 {
 			return ollama.ChatMessage{}, false
 		}
+		var refinedNote string
 		if g := activeGoal(); g != nil {
+			added := false
 			for _, p := range textParts {
-				g.SteeringNotes = appendUniqueString(g.SteeringNotes, p)
+				if addGoalDirective(g, p, "live") {
+					added = true
+				}
 			}
-			if steeringText != "" && !strings.Contains(g.Prompt, steeringText) {
-				g.Prompt = strings.TrimSpace(g.Prompt + "\n\nLive user instruction:\n" + steeringText)
-				anchorGoalPrompt = g.Prompt
+			if added && steeringText != "" && ctx.Err() == nil {
+				emitProgress(inferResearchPhase(g, state, false), roundNum, "Refining research objective...")
+				if brief, synthErr := s.synthesizeResearchGoalBrief(ctx, body, state, g, steeringText); synthErr == nil && brief != nil {
+					g.Brief = brief
+					refinedNote = brief.RevisionNote
+				}
 			}
 			_ = saveResearchState(artifactDir, state)
 		}
@@ -1343,17 +1689,26 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			"name":        "user_steering",
 			"description": preview,
 		})
-		send("tool", map[string]any{
+		donePayload := map[string]any{
 			"phase":       "done",
 			"name":        "user_steering",
 			"ok":          true,
 			"description": preview,
 			"duration_ms": int64(0),
-		})
+		}
+		if g := activeGoal(); g != nil && g.Brief != nil {
+			donePayload["result_preview"] = fmt.Sprintf("Objective refined (v%d)%s", g.Brief.Version, func() string {
+				if refinedNote != "" {
+					return ": " + refinedNote
+				}
+				return ""
+			}())
+		}
+		send("tool", donePayload)
 		emitProgress(inferResearchPhase(activeGoal(), state, false), roundNum, "Applying live user instruction...")
 		userMsg := ollama.ChatMessage{
 			Role:    "user",
-			Content: buildLiveSteeringUserMessage(steeringText, state),
+			Content: buildLiveSteeringUserMessage(steeringText, activeGoal(), state),
 		}
 		if hasVision && len(steeringImages) > 0 {
 			userMsg.Images = steeringImages
@@ -2453,6 +2808,24 @@ func (s *Server) runDeepResearchTool(
 		if ps, _ := m["portal_subtitle"].(string); strings.TrimSpace(ps) != "" {
 			state.PortalSubtitle = strings.TrimSpace(ps)
 		}
+		if rawBrief, ok := m["brief"].(map[string]any); ok && (activeGoal.Brief == nil || len(activeGoal.Directives) == 0) {
+			if bBytes, err := json.Marshal(rawBrief); err == nil {
+				var pb researchGoalBrief
+				if json.Unmarshal(bBytes, &pb) == nil && strings.TrimSpace(pb.Objective) != "" {
+					pb.Objective = strings.TrimSpace(pb.Objective)
+					pb.FocusAreas = cleanUniqueStrings(pb.FocusAreas)
+					pb.Constraints = cleanUniqueStrings(pb.Constraints)
+					pb.OutOfScope = cleanUniqueStrings(pb.OutOfScope)
+					prevVer := 0
+					if activeGoal.Brief != nil {
+						prevVer = activeGoal.Brief.Version
+					}
+					pb.Version = prevVer + 1
+					pb.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+					activeGoal.Brief = &pb
+				}
+			}
+		}
 		rawSteps, ok := m["steps"].([]any)
 		if !ok || len(rawSteps) == 0 {
 			return "Error: 'steps' array with at least one step is required", false, false, false, nil
@@ -3233,14 +3606,7 @@ func (s *Server) auditDeepResearchGoal(ctx context.Context, body chatRequestBody
 	if isRevision {
 		dossier.WriteString("GOAL MODE: IN-PLACE REVISION OF EXISTING PORTAL\n")
 	}
-	fmt.Fprintf(&dossier, "USER GOAL:\n%s\n\n", goal.Prompt)
-	if len(goal.SteeringNotes) > 0 {
-		dossier.WriteString("LIVE USER INSTRUCTIONS / CORRECTIONS APPLIED:\n")
-		for _, note := range goal.SteeringNotes {
-			fmt.Fprintf(&dossier, "- %s\n", truncateRunes(note, 500))
-		}
-		dossier.WriteString("\n")
-	}
+	fmt.Fprintf(&dossier, "USER GOAL SPECIFICATION:\n%s\n\n", formatResearchGoalSpecification(goal, true))
 	dossier.WriteString("COMPLETED PLAN STEPS:\n")
 	for _, st := range goal.Steps {
 		fmt.Fprintf(&dossier, "- [%s | %s] %s", st.Status, st.Kind, st.Title)
@@ -3310,6 +3676,7 @@ QUALITY RULE:
 	if isRevision {
 		auditSystemPrompt += "\nREVISION MODE RULE: This is a follow-up revision/correction Goal on an existing portal. Verify that the user's requested corrections, refinements, or targeted additions were genuinely applied to the relevant articles and any live user instructions were honored. DO NOT reject merely because existing articles were edited in place instead of creating new chapters."
 	}
+	auditSystemPrompt += "\nEVOLVED OBJECTIVE & PRECEDENCE RULE: If a DEVELOPED RESEARCH OBJECTIVE or LATEST USER DIRECTIVES / OUT OF SCOPE section is present, evaluate strictly against the evolved objective and latest user directives. Anything listed in OUT OF SCOPE / SUPERSEDED was explicitly dropped or replaced by the user and MUST NOT be required."
 	switch profile.Level {
 	case "deep":
 		auditSystemPrompt += "\nDEPTH=DEEP: Verify multi-source cross-checking and concrete depth across every sub-topic."
@@ -4048,12 +4415,9 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 		fmt.Fprintf(&sb, "Progress: %d/%d steps done | Fetched pages in goal: %d | Exec runs: %d | Total sources: %d\n\n",
 			doneSteps, totalSteps, len(goal.FetchedSourceIDs), len(goal.Experiments), len(state.Sources))
 
-		if len(goal.SteeringNotes) > 0 {
-			sb.WriteString("LIVE USER INSTRUCTIONS / CORRECTIONS (HIGHEST PRIORITY):\n")
-			for _, note := range goal.SteeringNotes {
-				fmt.Fprintf(&sb, "- %s\n", truncateToolPreview(note, 500))
-			}
-			sb.WriteString("\n")
+		if spec := strings.TrimSpace(formatResearchGoalSpecification(goal, true)); spec != "" {
+			sb.WriteString(spec)
+			sb.WriteString("\n\n")
 		}
 
 		if len(goal.Steps) > 0 {
@@ -4214,7 +4578,14 @@ func formatResearchStatusReport(state *researchState, goal *researchGoal, profil
 				mode = "research"
 			}
 		}
-		fmt.Fprintf(&sb, "Active Goal #%d (%s, mode=%s, depth=%s): %s\n", goal.ID, goal.Status, mode, profile.Level, goal.Prompt)
+		goalDisplay := goal.Prompt
+		if goal.Brief != nil && strings.TrimSpace(goal.Brief.Objective) != "" {
+			goalDisplay = fmt.Sprintf("[Brief v%d] %s", max(1, goal.Brief.Version), truncateToolPreview(goal.Brief.Objective, 280))
+		}
+		fmt.Fprintf(&sb, "Active Goal #%d (%s, mode=%s, depth=%s): %s\n", goal.ID, goal.Status, mode, profile.Level, goalDisplay)
+		if dirs := goalDirectiveTexts(goal); len(dirs) > 0 {
+			fmt.Fprintf(&sb, "Refinement directives (%d): %s\n", len(dirs), truncateToolPreview(dirs[len(dirs)-1], 180))
+		}
 		if len(goal.TouchedArticleSlugs) > 0 {
 			fmt.Fprintf(&sb, "Touched/updated articles in goal: %v\n", goal.TouchedArticleSlugs)
 		}

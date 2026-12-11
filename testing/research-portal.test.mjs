@@ -384,3 +384,44 @@ test("single-article portal lands directly on that chapter and search filters si
   assert.equal(nav.querySelector('[data-nav-article="foundations"]'), null);
   assert.equal(doc.getElementById("search-count").textContent, "0/1");
 });
+
+test("research plan view renders evolved Brief structure and original prompt history cleanly", () => {
+  const evolvedState = {
+    ...sampleState,
+    goals: [
+      {
+        id: 1,
+        depth: "deep",
+        status: "active",
+        prompt: "Original flux prompt",
+        brief: {
+          version: 2,
+          objective: "Focus strictly on Krea2 modular presets and Spanish annotated examples.",
+          focus_areas: ["Krea2 architecture", "Spanish prompt cookbook"],
+          constraints: ["Write everything in Spanish"],
+          out_of_scope: ["Flux Dev weight syntax"],
+        },
+        directives: [
+          { id: "d1", source: "live", text: "Drop Flux Dev and switch to Spanish" },
+        ],
+        steps: [
+          { id: "s1", title: "Analyze Krea2", kind: "research", status: "done" },
+        ],
+      },
+    ],
+  };
+
+  const { main, nav } = runPortal(evolvedState);
+  const planNav = nav.querySelector('[data-nav-view="plan"]');
+  assert.ok(planNav);
+  planNav.dispatch("click");
+
+  assert.ok(main.innerHTML.includes("Refined v2"));
+  assert.ok(main.innerHTML.includes("Focus strictly on Krea2 modular presets and Spanish annotated examples."));
+  assert.ok(main.innerHTML.includes("Focus Areas"));
+  assert.ok(main.innerHTML.includes("Krea2 architecture"));
+  assert.ok(main.innerHTML.includes("Out of Scope / Superseded"));
+  assert.ok(main.innerHTML.includes("Flux Dev weight syntax"));
+  assert.ok(main.innerHTML.includes("Original prompt &amp; refinements (1)"));
+  assert.ok(main.innerHTML.includes("Drop Flux Dev and switch to Spanish"));
+});

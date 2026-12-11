@@ -42,6 +42,10 @@ func isAuditorRequest(req ollama.ChatRequest) bool {
 	return len(req.Messages) > 0 && strings.Contains(req.Messages[0].Content, "Research Auditor")
 }
 
+func isBriefSynthesisRequest(req ollama.ChatRequest) bool {
+	return len(req.Messages) > 0 && strings.Contains(req.Messages[0].Content, "Research Goal Brief Synthesizer")
+}
+
 func TestDeepResearchPreconditions(t *testing.T) {
 	// 1. SessionSettings merge clears DeepResearch unless both Artifacts and WebTools are true.
 	s := sessionSettingsInput{
@@ -3335,6 +3339,10 @@ func TestDeepResearchLiveSteeringDrainsQueueBetweenRounds(t *testing.T) {
 				writeStep(ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`})
 				return
 			}
+			if isBriefSynthesisRequest(req) {
+				writeStep(ragAgentChatStep{content: `{"objective":"Investigate the initial topic with primary focus on quantized memory limits and VRAM trade-offs.","focus_areas":["Quantized memory limits"],"constraints":["Cite primary sources"],"out_of_scope":[],"revision_note":"Added focus on quantized memory limits."}`})
+				return
+			}
 			mu.Lock()
 			cur := reqNum
 			reqNum++
@@ -3465,14 +3473,16 @@ doneDrain:
 	var sawSteeredInModelPrompt bool
 	for _, reqMsgs := range allReqs {
 		for _, m := range reqMsgs {
-			if m.Role == "user" && strings.Contains(m.Content, "[LIVE USER INSTRUCTION") && strings.Contains(m.Content, "Focus on quantized memory limits too") {
+			if m.Role == "user" && strings.Contains(m.Content, "[LIVE USER INSTRUCTION") &&
+				strings.Contains(m.Content, "Focus on quantized memory limits too") &&
+				strings.Contains(m.Content, "UPDATED LIVING RESEARCH BRIEF") {
 				sawSteeredInModelPrompt = true
 			}
 		}
 	}
 	mu.Unlock()
 	if !sawSteeredInModelPrompt {
-		t.Fatal("expected live user steering instruction injected directly into subsequent model round")
+		t.Fatal("expected live user steering instruction and updated brief injected directly into subsequent model round")
 	}
 
 	asst := got.Messages[len(got.Messages)-1]
@@ -3487,8 +3497,18 @@ doneDrain:
 	}
 
 	st := loadResearchState(filepath.Join("artifacts", asst.ArtifactTS))
-	if len(st.Goals) != 1 || len(st.Goals[0].SteeringNotes) == 0 || !strings.Contains(st.Goals[0].Prompt, "Focus on quantized memory limits too") {
-		t.Fatalf("expected SteeringNotes and Prompt updated on Goal #1, got %+v", st.Goals)
+	if len(st.Goals) != 1 {
+		t.Fatalf("expected 1 Goal, got %d", len(st.Goals))
+	}
+	g := st.Goals[0]
+	if g.Prompt != "Initial topic before live steer" {
+		t.Fatalf("expected original Goal.Prompt kept immutable, got %q", g.Prompt)
+	}
+	if len(g.Directives) != 1 || g.Directives[0].Source != "live" || !strings.Contains(g.Directives[0].Text, "Focus on quantized memory limits too") {
+		t.Fatalf("expected structured live directive stored cleanly, got %+v", g.Directives)
+	}
+	if g.Brief == nil || g.Brief.Version != 1 || !strings.Contains(g.Brief.Objective, "quantized memory limits") {
+		t.Fatalf("expected evolved Brief v1 stored on Goal, got %+v", g.Brief)
 	}
 }
 
@@ -3649,5 +3669,365 @@ func TestDeepResearchRevisionGoalEditsInPlaceWithoutForcingNewChapters(t *testin
 	}
 	if !strings.Contains(capturedAuditorReq.Messages[1].Content, "Updated practical architecture calibration table") {
 		t.Fatalf("expected edited Goal #1 article content in auditor dossier")
+	}
+}
+
+func TestIsResumeNoOpPrompt(t *testing.T) {
+	noOps := []string{
+		"",
+		"   ",
+		"continua",
+		"Continuá!",
+		"continua por favor",
+		"continue",
+		"Continue.",
+		"sigue",
+		"Seguí...",
+		"resume",
+		"dale",
+		"ok continua",
+		"please continue",
+	}
+	for _, p := range noOps {
+		if !isResumeNoOpPrompt(p) {
+			t.Errorf("isResumeNoOpPrompt(%q) = false, want true", p)
+		}
+	}
+
+	substantive := []string{
+		"continua pero enfocate en Krea2",
+		"actualiza la sección 2 con ejemplos",
+		"Research Flux Dev vs Krea2",
+		"fix the benchmark table",
+	}
+	for _, p := range substantive {
+		if isResumeNoOpPrompt(p) {
+			t.Errorf("isResumeNoOpPrompt(%q) = true, want false", p)
+		}
+	}
+}
+
+func TestResumeWithContinueDoesNotPolluteGoalOrSynthesizeBrief(t *testing.T) {
+	var synthCalls int
+	olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"models": []map[string]any{{"name": "qwen35:latest", "digest": "sha256:q35"}},
+			})
+		case "/api/ps":
+			writeJSON(w, http.StatusOK, map[string]any{"models": []any{}})
+		case "/api/show":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"capabilities": []string{"completion", "tools", "thinking"},
+				"details":      map[string]any{"format": "safetensors"},
+				"model_info":   map[string]any{"general.architecture": "qwen3", "qwen3.context_length": 65536},
+			})
+		case "/api/chat":
+			var req ollama.ChatRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			writeStep := func(step ragAgentChatStep) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				var calls string
+				if step.toolName != "" {
+					args, _ := json.Marshal(step.toolArgs)
+					calls = `,"tool_calls":[{"function":{"name":` + mustJSON(step.toolName) + `,"arguments":` + string(args) + `}}]`
+				}
+				_, _ = w.Write([]byte(`{"model":"` + req.Model + `","message":{"role":"assistant","content":` +
+					mustJSON(step.content) + calls + `},"done":true,"done_reason":"stop","eval_count":1,"prompt_eval_count":1}` + "\n"))
+			}
+			if isBriefSynthesisRequest(req) {
+				synthCalls++
+				writeStep(ragAgentChatStep{content: `{"objective":"should not run"}`})
+				return
+			}
+			if isAuditorRequest(req) {
+				writeStep(ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`})
+				return
+			}
+			if strings.Contains(strings.Join([]string{req.Messages[len(req.Messages)-1].Content}, ""), "continue") || req.Messages[0].Content != "" {
+				// Step 1: finish_research since article & steps are already in place, else final text
+				if req.Messages[len(req.Messages)-1].Role == "tool" {
+					writeStep(ragAgentChatStep{content: "Resumed and completed cleanly."})
+					return
+				}
+				writeStep(ragAgentChatStep{
+					toolName: "finish_research",
+					toolArgs: map[string]any{"summary": "Resumed and finished cleanly."},
+				})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer olSrv.Close()
+
+	srv := newTestServer(t, olSrv.URL)
+	t.Chdir(t.TempDir())
+
+	const existingDir = "existing-resume-noop"
+	artDir := filepath.Join("artifacts", existingDir)
+	seedState := &researchState{
+		PortalTitle: "Flux Research",
+		Goals: []researchGoal{{
+			ID:     1,
+			Depth:  "standard",
+			Prompt: "Original clean objective",
+			Status: "active",
+			Steps: []researchStep{
+				{ID: "s1", Title: "Research Flux", Kind: "research", Status: "done"},
+				{ID: "s2", Title: "Publish report", Kind: "write", Status: "done"},
+			},
+			CreatedAt: "2026-12-10T01:00:00Z",
+		}},
+		Articles: []researchArticle{{
+			Slug:      "flux-overview",
+			GoalID:    1,
+			Order:     1,
+			Title:     "Flux Overview",
+			Markdown:  testSubstantiveMarkdown(230, "[1]"),
+			Citations: []int{1},
+		}},
+		Sources: []researchSource{{ID: 1, URL: "https://example.org/flux", Title: "Flux", Domain: "example.org", Fetched: true}},
+	}
+	if err := saveResearchState(artDir, seedState); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeResearchPortalAndMeta(artDir, seedState); err != nil {
+		t.Fatal(err)
+	}
+
+	sess := srv.chatSessions.Create("qwen35:latest", SessionSettings{
+		WebTools:          true,
+		Artifacts:         true,
+		DeepResearch:      true,
+		DeepResearchDepth: "standard",
+		NumCtxPct:         100,
+	})
+	srv.chatSessions.mu.Lock()
+	srv.chatSessions.sessions[sess.ID].Messages = []SessionMessage{
+		{Role: "user", Content: "Original clean objective"},
+		{Role: "assistant", Content: "Paused", ArtifactTS: existingDir, ArtifactURL: "/api/artifacts/" + existingDir + "/"},
+		{Role: "user", Content: "continua"},
+	}
+	srv.chatSessions.mu.Unlock()
+
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	if synthCalls != 0 {
+		t.Fatalf("expected 0 brief synthesis calls for no-op 'continua', got %d", synthCalls)
+	}
+	loaded := loadResearchState(artDir)
+	if len(loaded.Goals) != 1 {
+		t.Fatalf("expected 1 Goal, got %d", len(loaded.Goals))
+	}
+	g := loaded.Goals[0]
+	if g.Prompt != "Original clean objective" {
+		t.Fatalf("Goal.Prompt polluted by resume no-op: %q", g.Prompt)
+	}
+	if len(g.Directives) != 0 {
+		t.Fatalf("expected 0 directives on no-op resume, got %+v", g.Directives)
+	}
+	if g.Brief != nil {
+		t.Fatalf("expected Brief nil on no-op resume, got %+v", g.Brief)
+	}
+}
+
+func TestDeepResearchBriefSynthesisEvolvesObjectiveAndResolvesConflicts(t *testing.T) {
+	var synthReqs []ollama.ChatRequest
+	var researcherSysPrompts []string
+	var auditorReqs []ollama.ChatRequest
+	var returnBadJSON bool
+
+	olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"models": []map[string]any{{"name": "qwen35:latest", "digest": "sha256:q35"}},
+			})
+		case "/api/ps":
+			writeJSON(w, http.StatusOK, map[string]any{"models": []any{}})
+		case "/api/show":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"capabilities": []string{"completion", "tools", "thinking"},
+				"details":      map[string]any{"format": "safetensors"},
+				"model_info":   map[string]any{"general.architecture": "qwen3", "qwen3.context_length": 65536},
+			})
+		case "/api/chat":
+			var req ollama.ChatRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			writeStep := func(step ragAgentChatStep) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				var calls string
+				if step.toolName != "" {
+					args, _ := json.Marshal(step.toolArgs)
+					calls = `,"tool_calls":[{"function":{"name":` + mustJSON(step.toolName) + `,"arguments":` + string(args) + `}}]`
+				}
+				_, _ = w.Write([]byte(`{"model":"` + req.Model + `","message":{"role":"assistant","content":` +
+					mustJSON(step.content) + calls + `},"done":true,"done_reason":"stop","eval_count":1,"prompt_eval_count":1}` + "\n"))
+			}
+			if isBriefSynthesisRequest(req) {
+				synthReqs = append(synthReqs, req)
+				if returnBadJSON {
+					writeStep(ragAgentChatStep{content: "not valid json"})
+					return
+				}
+				writeStep(ragAgentChatStep{content: `<think>merging instructions cleanly</think>{"objective":"Investigar exclusivamente la arquitectura y prompts de Krea2 en español con ejemplos prácticos.","focus_areas":["Arquitectura de Krea2","Presets modulares y sintaxis en español"],"constraints":["Redactar íntegramente en español","Incluir ejemplos anotados"],"out_of_scope":["Comparación con Flux Dev"],"revision_note":"Se descartó Flux Dev para enfocar el informe en Krea2 en español."}`})
+				return
+			}
+			if isAuditorRequest(req) {
+				auditorReqs = append(auditorReqs, req)
+				writeStep(ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"Objetivo evolucionado cumplido."}`})
+				return
+			}
+			if len(req.Messages) > 0 {
+				researcherSysPrompts = append(researcherSysPrompts, req.Messages[0].Content)
+			}
+			if req.Messages[len(req.Messages)-1].Role == "tool" {
+				writeStep(ragAgentChatStep{content: "Objetivo actualizado y completado."})
+				return
+			}
+			writeStep(ragAgentChatStep{
+				toolName: "finish_research",
+				toolArgs: map[string]any{"summary": "Informe enfocado en Krea2 en español."},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer olSrv.Close()
+
+	srv := newTestServer(t, olSrv.URL)
+	t.Chdir(t.TempDir())
+
+	const existingDir = "existing-brief-evolve"
+	artDir := filepath.Join("artifacts", existingDir)
+	seedState := &researchState{
+		PortalTitle: "Krea2 Guide",
+		Goals: []researchGoal{{
+			ID:     1,
+			Depth:  "standard",
+			Prompt: "Compare Flux Dev and Krea2 in English",
+			Status: "active",
+			Steps: []researchStep{
+				{ID: "s1", Title: "Research Flux Dev and Krea2", Kind: "research", Status: "done"},
+				{ID: "s2", Title: "Publish comparison", Kind: "write", Status: "done"},
+			},
+			CreatedAt: "2026-12-10T01:00:00Z",
+		}},
+		Articles: []researchArticle{{
+			Slug:      "krea2-guide",
+			GoalID:    1,
+			Order:     1,
+			Title:     "Krea2 Guide",
+			Markdown:  testSubstantiveMarkdown(230, "[1]"),
+			Citations: []int{1},
+		}},
+		Sources: []researchSource{{ID: 1, URL: "https://example.org/krea2", Title: "Krea2", Domain: "example.org", Fetched: true}},
+	}
+	if err := saveResearchState(artDir, seedState); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeResearchPortalAndMeta(artDir, seedState); err != nil {
+		t.Fatal(err)
+	}
+
+	sess := srv.chatSessions.Create("qwen35:latest", SessionSettings{
+		WebTools:          true,
+		Artifacts:         true,
+		DeepResearch:      true,
+		DeepResearchDepth: "standard",
+		NumCtxPct:         50,
+	})
+	srv.chatSessions.mu.Lock()
+	srv.chatSessions.sessions[sess.ID].Messages = []SessionMessage{
+		{Role: "user", Content: "Compare Flux Dev and Krea2 in English"},
+		{Role: "assistant", Content: "Paused", ArtifactTS: existingDir, ArtifactURL: "/api/artifacts/" + existingDir + "/"},
+		{Role: "user", Content: "Descarta Flux Dev y enfocate solo en Krea2 en español"},
+	}
+	srv.chatSessions.mu.Unlock()
+
+	srv.runSessionTurn(context.Background(), sess.ID)
+
+	if len(synthReqs) != 1 {
+		t.Fatalf("expected 1 synthesis call, got %d", len(synthReqs))
+	}
+	if gotTemp := numFromAny(synthReqs[0].Options["temperature"]); math.Abs(gotTemp-0.1) > 0.001 {
+		t.Fatalf("synthesis temperature = %v, want 0.1", gotTemp)
+	}
+	if len(researcherSysPrompts) == 0 || !strings.Contains(researcherSysPrompts[0], "DEVELOPED RESEARCH OBJECTIVE (v1)") || !strings.Contains(researcherSysPrompts[0], "Comparación con Flux Dev") {
+		t.Fatalf("expected evolved Brief and OUT OF SCOPE in Researcher system prompt, got:\n%v", researcherSysPrompts)
+	}
+	if len(auditorReqs) == 0 || !strings.Contains(auditorReqs[0].Messages[0].Content, "EVOLVED OBJECTIVE & PRECEDENCE RULE") || !strings.Contains(auditorReqs[0].Messages[1].Content, "OUT OF SCOPE / SUPERSEDED") {
+		t.Fatalf("expected EVOLVED OBJECTIVE precedence rule and OutOfScope in Auditor dossier")
+	}
+
+	loaded := loadResearchState(artDir)
+	g := loaded.Goals[0]
+	if g.Prompt != "Compare Flux Dev and Krea2 in English" {
+		t.Fatalf("expected original Prompt preserved cleanly without Follow-up concatenation, got %q", g.Prompt)
+	}
+	if len(g.Directives) != 1 || g.Directives[0].Source != "resume" || g.Directives[0].Text != "Descarta Flux Dev y enfocate solo en Krea2 en español" {
+		t.Fatalf("unexpected Directives: %+v", g.Directives)
+	}
+	if g.Brief == nil || g.Brief.Version != 1 || len(g.Brief.OutOfScope) != 1 {
+		t.Fatalf("unexpected Brief: %+v", g.Brief)
+	}
+	portalHTML := renderResearchPortalHTML(loaded)
+	if !strings.Contains(portalHTML, `"brief"`) || !strings.Contains(portalHTML, `"directives"`) {
+		t.Fatal("expected rendered portal JSON to embed brief and directives")
+	}
+
+	// Graceful fallback on unparseable synthesis JSON must preserve directive formatting without failing.
+	returnBadJSON = true
+	_, synthErr := srv.synthesizeResearchGoalBrief(context.Background(), chatRequestBody{Model: "qwen35:latest"}, loaded, &g, "Otra mejora")
+	if synthErr == nil {
+		t.Fatal("expected error on unparseable synthesis JSON")
+	}
+	_ = addGoalDirective(&g, "Otra mejora", "live")
+	spec := formatResearchGoalSpecification(&g, true)
+	if !strings.Contains(spec, "DEVELOPED RESEARCH OBJECTIVE (v1)") || !strings.Contains(spec, "Otra mejora") {
+		t.Fatalf("expected verbatim backup directive included alongside prior brief, got:\n%s", spec)
+	}
+}
+
+func TestResearchPlanAcceptsOptionalBrief(t *testing.T) {
+	srv := &Server{}
+	dir := t.TempDir()
+	artDir := filepath.Join(dir, "artifacts", "m", "2026-12-10_02-00-00")
+	if err := os.MkdirAll(artDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := &researchState{
+		Goals: []researchGoal{{
+			ID:     1,
+			Depth:  "standard",
+			Prompt: "Explain KV cache quantization",
+			Status: "active",
+		}},
+	}
+	goal := &state.Goals[0]
+	artifactLoaded := false
+	argsJSON, _ := json.Marshal(map[string]any{
+		"portal_title": "KV Cache Quantization",
+		"brief": map[string]any{
+			"objective":    "Analyze KV cache quantization precision, VRAM savings, and perplexity impact.",
+			"focus_areas":  []string{"Q8_0 vs Q4_0", "Perplexity trade-offs"},
+			"constraints":  []string{"Cite official llama.cpp and Ollama docs"},
+			"out_of_scope": []string{"Training-time quantization"},
+		},
+		"steps": []map[string]any{
+			{"id": "s1", "title": "Inspect KV cache quant formats", "kind": "research", "status": "in_progress"},
+		},
+	})
+	_, _, progressMade, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, chatRequestBody{}, artDir, "m/2026-12-10_02-00-00",
+		state, goal, deepResearchProfileFor("standard"), &artifactLoaded, "research_plan", argsJSON, nil,
+	)
+	if err != nil || !progressMade {
+		t.Fatalf("research_plan failed: progress=%t err=%v", progressMade, err)
+	}
+	if goal.Brief == nil || goal.Brief.Version != 1 || len(goal.Brief.FocusAreas) != 2 || len(goal.Brief.OutOfScope) != 1 {
+		t.Fatalf("expected research_plan to populate Goal.Brief, got %+v", goal.Brief)
 	}
 }

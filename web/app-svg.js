@@ -4246,17 +4246,34 @@ function renderChatMessages() {
     }
   });
 
+  // While a run streams, messages whose revision did not change keep their DOM:
+  // regenerating the markdown of the whole transcript every frame is what froze
+  // the tab on long Deep Research runs (100+ rounds). The mode key covers the
+  // state the HTML depends on besides the message itself, and the render after
+  // the run settles is a full pass that reconciles everything skipped here. The
+  // key lives on the host so it survives with the DOM it describes.
+  const renderModeKey = `${lastUserMsgIdx}|${typeof chatEditingMessageId !== "undefined" ? chatEditingMessageId : ""}|${typeof chatSessionRun !== "undefined" && chatSessionRun ? 1 : 0}`;
+  const fullPass = host.dataset.renderModeKey !== renderModeKey;
+
   const tempContainer = document.createElement("div");
 
   chatMessages.forEach((m, i) => {
-    const newHtml = renderSingleChatMessageHTML(m, i, lastUserMsgIdx).trim();
     const existingEl = existingElements.get(m.id);
+    if (!fullPass && existingEl && !m.streaming && (typeof activeStreamMessage === "undefined" || m !== activeStreamMessage) && existingEl.dataset.renderedRev === String(m._rev || 0)) {
+      const msgNodes = host.querySelectorAll(":scope > article.chat-msg");
+      if (msgNodes[i] !== existingEl) {
+        host.insertBefore(existingEl, msgNodes[i] || null);
+      }
+      return;
+    }
+    const newHtml = renderSingleChatMessageHTML(m, i, lastUserMsgIdx).trim();
 
     if (!existingEl) {
       tempContainer.innerHTML = newHtml;
       const newEl = tempContainer.firstElementChild;
       if (newEl) {
         newEl.dataset.renderedHtml = newHtml;
+        newEl.dataset.renderedRev = String(m._rev || 0);
         const msgNodes = host.querySelectorAll(":scope > article.chat-msg");
         const nextSibling = msgNodes[i] || null;
         host.insertBefore(newEl, nextSibling);
@@ -4272,6 +4289,7 @@ function renderChatMessages() {
         const newEl = tempContainer.firstElementChild;
         if (newEl) {
           newEl.dataset.renderedHtml = newHtml;
+          newEl.dataset.renderedRev = String(m._rev || 0);
           host.replaceChild(newEl, existingEl);
           existingElements.set(m.id, newEl);
           bindMessageDetails(newEl, m);
@@ -4287,6 +4305,7 @@ function renderChatMessages() {
   });
 
   renderChatResearchDock(host);
+  host.dataset.renderModeKey = renderModeKey;
   host.querySelectorAll(".chat-edit-textarea").forEach((ta) => autoResizeEditTextarea(ta));
 
   if (shouldPreserveScroll && scrollHost) {

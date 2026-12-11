@@ -745,6 +745,10 @@ function handleChatSessionStreamEvent(name, ev) {
     }
     void toast(t("toast.error", { msg: msg.error }), "error");
   }
+  // The event changed the live message (content, thinking, tools, progress):
+  // bump its revision so the next render regenerates only its HTML instead of
+  // the whole transcript.
+  msg._rev = (msg._rev || 0) + 1;
   if (name === "done" || name === "error") {
     msg.streaming = false;
     chatSessionRunPending = false;

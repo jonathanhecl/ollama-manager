@@ -3,11 +3,16 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
+	"net"
+	"net/url"
+	"os"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gense/ollama-manager/internal/ollama"
@@ -350,12 +355,44 @@ func (s *Server) sessionModelCaps(ctx context.Context, model string) sessionMode
 		if err != nil {
 			reason = "request_failed"
 		}
-		log.Printf("[chat-sessions] model=%q capability_lookup=failed reason=%s error_type=%T", model, reason, err)
+		ollamaURL := ""
+		if s.cfg != nil {
+			ollamaURL = s.cfg.OllamaURL
+		}
+		log.Printf("[chat-sessions] model=%q capability_lookup=failed reason=%s error_type=%T detail=%s", model, reason, err, capabilityLookupDetail(err, ollamaURL))
 		return sessionModelInfo{LookupFailed: true}
 	}
 	caps := withoutProjectorCaps(show.Capabilities, len(show.ProjectorInfo) > 0, show.Details.Format)
 	log.Printf("[chat-sessions] model=%q capability_lookup=ok capabilities=%q source=ollama", model, caps)
 	return sessionInfoFromCapabilities(caps)
+}
+
+// capabilityLookupDetail describes a failed capability lookup without echoing
+// the backend's response text, which can carry private content: only the target
+// host, the url.Error shape and a syscall errno are reported.
+func capabilityLookupDetail(err error, ollamaURL string) string {
+	host := ollamaURL
+	if u, perr := url.Parse(ollamaURL); perr == nil && u.Host != "" {
+		host = u.Host
+	}
+	if err == nil {
+		return "empty response from " + host
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		out := fmt.Sprintf("target=%s op=%s timeout=%t", host, ue.Op, ue.Timeout())
+		var opErr *net.OpError
+		if errors.As(ue.Err, &opErr) {
+			var sysErr *os.SyscallError
+			if errors.As(opErr.Err, &sysErr) {
+				if errno, ok := sysErr.Err.(syscall.Errno); ok {
+					out += fmt.Sprintf(" errno=%d", int(errno))
+				}
+			}
+		}
+		return out
+	}
+	return fmt.Sprintf("target=%s error_type=%T", host, err)
 }
 
 func sessionInfoFromCapabilities(caps []string) sessionModelInfo {

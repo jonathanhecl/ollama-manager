@@ -894,10 +894,16 @@ func (st *chatSessionStore) Start(id string, run func()) {
 	go run()
 }
 
-// Unpause clears an explicit Stop pause without starting a duplicate run.
+// Unpause clears an explicit Stop pause without starting a duplicate run. It
+// also clears the cancelled marker a Stop leaves behind: bindRunning aborts a
+// turn whose session is still marked cancelled, so without this every send
+// after a Stop would start already-cancelled.
 func (st *chatSessionStore) Unpause(id string) {
 	st.mu.Lock()
 	st.paused[id] = false
+	if sess := st.sessions[id]; sess != nil {
+		sess.Cancelled = false
+	}
 	st.mu.Unlock()
 }
 

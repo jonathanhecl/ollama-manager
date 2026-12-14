@@ -259,6 +259,9 @@ const sandbox = {
   chatSessionRunPending: false,
   chatSessionResetting: false,
   chatSessionStream: null,
+  chatSessionOpeningId: null,
+  chatSessionOpeningEvents: [],
+  chatSessionStreamSeq: 0,
   chatStreamLock: false,
   activeStreamMessage: null,
   sessionMessageToChatMessage: (m) => m,
@@ -356,7 +359,7 @@ for (const name of ["applyChatStreamEvent"]) {
 for (const name of ["updateChatRagAvailability", "chatRagSetEnabled", "chatRagValidateSelection"]) {
   vm.runInContext(extract(ragSrc, name), sandbox, { filename: `app-rag.js:${name}` });
 }
-for (const name of ["handleChatSessionStreamEvent", "openChatSessionStream"]) {
+for (const name of ["handleChatSessionStreamEvent", "handleChatSessionFeedStream"]) {
   vm.runInContext(extract(sessionsSrc, name), sandbox, { filename: `app-sessions.js:${name}` });
 }
 vm.runInContext(ragSrc, sandbox, { filename: "app-rag.js" });
@@ -372,7 +375,7 @@ const ragEval = (expr) => vm.runInContext(expr, sandbox);
 
 const {
   applyChatStreamEvent, updateChatRagAvailability, chatRagSetEnabled,
-  chatRagValidateSelection, handleChatSessionStreamEvent, openChatSessionStream,
+  chatRagValidateSelection, handleChatSessionStreamEvent, handleChatSessionFeedStream,
 } = sandbox;
 
 {
@@ -432,12 +435,31 @@ const {
 }
 
 {
-  sandbox.chatSessionStream = null;
-  openChatSessionStream("sess-1", 0);
-  assert.ok(subscribed.includes("warning"), "session stream must subscribe to warning events");
-  assert.ok(subscribed.includes("rag_updated"), "session stream must subscribe to rag_updated events");
-  sandbox.chatSessionStream.close();
-  sandbox.chatSessionStream = null;
+  // Shared feed: events for the session being opened are buffered, events for
+  // the open session are dispatched and deduplicated by seq.
+  sandbox.chatSessionId = null;
+  sandbox.chatSessionOpeningId = "sess-open";
+  sandbox.chatSessionOpeningEvents = [];
+  sandbox.chatSessionStreamSeq = 0;
+  handleChatSessionFeedStream({
+    data: JSON.stringify({ id: "sess-open", event: "warning", seq: 7, data: { message: "buffered" } }),
+  });
+  assert.equal(sandbox.chatSessionOpeningEvents.length, 1, "opening session events must be buffered");
+  assert.equal(sandbox.chatSessionOpeningEvents[0].seq, 7);
+
+  sandbox.chatSessionOpeningId = null;
+  sandbox.chatSessionId = "sess-open";
+  sandbox.chatSessionStreamSeq = 7;
+  const bufferedToasts = toasts.length;
+  handleChatSessionFeedStream({
+    data: JSON.stringify({ id: "sess-open", event: "warning", seq: 7, data: { message: "duplicate" } }),
+  });
+  assert.equal(toasts.length, bufferedToasts, "duplicate seq must be ignored");
+  handleChatSessionFeedStream({
+    data: JSON.stringify({ id: "sess-open", event: "warning", seq: 8, data: { message: "fresh" } }),
+  });
+  assert.equal(toasts.length, bufferedToasts + 1, "fresh event must reach the stream handler");
+  assert.equal(sandbox.chatSessionStreamSeq, 8);
 }
 
 {

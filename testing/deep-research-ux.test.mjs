@@ -618,6 +618,9 @@ test("stopped progress state, stale openChatSession race guard, and showChatView
   const openSb = {
     chatSessionId: "prev",
     chatSessionStream: { close() { activeStreamClosed = true; } },
+    chatSessionOpeningId: null,
+    chatSessionOpeningEvents: [],
+    chatSessionStreamSeq: 0,
     chatSessionStopping: true,
     chatSessionRun: null,
     chatSessionRunPending: false,

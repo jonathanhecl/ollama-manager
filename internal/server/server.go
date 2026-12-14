@@ -313,6 +313,8 @@ func (s *Server) Routes() http.Handler {
 	// One global feed keeps the session list and the model badges in sync even
 	// when the browser never opened the session that produced the event.
 	mux.Handle("GET /api/chat/events", s.requireAuth(s.handleChatEvents))
+	// Single multiplexed live feed: jobs, session badges and the open chat stream.
+	mux.Handle("GET /api/events", s.requireAuth(s.handleEvents))
 	mux.Handle("GET /api/chat/sessions/{id}", s.requireAuth(s.handleChatSessionGet))
 	mux.Handle("PATCH /api/chat/sessions/{id}", s.requireAuth(s.handleChatSessionPatch))
 	mux.Handle("PATCH /api/chat/sessions/{id}/settings", s.requireAuth(s.handleChatSessionSettingsPatch))

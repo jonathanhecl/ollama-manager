@@ -31,78 +31,65 @@ function normalizePullInput(raw) {
   return s;
 }
 
-// Open a single long-lived SSE connection to the job manager. On
-// disconnect, exponential backoff up to 30s.
+// Subscribe the jobs panel to the tab's shared live feed. The old dedicated
+// /api/jobs/events connection is gone: every tab now opens one SSE stream.
+let jobsStreamHandlersBound = false;
+
 function connectJobsStream() {
-  if (jobsStream) return;
-  try {
-    jobsStream = new EventSource("/api/jobs/events", { withCredentials: true });
-  } catch (e) {
-    scheduleJobsReconnect();
-    return;
+  if (!jobsStreamHandlersBound) {
+    jobsStreamHandlersBound = true;
+
+    onAppEvent("jobs_snapshot", (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        jobs = new Map((data.jobs || []).map((j) => [j.id, j]));
+        jobsHydrated = true;
+        queuePaused = !!data.queue_paused;
+        onJobsChanged();
+      } catch { }
+    });
+
+    onAppEvent("jobs_update", (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        jobsHydrated = true;
+        if ("queue_paused" in data) queuePaused = !!data.queue_paused;
+        const j = data.job;
+        if (!j || !j.id) return;
+        const prev = jobs.get(j.id);
+        jobs.set(j.id, j);
+        onJobsChanged();
+        // If a job just transitioned to a terminal state, refresh the model list
+        // so a freshly installed model appears and a cancelled/failed one doesn't
+        // leave stale entries.
+        if (prev && !isTerminal(prev.status) && isTerminal(j.status) && j.status === "done") {
+          toast(t("downloads.installed", { name: j.name || "model" }), "success");
+          refreshModels().then(() => {
+            // Re-render HF cards after models are updated so the card shows
+            // the correct installed (green) / previously had (orange) color.
+            if (typeof currentView !== "undefined" && currentView === "hf" && typeof renderHFModelsList === "function") {
+              try { renderHFModelsList(); } catch {}
+            }
+            if (typeof hfActiveModel !== "undefined" && hfActiveModel && typeof renderHFQuantsTable === "function" && !$("hf-detail-modal")?.hidden) {
+              try { renderHFQuantsTable(hfActiveModel); } catch {}
+            }
+          });
+        }
+      } catch { }
+    });
+
+    onAppEvent("jobs_remove", (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        jobsHydrated = true;
+        if ("queue_paused" in data) queuePaused = !!data.queue_paused;
+        if (!data.id) return;
+        jobs.delete(data.id);
+        onJobsChanged();
+      } catch { }
+    });
   }
-
-  jobsStream.addEventListener("snapshot", (ev) => {
-    try {
-      const data = JSON.parse(ev.data);
-      jobs = new Map((data.jobs || []).map((j) => [j.id, j]));
-      jobsHydrated = true;
-      queuePaused = !!data.queue_paused;
-      onJobsChanged();
-    } catch { }
-  });
-
-  jobsStream.addEventListener("update", (ev) => {
-    try {
-      const data = JSON.parse(ev.data);
-      jobsHydrated = true;
-      if ("queue_paused" in data) queuePaused = !!data.queue_paused;
-      const j = data.job;
-      if (!j || !j.id) return;
-      const prev = jobs.get(j.id);
-      jobs.set(j.id, j);
-      onJobsChanged();
-      // If a job just transitioned to a terminal state, refresh the model list
-      // so a freshly installed model appears and a cancelled/failed one doesn't
-      // leave stale entries.
-      if (prev && !isTerminal(prev.status) && isTerminal(j.status) && j.status === "done") {
-        toast(t("downloads.installed", { name: j.name || "model" }), "success");
-        refreshModels().then(() => {
-          // Re-render HF cards after models are updated so the card shows
-          // the correct installed (green) / previously had (orange) color.
-          if (typeof currentView !== "undefined" && currentView === "hf" && typeof renderHFModelsList === "function") {
-            try { renderHFModelsList(); } catch {}
-          }
-          if (typeof hfActiveModel !== "undefined" && hfActiveModel && typeof renderHFQuantsTable === "function" && !$("hf-detail-modal")?.hidden) {
-            try { renderHFQuantsTable(hfActiveModel); } catch {}
-          }
-        });
-      }
-    } catch { }
-  });
-
-  jobsStream.addEventListener("remove", (ev) => {
-    try {
-      const data = JSON.parse(ev.data);
-      jobsHydrated = true;
-      if ("queue_paused" in data) queuePaused = !!data.queue_paused;
-      if (!data.id) return;
-      jobs.delete(data.id);
-      onJobsChanged();
-    } catch { }
-  });
-
-  jobsStream.onopen = () => { jobsBackoffMs = 1000; };
-  jobsStream.onerror = () => {
-    if (jobsStream) { jobsStream.close(); jobsStream = null; }
-    scheduleJobsReconnect();
-  };
-}
-
-function scheduleJobsReconnect() {
-  const delay = jobsBackoffMs;
-  jobsBackoffMs = Math.min(jobsBackoffMs * 2, 30000);
-  setTimeout(connectJobsStream, delay);
+  ensureAppEvents();
 }
 
 function isTerminal(status) {

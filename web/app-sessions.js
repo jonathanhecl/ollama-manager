@@ -38,6 +38,14 @@ let openChatSessionSeq = 0;
 // chatSessionOpeningId is the session whose transcript is being fetched, so the
 // row can show progress instead of looking like the click did nothing.
 let chatSessionOpeningId = null;
+// chatSessionStreamSeq is the highest stream seq already applied to the open
+// session; the shared feed replays the current turn on connect, so duplicates
+// below this watermark are ignored.
+let chatSessionStreamSeq = 0;
+// chatSessionOpeningEvents buffers live stream events for a session whose GET
+// is still in flight; whatever happened after the snapshot is replayed once the
+// transcript is on screen.
+let chatSessionOpeningEvents = [];
 // chatSessionStopping locks the Stop button while a cancel request is in flight.
 let chatSessionStopping = false;
 
@@ -502,10 +510,13 @@ function revealChatFromOptions() {
 
 async function openChatSession(id) {
   const reqSeq = ++openChatSessionSeq;
-  // Close any active SSE stream BEFORE fetching the next session so the browser
-  // never exhausts its per-origin socket pool while switching sessions.
   closeChatSessionStream();
+  chatSessionOpeningEvents = [];
+  chatSessionStreamSeq = 0;
   chatSessionOpeningId = id;
+  // Tail the new session's stream on the shared feed before the fetch starts so
+  // events produced while the transcript loads are buffered instead of lost.
+  if (typeof setAppEventsSession === "function") setAppEventsSession(id);
   renderSessionList();
   let detail;
   let abortCtrl = null;
@@ -522,7 +533,9 @@ async function openChatSession(id) {
   } catch (e) {
     if (loadTimer) clearTimeout(loadTimer);
     if (reqSeq !== openChatSessionSeq) return;
+    chatSessionOpeningEvents = [];
     chatSessionOpeningId = null;
+    if (typeof setAppEventsSession === "function") setAppEventsSession("");
     const timedOut = e && e.name === "AbortError";
     if (e && e.status === 404) {
       // The row outlived the session on the server: drop it right away instead
@@ -538,8 +551,11 @@ async function openChatSession(id) {
   }
   if (loadTimer) clearTimeout(loadTimer);
   if (reqSeq !== openChatSessionSeq) return;
+  const bufferedEvents = chatSessionOpeningEvents;
+  chatSessionOpeningEvents = [];
   chatSessionOpeningId = null;
   chatSessionId = id;
+  chatSessionStreamSeq = Number(detail.seq) || 0;
   chatSessionStopping = false;
   chatSessionRunPending = false;
   chatSessionResetting = false;
@@ -569,7 +585,18 @@ async function openChatSession(id) {
     activeStreamMessage = null;
     syncSessionRunWithStatus({ status: detail.status, model: detail.model });
   }
-  openChatSessionStream(id, detail.seq || 0);
+  // Apply the events that arrived while the fetch was in flight, skipping the
+  // ones the transcript snapshot already includes.
+  for (const pe of bufferedEvents) {
+    const seq = Number(pe.seq) || 0;
+    if (seq > 0) {
+      if (seq <= chatSessionStreamSeq) continue;
+      chatSessionStreamSeq = seq;
+    }
+    if (typeof handleChatSessionStreamEvent === "function") {
+      handleChatSessionStreamEvent(pe.event, { data: JSON.stringify({ seq, data: pe.data }) });
+    }
+  }
 
   // Opening the session at its last message counts as having read it.
   if (detail.unseen) markChatSessionSeen(id);
@@ -582,6 +609,9 @@ async function closeChatSession() {
   const wasOpen = chatSessionId;
   closeChatSessionStream();
   chatSessionOpeningId = null;
+  chatSessionOpeningEvents = [];
+  chatSessionStreamSeq = 0;
+  if (typeof setAppEventsSession === "function") setAppEventsSession("");
   chatSessionId = null;
   chatSessionRun = null;
   settleSessionRun();
@@ -609,22 +639,6 @@ async function resetChatSession(id) {
     chatSessionResetting = false;
     toast(t("toast.error", { msg: e.message }), "error");
   }
-}
-
-function openChatSessionStream(id, from) {
-  closeChatSessionStream();
-  const es = new EventSource(`/api/chat/sessions/${encodeURIComponent(id)}/events?from=${Number(from) || 0}`);
-  chatSessionStream = es;
-  for (const name of ["snapshot", "chunk", "tool", "artifact", "research_progress", "artifact_screenshot_request", "artifact_eval_request", "queued_user", "queue_consumed", "reset", "cancelled", "warning", "rag_updated", "done", "error"]) {
-    es.addEventListener(name, (ev) => handleChatSessionStreamEvent(name, ev));
-  }
-  es.onerror = () => {
-    // The browser reconnects on its own; only bail out if the session is gone.
-    if (chatSessionStream === es && es.readyState === EventSource.CLOSED) {
-      closeChatSessionStream();
-      void loadChatSessions();
-    }
-  };
 }
 
 function closeChatSessionStream() {
@@ -1287,64 +1301,86 @@ async function markChatSessionSeen(id) {
   }
 }
 
-// ---------- badge feed ----------
+// ---------- live feed ----------
+
+// handleChatSessionFeedStream routes one live stream event from the shared feed.
+// The event carries the session id; events for the session being fetched are
+// buffered until its transcript lands, events for the open session are handed
+// to the same handler the old per-session EventSource used.
+function handleChatSessionFeedStream(ev) {
+  let data = null;
+  try {
+    data = JSON.parse(ev.data || "{}");
+  } catch {
+    return;
+  }
+  if (!data || typeof data !== "object") return;
+  const id = data.id || "";
+  const name = data.event || "";
+  if (!id || !name) return;
+  const seq = Number(data.seq) || 0;
+  if (id === chatSessionOpeningId) {
+    chatSessionOpeningEvents.push({ seq, event: name, data: data.data });
+    if (chatSessionOpeningEvents.length > 4000) {
+      chatSessionOpeningEvents.splice(0, chatSessionOpeningEvents.length - 4000);
+    }
+    return;
+  }
+  if (id !== chatSessionId) return;
+  if (seq > 0) {
+    if (seq <= chatSessionStreamSeq) return;
+    chatSessionStreamSeq = seq;
+  }
+  handleChatSessionStreamEvent(name, { data: JSON.stringify({ seq, data: data.data }) });
+}
+
+let chatSessionFeedBound = false;
 
 function ensureChatSessionFeed() {
-  if (chatSessionFeed || typeof EventSource === "undefined") return;
-  const es = new EventSource("/api/chat/events");
-  chatSessionFeed = es;
-  es.addEventListener("snapshot", (ev) => {
-    chatSessionFeedRetry = 0;
-    try {
-      const data = JSON.parse(ev.data || "{}");
-      chatSessions = new Map((data.sessions || []).map((s) => [s.id, s]));
-    } catch {
-      return;
-    }
-    renderSessionList();
-    renderSessionBadges();
-  });
-  es.addEventListener("session", (ev) => {
-    chatSessionFeedRetry = 0;
-    let data = null;
-    try {
-      data = JSON.parse(ev.data || "{}");
-    } catch {
-      return;
-    }
-    if (!data) return;
-    if (data.kind === "remove") {
-      const id = data.id || data.session?.id || "";
-      chatSessions.delete(id);
-      if (id && id === chatSessionId) {
-        chatSessionId = null;
-        chatSessionRun = null;
-        settleSessionRun();
-        resetChatState();
+  if (!chatSessionFeedBound) {
+    chatSessionFeedBound = true;
+    onAppEvent("chat_snapshot", (ev) => {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        chatSessions = new Map((data.sessions || []).map((s) => [s.id, s]));
+      } catch {
+        return;
       }
-    } else if (data.kind === "update" && data.session) {
-      mergeSessionSummary(data.session);
-    } else {
-      // Live stream events (chunks, tool updates, progress) are forwarded to
-      // this global feed too, but they do not change the session list. The
-      // open session already tails them through its own event stream; rendering
-      // here rebuilt the rows on every token and swallowed clicks.
-      return;
-    }
-    renderSessionList();
-    renderSessionBadges();
-    if (currentView === "chat") flushChatRender();
-  });
-  es.onerror = () => {
-    // Back off a little between reconnects so a server restart does not turn
-    // into a tight retry loop, but never give up for good.
-    chatSessionFeedRetry = Math.min(chatSessionFeedRetry + 1, 6);
-    if (chatSessionFeedRetry >= 6) {
-      chatSessionFeed.close();
-      chatSessionFeed = null;
-      setTimeout(ensureChatSessionFeed, 10000);
-    }
-  };
+      renderSessionList();
+      renderSessionBadges();
+    });
+    onAppEvent("chat_session", (ev) => {
+      let data = null;
+      try {
+        data = JSON.parse(ev.data || "{}");
+      } catch {
+        return;
+      }
+      if (!data) return;
+      if (data.kind === "remove") {
+        const id = data.id || data.session?.id || "";
+        chatSessions.delete(id);
+        if (id && id === chatSessionId) {
+          chatSessionId = null;
+          chatSessionRun = null;
+          chatSessionStreamSeq = 0;
+          chatSessionOpeningEvents = [];
+          if (typeof setAppEventsSession === "function") setAppEventsSession("");
+          settleSessionRun();
+          resetChatState();
+        }
+      } else if (data.kind === "update" && data.session) {
+        mergeSessionSummary(data.session);
+      } else {
+        return;
+      }
+      renderSessionList();
+      renderSessionBadges();
+      if (currentView === "chat") flushChatRender();
+    });
+    onAppEvent("chat_event", handleChatSessionFeedStream);
+  }
+  ensureAppEvents();
 }
 
 // ---------- cross-tab sync ----------

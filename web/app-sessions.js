@@ -490,6 +490,16 @@ function syncChatModelScope() {
   renderSessionList();
 }
 
+// revealChatFromOptions closes the options overlay on narrow screens, where it
+// replaces the transcript instead of sitting beside it. Without this, picking a
+// session loads it underneath the panel and the screen looks unchanged.
+function revealChatFromOptions() {
+  const cv = $("chat-view");
+  if (!cv || !cv.classList.contains("chat-options-open")) return;
+  cv.classList.remove("chat-options-open");
+  if (typeof syncChatPanels === "function") syncChatPanels(cv);
+}
+
 async function openChatSession(id) {
   const reqSeq = ++openChatSessionSeq;
   // Close any active SSE stream BEFORE fetching the next session so the browser
@@ -498,15 +508,35 @@ async function openChatSession(id) {
   chatSessionOpeningId = id;
   renderSessionList();
   let detail;
+  let abortCtrl = null;
+  let loadTimer = null;
+  if (typeof AbortController === "function" && typeof setTimeout === "function") {
+    abortCtrl = new AbortController();
+    loadTimer = setTimeout(() => { try { abortCtrl.abort(); } catch (_) { /* already aborted */ } }, 30000);
+  }
   try {
-    detail = await api(`/api/chat/sessions/${encodeURIComponent(id)}`);
+    detail = await api(
+      `/api/chat/sessions/${encodeURIComponent(id)}`,
+      abortCtrl ? { signal: abortCtrl.signal } : {},
+    );
   } catch (e) {
+    if (loadTimer) clearTimeout(loadTimer);
     if (reqSeq !== openChatSessionSeq) return;
     chatSessionOpeningId = null;
-    toast(t("toast.error", { msg: e.message }), "error");
+    const timedOut = e && e.name === "AbortError";
+    if (e && e.status === 404) {
+      // The row outlived the session on the server: drop it right away instead
+      // of leaving a dead entry in the panel.
+      chatSessions.delete(id);
+      renderSessionList();
+      renderSessionBadges();
+    }
+    const msg = timedOut ? t("chat.session_load_timeout") : e.message;
+    toast(t("toast.error", { msg }), "error");
     await loadChatSessions();
     return;
   }
+  if (loadTimer) clearTimeout(loadTimer);
   if (reqSeq !== openChatSessionSeq) return;
   chatSessionOpeningId = null;
   chatSessionId = id;
@@ -532,6 +562,7 @@ async function openChatSession(id) {
   mergeSessionSummary(detail);
 
   if (currentView !== "chat") showChatView();
+  if (typeof revealChatFromOptions === "function") revealChatFromOptions();
 
   if (detail.status === "running" || detail.status === "queued") {
     chatSessionRun = null;
@@ -1396,6 +1427,7 @@ $("chat-sessions-list")?.addEventListener("click", (ev) => {
     return;
   }
   if (ev.target.closest("[data-session-quick]")) {
+    if (typeof revealChatFromOptions === "function") revealChatFromOptions();
     void closeChatSession();
     return;
   }

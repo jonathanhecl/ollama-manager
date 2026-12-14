@@ -583,7 +583,8 @@ type ExternalModelProbeResult struct {
 	Message      string   `json:"message,omitempty"`
 }
 
-// ProbeExternalModel runs test probes against an OpenAI-compatible endpoint.
+// ProbeExternalModel checks connectivity and reads model capabilities from the
+// /models listing metadata without sending chat completions or spending tokens.
 func ProbeExternalModel(ctx context.Context, targetURL, apiKey, modelName string) (*ExternalModelProbeResult, error) {
 	targetURL = strings.TrimSpace(targetURL)
 	apiKey = strings.TrimSpace(apiKey)
@@ -596,229 +597,18 @@ func ProbeExternalModel(ctx context.Context, targetURL, apiKey, modelName string
 	}
 
 	endpoint := normalizeOpenAIEndpoint(targetURL)
-	httpClient := &http.Client{Timeout: 20 * time.Second}
-
 	start := time.Now()
-
-	// 1. Completion & Thinking probe via streaming (faster and captures reasoning_content deltas)
-	baseReq := openAIChatRequest{
-		Model: modelName,
-		Messages: []openAIMessage{
-			{Role: "user", Content: "Hi"},
-		},
-		Stream: true,
-		MaxTokens: func() *int {
-			v := 30
-			return &v
-		}(),
-	}
-
-	bodyBytes, err := json.Marshal(baseReq)
+	info, err := fetchExternalListing(ctx, endpoint, apiKey, modelName, 10*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
+		return nil, fmt.Errorf("no se pudo conectar con %s: %w", targetURL, err)
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		if strings.HasSuffix(endpoint, "/v1/chat/completions") {
-			altEndpoint := strings.TrimSuffix(endpoint, "/v1/chat/completions") + "/chat/completions"
-			req2, err2 := http.NewRequestWithContext(ctx, http.MethodPost, altEndpoint, bytes.NewReader(bodyBytes))
-			if err2 == nil {
-				req2.Header.Set("Content-Type", "application/json")
-				req2.Header.Set("Accept", "text/event-stream")
-				if apiKey != "" {
-					req2.Header.Set("Authorization", "Bearer "+apiKey)
-				}
-				if resp2, err3 := httpClient.Do(req2); err3 == nil {
-					resp = resp2
-					endpoint = altEndpoint
-					err = nil
-				}
-			}
-		}
-		if err != nil {
-			return nil, fmt.Errorf("no se pudo conectar con %s: %w", targetURL, err)
-		}
-	}
-	defer resp.Body.Close()
-
-	respBodyBytes, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		var errObj openAIChatCompletionResponse
-		_ = json.Unmarshal(respBodyBytes, &errObj)
-		if errObj.Error != nil && errObj.Error.Message != "" {
-			return nil, fmt.Errorf("error del servidor (%d): %s", resp.StatusCode, errObj.Error.Message)
-		}
-		return nil, fmt.Errorf("error del servidor (código HTTP %d): %s", resp.StatusCode, string(respBodyBytes))
-	}
-
 	latency := time.Since(start).Milliseconds()
-	connected := true
-	thinking := false
-	var fullText strings.Builder
 
-	// 1. Try parsing as standard JSON response first (if server returns JSON instead of SSE)
-	var directResp openAIChatCompletionResponse
-	if err := json.Unmarshal(respBodyBytes, &directResp); err == nil && len(directResp.Choices) > 0 {
-		msg := directResp.Choices[0].Message
-		if msg.ReasoningContent != "" || strings.Contains(msg.Content, "<think>") || strings.Contains(msg.Content, "Thinking Process:") {
-			thinking = true
-		}
-		fullText.WriteString(msg.Content)
-	} else {
-		// 2. Parse as SSE stream
-		scanner := bufio.NewScanner(bytes.NewReader(respBodyBytes))
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" || strings.HasPrefix(line, ":") {
-				continue
-			}
-			if !strings.HasPrefix(line, "data:") {
-				continue
-			}
-			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-			if data == "[DONE]" {
-				break
-			}
-			var chunk openAIChatCompletionChunk
-			if err := json.Unmarshal([]byte(data), &chunk); err == nil && len(chunk.Choices) > 0 {
-				d := chunk.Choices[0].Delta
-				if d.ReasoningContent != "" || d.Reasoning != "" {
-					thinking = true
-				}
-				if d.Content != "" {
-					fullText.WriteString(d.Content)
-				}
-			}
-		}
-	}
-
-	acc := fullText.String()
-	if strings.Contains(acc, "<think>") || strings.Contains(acc, "Thinking Process:") || strings.Contains(acc, "thinking process:") {
-		thinking = true
-	}
-
-	lowerName := strings.ToLower(modelName)
-	if !thinking && (strings.Contains(lowerName, "r1") || strings.Contains(lowerName, "qwen3") || strings.Contains(lowerName, "qwen") || strings.Contains(lowerName, "thinking") || strings.Contains(lowerName, "reason")) {
-		thinking = true
-	}
-
-	// Run Vision & Tools probes in parallel
-	var wg sync.WaitGroup
-	vision := false
-	tools := true
-
-	wg.Add(2)
-
-	// 2. Vision probe
-	go func() {
-		defer wg.Done()
-		const tinyPngBase64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAA="
-		visionReq := openAIChatRequest{
-			Model: modelName,
-			Messages: []openAIMessage{
-				{
-					Role: "user",
-					Content: []openAIContentPart{
-						{Type: "text", Text: "describe"},
-						{Type: "image_url", ImageURL: &openAIImageURL{URL: tinyPngBase64}},
-					},
-				},
-			},
-			Stream: false,
-			MaxTokens: func() *int {
-				v := 2
-				return &v
-			}(),
-		}
-		if vBytes, vErr := json.Marshal(visionReq); vErr == nil {
-			if vHttpReq, vHttpErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(vBytes)); vHttpErr == nil {
-				vHttpReq.Header.Set("Content-Type", "application/json")
-				if apiKey != "" {
-					vHttpReq.Header.Set("Authorization", "Bearer "+apiKey)
-				}
-				vClient := &http.Client{Timeout: 15 * time.Second}
-				if vResp, vDoErr := vClient.Do(vHttpReq); vDoErr == nil {
-					defer vResp.Body.Close()
-					if vResp.StatusCode == http.StatusOK {
-						vision = true
-					}
-				}
-			}
-		}
-		if !vision && (strings.Contains(lowerName, "qwen3") || strings.Contains(lowerName, "qwen") || strings.Contains(lowerName, "vision") || strings.Contains(lowerName, "vl") || strings.Contains(lowerName, "omni") || strings.Contains(lowerName, "gpt-4o")) {
-			vision = true
-		}
-	}()
-
-	// 3. Tools probe
-	go func() {
-		defer wg.Done()
-		toolsReq := openAIChatRequest{
-			Model: modelName,
-			Messages: []openAIMessage{
-				{Role: "user", Content: "use tool"},
-			},
-			Tools: []openAITool{
-				{
-					Type: "function",
-					Function: openAIFunction{
-						Name:        "probe_test",
-						Description: "A test function",
-						Parameters:  map[string]any{"type": "object", "properties": map[string]any{"arg": map[string]any{"type": "string"}}},
-					},
-				},
-			},
-			Stream: false,
-			MaxTokens: func() *int {
-				v := 2
-				return &v
-			}(),
-		}
-		if tBytes, tErr := json.Marshal(toolsReq); tErr == nil {
-			if tHttpReq, tHttpErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(tBytes)); tHttpErr == nil {
-				tHttpReq.Header.Set("Content-Type", "application/json")
-				if apiKey != "" {
-					tHttpReq.Header.Set("Authorization", "Bearer "+apiKey)
-				}
-				tClient := &http.Client{Timeout: 15 * time.Second}
-				if tResp, tDoErr := tClient.Do(tHttpReq); tDoErr == nil {
-					defer tResp.Body.Close()
-					if tResp.StatusCode == http.StatusOK {
-						tools = true
-					}
-				}
-			}
-		}
-	}()
-
-	wg.Wait()
-
-	caps := []string{"completion"}
-	if vision {
-		caps = append(caps, "vision")
-	}
-	if thinking {
-		caps = append(caps, "thinking")
-	}
-	if tools {
-		caps = append(caps, "tools")
-	}
-
-	info := fetchExternalListingInfo(ctx, endpoint, apiKey, modelName)
+	vision, thinking, tools := deriveExternalCapabilities(info, modelName)
+	caps := externalCapabilitiesList(vision, thinking, tools)
 
 	return &ExternalModelProbeResult{
-		Connected:    connected,
+		Connected:    true,
 		Vision:       vision,
 		Tools:        tools,
 		Thinking:     thinking,
@@ -845,85 +635,366 @@ func externalModelsEndpoint(normalizedEndpoint string) string {
 	return strings.TrimSuffix(normalizedEndpoint, "/chat/completions") + "/models"
 }
 
-// externalListingInfo captures provider and context metadata discovered from a
-// GET /v1/models listing. Zero values mean "not advertised".
+// externalListingInfo captures provider, context and capability metadata
+// discovered from a GET /v1/models listing. Nil capability pointers mean the
+// server did not advertise that capability.
 type externalListingInfo struct {
 	Provider   string
 	MaxContext int64
+	Vision     *bool
+	Thinking   *bool
+	Tools      *bool
 }
 
-// fetchExternalListingInfo queries the OpenAI-compatible /models endpoint and
-// extracts the provider label and context window advertised for modelName.
-// Only an exact id match is honored; unknown servers simply yield zero values.
-func fetchExternalListingInfo(ctx context.Context, normalizedEndpoint, apiKey, modelName string) externalListingInfo {
+func (i externalListingInfo) hasCapabilityMetadata() bool {
+	return i.Vision != nil || i.Thinking != nil || i.Tools != nil
+}
+
+type externalListingModel struct {
+	ID               string         `json:"id"`
+	OwnedBy          string         `json:"owned_by"`
+	MaxModelLen      int64          `json:"max_model_len"`
+	MaxContextLength int64          `json:"max_context_length"`
+	ContextLength    int64          `json:"context_length"`
+	Nctx             int64          `json:"n_ctx"`
+	Meta             map[string]any `json:"meta"`
+
+	// Capability metadata shapes used by OpenAI-compatible providers.
+	Vision                  any            `json:"vision"`
+	Reasoning               any            `json:"reasoning"`
+	Thinking                any            `json:"thinking"`
+	SupportsReasoning       any            `json:"supports_reasoning"`
+	SupportsThinking        any            `json:"supports_thinking"`
+	ReasoningEfforts        []any          `json:"reasoning_efforts"`
+	ReasoningDefault        any            `json:"reasoning_default"`
+	Capabilities            any            `json:"capabilities"`
+	Modalities              any            `json:"modalities"`
+	InputModalities         any            `json:"input_modalities"`
+	Architecture            map[string]any `json:"architecture"`
+	Tools                   any            `json:"tools"`
+	ToolCalls               any            `json:"tool_calls"`
+	FunctionCalling         any            `json:"function_calling"`
+	SupportsTools           any            `json:"supports_tools"`
+	SupportsFunctionCalling any            `json:"supports_function_calling"`
+}
+
+func looseBool(v any) (bool, bool) {
+	switch x := v.(type) {
+	case bool:
+		return x, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "true", "1", "yes", "on", "enabled", "supported":
+			return true, true
+		case "false", "0", "no", "off", "disabled", "none":
+			return false, true
+		}
+	case float64:
+		if x == 0 {
+			return false, true
+		}
+		if x == 1 {
+			return true, true
+		}
+	}
+	return false, false
+}
+
+func anyStringList(v any) []string {
+	switch x := v.(type) {
+	case string:
+		if s := strings.TrimSpace(x); s != "" {
+			return []string{s}
+		}
+	case []string:
+		return x
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func containsAnyFold(values []string, needles ...string) bool {
+	for _, v := range values {
+		lv := strings.ToLower(strings.TrimSpace(v))
+		for _, n := range needles {
+			if lv == strings.ToLower(n) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasVisionModality(values []string) bool {
+	for _, v := range values {
+		lv := strings.ToLower(v)
+		if strings.Contains(lv, "image") || strings.Contains(lv, "vision") || strings.Contains(lv, "multimodal") {
+			return true
+		}
+	}
+	return false
+}
+
+func int64FromAny(v any) int64 {
+	switch x := v.(type) {
+	case float64:
+		return int64(x)
+	case int:
+		return int64(x)
+	case int64:
+		return x
+	case json.Number:
+		n, err := x.Int64()
+		if err == nil {
+			return n
+		}
+	case string:
+		var n int64
+		if _, err := fmt.Sscan(strings.TrimSpace(x), &n); err == nil {
+			return n
+		}
+	}
+	return 0
+}
+
+func listingContextLength(m externalListingModel) int64 {
+	for _, n := range []int64{m.MaxModelLen, m.MaxContextLength, m.ContextLength, m.Nctx} {
+		if n > 0 {
+			return n
+		}
+	}
+	if m.Meta != nil {
+		for _, key := range []string{"n_ctx", "context_length", "max_model_len", "max_context_length", "n_ctx_train"} {
+			if n := int64FromAny(m.Meta[key]); n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func listingModelModalities(m externalListingModel) ([]string, bool) {
+	if vals := anyStringList(m.InputModalities); len(vals) > 0 {
+		return vals, true
+	}
+	if vals := anyStringList(m.Modalities); len(vals) > 0 {
+		return vals, true
+	}
+	if m.Architecture != nil {
+		if vals := anyStringList(m.Architecture["input_modalities"]); len(vals) > 0 {
+			return vals, true
+		}
+		if vals := anyStringList(m.Architecture["modality"]); len(vals) > 0 {
+			return vals, true
+		}
+	}
+	return nil, false
+}
+
+func listingModelCapabilityFlags(m externalListingModel) (vision, thinking, tools *bool) {
+	if v, ok := looseBool(m.Vision); ok {
+		vision = &v
+	}
+	if vision == nil {
+		if mods, ok := listingModelModalities(m); ok {
+			v := hasVisionModality(mods)
+			vision = &v
+		}
+	}
+	if vision == nil {
+		if containsAnyFold(anyStringList(m.Capabilities), "vision", "image", "multimodal") {
+			v := true
+			vision = &v
+		}
+	}
+	if vision == nil && m.Meta != nil {
+		if v, ok := looseBool(m.Meta["vision"]); ok {
+			vision = &v
+		}
+	}
+
+	if m.ReasoningEfforts != nil {
+		enabled := false
+		for _, raw := range m.ReasoningEfforts {
+			s, ok := raw.(string)
+			if !ok {
+				continue
+			}
+			s = strings.ToLower(strings.TrimSpace(s))
+			if s == "" || s == "off" || s == "none" || s == "disabled" || s == "0" || s == "false" {
+				continue
+			}
+			enabled = true
+			break
+		}
+		thinking = &enabled
+	}
+	if thinking == nil {
+		if raw, ok := m.ReasoningDefault.(string); ok {
+			s := strings.ToLower(strings.TrimSpace(raw))
+			if s != "" {
+				v := s != "off" && s != "none" && s != "disabled" && s != "0" && s != "false"
+				thinking = &v
+			}
+		}
+	}
+	if thinking == nil {
+		for _, candidate := range []any{m.Reasoning, m.Thinking, m.SupportsReasoning, m.SupportsThinking} {
+			if v, ok := looseBool(candidate); ok {
+				thinking = &v
+				break
+			}
+		}
+	}
+	if thinking == nil && m.Meta != nil {
+		for _, key := range []string{"reasoning", "thinking", "supports_reasoning", "supports_thinking"} {
+			if v, ok := looseBool(m.Meta[key]); ok {
+				thinking = &v
+				break
+			}
+		}
+	}
+	if thinking == nil && containsAnyFold(anyStringList(m.Capabilities), "thinking", "reasoning") {
+		v := true
+		thinking = &v
+	}
+	if thinking == nil && m.Meta != nil && containsAnyFold(anyStringList(m.Meta["capabilities"]), "thinking", "reasoning") {
+		v := true
+		thinking = &v
+	}
+
+	for _, candidate := range []any{m.Tools, m.ToolCalls, m.FunctionCalling, m.SupportsTools, m.SupportsFunctionCalling} {
+		if v, ok := looseBool(candidate); ok {
+			tools = &v
+			break
+		}
+	}
+	if tools == nil && m.Meta != nil {
+		for _, key := range []string{"tools", "tool_calls", "function_calling", "supports_tools", "supports_function_calling"} {
+			if v, ok := looseBool(m.Meta[key]); ok {
+				tools = &v
+				break
+			}
+		}
+	}
+	if tools == nil && containsAnyFold(anyStringList(m.Capabilities), "tools", "tool_calls", "function_calling", "tool_use") {
+		v := true
+		tools = &v
+	}
+	if tools == nil && m.Meta != nil && containsAnyFold(anyStringList(m.Meta["capabilities"]), "tools", "tool_calls", "function_calling", "tool_use") {
+		v := true
+		tools = &v
+	}
+	return vision, thinking, tools
+}
+
+func deriveExternalCapabilities(info externalListingInfo, modelName string) (vision, thinking, tools bool) {
+	lowerName := strings.ToLower(modelName)
+	vision = strings.Contains(lowerName, "qwen3") || strings.Contains(lowerName, "qwen") ||
+		strings.Contains(lowerName, "vision") || strings.Contains(lowerName, "vl") ||
+		strings.Contains(lowerName, "omni") || strings.Contains(lowerName, "gpt-4o")
+	if info.Vision != nil {
+		vision = *info.Vision
+	}
+	thinking = strings.Contains(lowerName, "r1") || strings.Contains(lowerName, "qwen3") ||
+		strings.Contains(lowerName, "qwen") || strings.Contains(lowerName, "thinking") ||
+		strings.Contains(lowerName, "reason")
+	if info.Thinking != nil {
+		thinking = *info.Thinking
+	}
+	tools = true
+	if info.Tools != nil {
+		tools = *info.Tools
+	}
+	return vision, thinking, tools
+}
+
+func externalCapabilitiesList(vision, thinking, tools bool) []string {
+	caps := []string{"completion"}
+	if vision {
+		caps = append(caps, "vision")
+	}
+	if thinking {
+		caps = append(caps, "thinking")
+	}
+	if tools {
+		caps = append(caps, "tools")
+	}
+	return caps
+}
+
+// fetchExternalListing queries the OpenAI-compatible /models endpoint and
+// extracts provider, context and capability metadata for modelName. Only an
+// exact id match is honored; unknown models yield zero values and no error.
+func fetchExternalListing(ctx context.Context, normalizedEndpoint, apiKey, modelName string, timeout time.Duration) (externalListingInfo, error) {
 	modelsURL := externalModelsEndpoint(normalizedEndpoint)
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	client := &http.Client{
-		Timeout: 2 * time.Second,
+		Timeout: timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL, nil)
 	if err != nil {
-		return externalListingInfo{}
+		return externalListingInfo{}, err
 	}
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return externalListingInfo{}
+		return externalListingInfo{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return externalListingInfo{}
-	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return externalListingInfo{}
+		return externalListingInfo{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg := strings.TrimSpace(string(body))
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		if msg == "" {
+			msg = resp.Status
+		}
+		return externalListingInfo{}, fmt.Errorf("error del servidor (código HTTP %d): %s", resp.StatusCode, msg)
 	}
 	var listing struct {
-		Data []struct {
-			ID               string `json:"id"`
-			OwnedBy          string `json:"owned_by"`
-			MaxModelLen      int64  `json:"max_model_len"`
-			MaxContextLength int64  `json:"max_context_length"`
-			ContextLength    int64  `json:"context_length"`
-			Nctx             int64  `json:"n_ctx"`
-			Meta             struct {
-				Nctx int64 `json:"n_ctx"`
-			} `json:"meta"`
-		} `json:"data"`
+		Data []externalListingModel `json:"data"`
 	}
 	if err := json.Unmarshal(body, &listing); err != nil {
-		return externalListingInfo{}
+		return externalListingInfo{}, fmt.Errorf("listado de modelos inválido: %w", err)
 	}
 	for _, m := range listing.Data {
 		if m.ID != modelName {
 			continue
 		}
-		maxCtx := m.MaxModelLen
-		if maxCtx == 0 {
-			maxCtx = m.MaxContextLength
-		}
-		if maxCtx == 0 {
-			maxCtx = m.ContextLength
-		}
-		if maxCtx == 0 {
-			maxCtx = m.Nctx
-		}
-		if maxCtx == 0 {
-			maxCtx = m.Meta.Nctx
-		}
+		vision, thinking, tools := listingModelCapabilityFlags(m)
 		return externalListingInfo{
 			Provider:   canonicalProviderLabel(m.OwnedBy),
-			MaxContext: maxCtx,
-		}
+			MaxContext: listingContextLength(m),
+			Vision:     vision,
+			Thinking:   thinking,
+			Tools:      tools,
+		}, nil
 	}
-	return externalListingInfo{}
+	return externalListingInfo{}, nil
+}
+
+func fetchExternalListingInfo(ctx context.Context, normalizedEndpoint, apiKey, modelName string) externalListingInfo {
+	info, _ := fetchExternalListing(ctx, normalizedEndpoint, apiKey, modelName, 2*time.Second)
+	return info
 }
 
 // detectExternalProvider returns only the provider label for a model, keeping

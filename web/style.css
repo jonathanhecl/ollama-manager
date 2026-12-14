@@ -5346,6 +5346,14 @@ button.chat-send:disabled:hover {
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
+.chat-session-row.opening {
+  opacity: 0.65;
+  animation: chat-session-row-opening 1s ease-in-out infinite;
+}
+@keyframes chat-session-row-opening {
+  0%, 100% { opacity: 0.65; }
+  50% { opacity: 0.35; }
+}
 /* The temporary quick chat keeps one colour identity: the selected row follows
    the white shell, while saved session rows keep the light-blue accent. */
 .chat-session-row-quick.active {

@@ -1916,9 +1916,9 @@ async function addExternalModel() {
   if (!caps.length) {
     if (lastTestedExtModel === name && Array.isArray(lastTestedCapabilities) && lastTestedCapabilities.length > 0) {
       caps = lastTestedCapabilities;
-    } else {
-      caps = ["completion", "tools", "thinking"];
     }
+    // Otherwise send no capabilities and let the server derive them from
+    // the provider's /models metadata without spending tokens.
   }
   caps = sortCapabilityList(caps);
 

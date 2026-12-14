@@ -79,36 +79,26 @@ func TestExternalModelsStore(t *testing.T) {
 }
 
 func TestProbeExternalModel(t *testing.T) {
+	var gotMethod, gotPath string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
 		if r.Header.Get("Authorization") != "Bearer test-key" {
 			http.Error(w, `{"error":{"message":"unauthorized"}}`, http.StatusUnauthorized)
 			return
 		}
-		var req openAIChatRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-
-		// If vision probe
-		isVision := false
-		for _, m := range req.Messages {
-			if parts, ok := m.Content.([]any); ok {
-				for _, p := range parts {
-					if pMap, ok2 := p.(map[string]any); ok2 && pMap["type"] == "image_url" {
-						isVision = true
-					}
-				}
-			}
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		if isVision {
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"I see a tiny dot"}}]}`))
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+			http.Error(w, "unexpected request", http.StatusMethodNotAllowed)
 			return
 		}
-
-		// Standard probe response with thinking
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"pong","reasoning_content":"thought..."}}]}`))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{
+			"id":                "test-model",
+			"owned_by":          "omlx",
+			"vision":            true,
+			"context_length":    131072,
+			"reasoning_efforts": []string{"off", "low", "high"},
+			"reasoning_default": "low",
+		}}})
 	}))
 	defer ts.Close()
 
@@ -118,14 +108,34 @@ func TestProbeExternalModel(t *testing.T) {
 		t.Fatalf("probe failed: %v", err)
 	}
 
+	if gotMethod != http.MethodGet || gotPath != "/v1/models" {
+		t.Fatalf("probe must only GET /v1/models, got %s %s", gotMethod, gotPath)
+	}
 	if !res.Connected {
 		t.Errorf("expected connected=true")
 	}
 	if !res.Thinking {
-		t.Errorf("expected thinking=true")
+		t.Errorf("expected thinking=true from reasoning_efforts")
 	}
 	if !res.Vision {
-		t.Errorf("expected vision=true")
+		t.Errorf("expected vision=true from vision flag")
+	}
+	if !res.Tools {
+		t.Errorf("expected tools=true by default")
+	}
+	if res.Provider != "oMLX" || res.MaxContext != 131072 {
+		t.Errorf("provider/context mismatch: %+v", res)
+	}
+	for _, want := range []string{"completion", "vision", "thinking", "tools"} {
+		found := false
+		for _, c := range res.Capabilities {
+			if c == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("capabilities %v missing %q", res.Capabilities, want)
+		}
 	}
 }
 
@@ -493,6 +503,147 @@ func TestFetchExternalListingInfoContext(t *testing.T) {
 	defer ts.Close()
 	if got := fetchExternalListingInfo(ctx, endpointOf(ts), "", "other"); got.MaxContext != 0 || got.Provider != "" {
 		t.Fatalf("unknown id must yield zero info, got %+v", got)
+	}
+}
+
+func TestFetchExternalListingCapabilities(t *testing.T) {
+	ctx := context.Background()
+	endpointOf := func(ts *httptest.Server) string {
+		return normalizeOpenAIEndpoint(ts.URL)
+	}
+	boolPtr := func(v bool) *bool { return &v }
+	same := func(a, b *bool) bool {
+		if a == nil || b == nil {
+			return a == nil && b == nil
+		}
+		return *a == *b
+	}
+
+	cases := []struct {
+		name         string
+		extra        map[string]any
+		wantVision   *bool
+		wantThinking *bool
+		wantTools    *bool
+	}{
+		{
+			name: "refuseless metadata",
+			extra: map[string]any{
+				"vision":            true,
+				"reasoning_efforts": []string{"off", "low", "high"},
+				"reasoning_default": "low",
+			},
+			wantVision:   boolPtr(true),
+			wantThinking: boolPtr(true),
+		},
+		{
+			name: "explicit vision false is authoritative",
+			extra: map[string]any{
+				"vision":            false,
+				"reasoning_efforts": []string{"low"},
+			},
+			wantVision:   boolPtr(false),
+			wantThinking: boolPtr(true),
+		},
+		{
+			name:         "only off effort means no thinking",
+			extra:        map[string]any{"reasoning_efforts": []string{"off"}},
+			wantThinking: boolPtr(false),
+		},
+		{
+			name: "capabilities array",
+			extra: map[string]any{
+				"capabilities": []string{"completion", "tools", "vision", "thinking"},
+			},
+			wantVision:   boolPtr(true),
+			wantThinking: boolPtr(true),
+			wantTools:    boolPtr(true),
+		},
+		{
+			name: "architecture input modalities",
+			extra: map[string]any{
+				"architecture": map[string]any{"input_modalities": []string{"text", "image"}},
+			},
+			wantVision: boolPtr(true),
+		},
+		{
+			name: "architecture text only",
+			extra: map[string]any{
+				"architecture": map[string]any{"modality": "text"},
+			},
+			wantVision: boolPtr(false),
+		},
+		{
+			name:         "reasoning bool flag",
+			extra:        map[string]any{"reasoning": true},
+			wantThinking: boolPtr(true),
+		},
+		{
+			name:  "no metadata",
+			extra: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := openAIModelsServer(t, "omlx", tc.extra, "")
+			defer ts.Close()
+			info := fetchExternalListingInfo(ctx, endpointOf(ts), "", "m")
+			if !same(info.Vision, tc.wantVision) {
+				t.Fatalf("Vision = %v, want %v", info.Vision, tc.wantVision)
+			}
+			if !same(info.Thinking, tc.wantThinking) {
+				t.Fatalf("Thinking = %v, want %v", info.Thinking, tc.wantThinking)
+			}
+			if !same(info.Tools, tc.wantTools) {
+				t.Fatalf("Tools = %v, want %v", info.Tools, tc.wantTools)
+			}
+		})
+	}
+}
+
+func TestCreateExternalModelDerivesCapabilitiesFromListing(t *testing.T) {
+	ext := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+			http.Error(w, "unexpected request", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{
+			"id":                "deepseek-v4.1-flash-abliterated",
+			"owned_by":          "refuseless",
+			"vision":            true,
+			"context_length":    1048576,
+			"reasoning_efforts": []string{"off", "low", "medium", "high"},
+			"reasoning_default": "low",
+		}}})
+	}))
+	defer ext.Close()
+
+	srv := &Server{externalModels: newExternalModelsStore("")}
+	body := fmt.Sprintf(`{"name":"deepseek-v4.1-flash-abliterated","url":%q}`, ext.URL)
+	req := httptest.NewRequest(http.MethodPost, "/api/external-models", strings.NewReader(body))
+	rr := httptest.NewRecorder()
+	srv.handleCreateExternalModel(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create status %d: %s", rr.Code, rr.Body.String())
+	}
+	rec, ok := srv.externalModels.Get("deepseek-v4.1-flash-abliterated")
+	if !ok {
+		t.Fatalf("model not stored")
+	}
+	for _, want := range []string{"completion", "vision", "thinking", "tools"} {
+		found := false
+		for _, c := range rec.Capabilities {
+			if c == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("capabilities %v missing %q", rec.Capabilities, want)
+		}
+	}
+	if rec.ContextLength != 1048576 {
+		t.Errorf("ContextLength = %d, want 1048576", rec.ContextLength)
 	}
 }
 

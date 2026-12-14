@@ -680,8 +680,10 @@ func (s *Server) handleChatSessionSeen(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// handleChatEvents is the global badge feed: every session state change and
-// every live stream event, so a closed tab still learns when work finishes.
+// handleChatEvents is the global badge feed: every session state change, so a
+// closed tab still learns when work finishes. Live stream events are left out:
+// the session's own event stream delivers them, and forwarding every chunk here
+// made the session list re-render on each token.
 func (s *Server) handleChatEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -714,6 +716,9 @@ func (s *Server) handleChatEvents(w http.ResponseWriter, r *http.Request) {
 		case ev, ok := <-ch:
 			if !ok {
 				return
+			}
+			if ev.Kind == chatSessionEventStream {
+				continue
 			}
 			send("session", ev)
 		case <-ticker.C:

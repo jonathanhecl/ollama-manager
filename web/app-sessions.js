@@ -35,6 +35,9 @@ let chatSessionFeedRetry = 0;
 let chatSessionsEnabled = true;
 // openChatSessionSeq discards stale GET responses when switching sessions quickly.
 let openChatSessionSeq = 0;
+// chatSessionOpeningId is the session whose transcript is being fetched, so the
+// row can show progress instead of looking like the click did nothing.
+let chatSessionOpeningId = null;
 // chatSessionStopping locks the Stop button while a cancel request is in flight.
 let chatSessionStopping = false;
 
@@ -153,6 +156,7 @@ function renderSessionList() {
 
   for (const s of sessions) {
     const active = s.id === chatSessionId;
+    const opening = s.id === chatSessionOpeningId;
     // A working session is exporting a moving target, so its export button is
     // hidden; the idle row offers it left of the delete button.
     const working = s.status === "running" || s.status === "queued";
@@ -168,9 +172,11 @@ function renderSessionList() {
     const body = title
       ? `<span class="chat-session-row-title" data-session-title="${escapeHtml(s.id)}" title="${escapeHtml(title)} · ${escapeHtml(t("chat.session_rename_hint"))}">${escapeHtml(title)}</span><span class="chat-session-row-meta">${meta}</span>`
       : `<span class="chat-session-row-title chat-session-row-time" data-session-title="${escapeHtml(s.id)}" title="${escapeHtml(t("chat.session_rename_hint"))}">${meta}</span>`;
-    html += `<div class="chat-session-row${active ? " active" : ""}" data-session-id="${escapeHtml(s.id)}">
+    // The whole row opens the session, including the badge and padding around
+    // the text; only the explicit action buttons opt out.
+    html += `<div class="chat-session-row${active ? " active" : ""}${opening ? " opening" : ""}" data-session-id="${escapeHtml(s.id)}" data-session-open="${escapeHtml(s.id)}"${opening ? ' aria-busy="true"' : ""}>
       <span class="chat-session-row-badges">${sessionRowBadgeHtml(s)}</span>
-      <span class="chat-session-row-main" data-session-open="${escapeHtml(s.id)}">
+      <span class="chat-session-row-main">
         ${body}
       </span>
       <span class="chat-session-row-actions">
@@ -180,7 +186,12 @@ function renderSessionList() {
     </div>`;
   }
 
-  list.innerHTML = html;
+  // Skip the DOM swap when nothing visible changed: rebuilding the rows
+  // between mousedown and mouseup would otherwise swallow a click.
+  if (list._sessionListHtml !== html) {
+    list._sessionListHtml = html;
+    list.innerHTML = html;
+  }
 
   const count = $("chat-sessions-count");
   if (count) {
@@ -484,16 +495,20 @@ async function openChatSession(id) {
   // Close any active SSE stream BEFORE fetching the next session so the browser
   // never exhausts its per-origin socket pool while switching sessions.
   closeChatSessionStream();
+  chatSessionOpeningId = id;
+  renderSessionList();
   let detail;
   try {
     detail = await api(`/api/chat/sessions/${encodeURIComponent(id)}`);
   } catch (e) {
     if (reqSeq !== openChatSessionSeq) return;
+    chatSessionOpeningId = null;
     toast(t("toast.error", { msg: e.message }), "error");
     await loadChatSessions();
     return;
   }
   if (reqSeq !== openChatSessionSeq) return;
+  chatSessionOpeningId = null;
   chatSessionId = id;
   chatSessionStopping = false;
   chatSessionRunPending = false;
@@ -535,6 +550,7 @@ async function openChatSession(id) {
 async function closeChatSession() {
   const wasOpen = chatSessionId;
   closeChatSessionStream();
+  chatSessionOpeningId = null;
   chatSessionId = null;
   chatSessionRun = null;
   settleSessionRun();
@@ -1277,6 +1293,12 @@ function ensureChatSessionFeed() {
       }
     } else if (data.kind === "update" && data.session) {
       mergeSessionSummary(data.session);
+    } else {
+      // Live stream events (chunks, tool updates, progress) are forwarded to
+      // this global feed too, but they do not change the session list. The
+      // open session already tails them through its own event stream; rendering
+      // here rebuilt the rows on every token and swallowed clicks.
+      return;
     }
     renderSessionList();
     renderSessionBadges();

@@ -2571,22 +2571,22 @@ func (s *Server) handleCreateModel(w http.ResponseWriter, r *http.Request) {
 // ---------- chat ----------
 
 type chatRequestBody struct {
-	Model       string               `json:"model"`
-	Messages    []ollama.ChatMessage `json:"messages"`
-	Think       *ollama.ThinkLevel   `json:"think,omitempty"`
-	Options     map[string]any       `json:"options,omitempty"`
+	Model             string               `json:"model"`
+	Messages          []ollama.ChatMessage `json:"messages"`
+	Think             *ollama.ThinkLevel   `json:"think,omitempty"`
+	Options           map[string]any       `json:"options,omitempty"`
 	WebTools          *bool                `json:"web_tools,omitempty"`
 	Artifacts         *bool                `json:"artifacts,omitempty"`
 	DeepResearch      *bool                `json:"deep_research,omitempty"`
 	DeepResearchDepth string               `json:"deep_research_depth,omitempty"`
 	Skills            *bool                `json:"skills,omitempty"`
-	SelectedSkills *[]string            `json:"selected_skills"`
-	MCP            *bool                `json:"mcp,omitempty"`
-	MCPServers  []string             `json:"mcp_servers,omitempty"`
-	ArtifactDir string               `json:"artifact_dir,omitempty"`
-	Width       int                  `json:"width,omitempty"`
-	Height      int                  `json:"height,omitempty"`
-	Steps       int                  `json:"steps,omitempty"`
+	SelectedSkills    *[]string            `json:"selected_skills"`
+	MCP               *bool                `json:"mcp,omitempty"`
+	MCPServers        []string             `json:"mcp_servers,omitempty"`
+	ArtifactDir       string               `json:"artifact_dir,omitempty"`
+	Width             int                  `json:"width,omitempty"`
+	Height            int                  `json:"height,omitempty"`
+	Steps             int                  `json:"steps,omitempty"`
 	// Comfy turns on the ComfyUI tool, and ComfyWorkflow names the workflow a
 	// bare call should use. Both are independent of Artifacts and WebTools: a
 	// plain vision chat can generate images without an artifact workspace.
@@ -4137,14 +4137,18 @@ func (s *Server) handleCreateExternalModel(w http.ResponseWriter, r *http.Reques
 	// (host or path) changes: the user is editing that model, not creating a
 	// new one. Only an explicitly provided key replaces it.
 	apiKey := strings.TrimSpace(body.APIKey)
+	var existingRec ExternalModelRecord
+	hasExisting := false
 	if apiKey == "" || apiKey == maskedAPIKey {
 		apiKey = ""
 		if id != "" {
 			if existing, ok := s.externalModels.Get(id); ok {
 				apiKey = existing.APIKey
+				existingRec, hasExisting = existing, true
 			}
 		} else if existing, ok := s.externalModels.findPair(name, targetURL); ok {
 			apiKey = existing.APIKey
+			existingRec, hasExisting = existing, true
 		}
 	}
 	if err := s.externalModels.validateUpsert(id, name, targetURL); err != nil {
@@ -4159,8 +4163,17 @@ func (s *Server) handleCreateExternalModel(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	info := fetchExternalListingInfo(r.Context(), normalizeOpenAIEndpoint(targetURL), apiKey, name)
+	caps := body.Capabilities
+	if len(caps) == 0 {
+		if hasExisting && !info.hasCapabilityMetadata() && len(existingRec.Capabilities) > 0 {
+			caps = existingRec.Capabilities
+		} else {
+			vision, thinking, tools := deriveExternalCapabilities(info, name)
+			caps = externalCapabilitiesList(vision, thinking, tools)
+		}
+	}
 
-	rec, err := s.externalModels.Upsert(id, name, targetURL, apiKey, body.Capabilities, body.Disabled, info.Provider)
+	rec, err := s.externalModels.Upsert(id, name, targetURL, apiKey, caps, body.Disabled, info.Provider)
 	if err != nil {
 		switch {
 		case errors.Is(err, errExternalNotFound):

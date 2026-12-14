@@ -4252,7 +4252,8 @@ function renderChatMessages() {
   // state the HTML depends on besides the message itself, and the render after
   // the run settles is a full pass that reconciles everything skipped here. The
   // key lives on the host so it survives with the DOM it describes.
-  const renderModeKey = `${lastUserMsgIdx}|${typeof chatEditingMessageId !== "undefined" ? chatEditingMessageId : ""}|${typeof chatSessionRun !== "undefined" && chatSessionRun ? 1 : 0}`;
+  const anyStreaming = chatMessages.some((msg) => Boolean(msg.streaming));
+  const renderModeKey = `${lastUserMsgIdx}|${typeof chatEditingMessageId !== "undefined" ? chatEditingMessageId : ""}|${typeof chatSessionRun !== "undefined" && chatSessionRun ? 1 : 0}|${chatStreamLock ? 1 : 0}|${anyStreaming ? 1 : 0}`;
   const fullPass = host.dataset.renderModeKey !== renderModeKey;
 
   const tempContainer = document.createElement("div");

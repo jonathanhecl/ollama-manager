@@ -343,8 +343,8 @@ func TestExternalCredentialIsolation(t *testing.T) {
 		t.Fatalf("endpoint edit B: %v", err)
 	}
 	recB, _ = store.Get(b.ID)
-	if recB.APIKey != "" {
-		t.Fatalf("endpoint change with blank key must clear stored key, got %q", recB.APIKey)
+	if recB.APIKey != "key-b" {
+		t.Fatalf("endpoint change with blank key must keep stored key, got %q", recB.APIKey)
 	}
 	recA, _ := store.Get(a.ID)
 	if recA.APIKey != "key-a" || recA.Name != "m" {
@@ -395,8 +395,8 @@ func TestExternalEditPreservesIDAndConflicts(t *testing.T) {
 	if b2.ID != b.ID {
 		t.Fatalf("ID must be preserved, got %q want %q", b2.ID, b.ID)
 	}
-	if b2.APIKey != "" {
-		t.Fatalf("endpoint change with blank key must not carry old key, got %q", b2.APIKey)
+	if b2.APIKey != "kb" {
+		t.Fatalf("endpoint change with blank key must keep old key, got %q", b2.APIKey)
 	}
 
 	if _, err := store.Upsert(b.ID, "m", "http://a.example/v1", "", nil, false, ""); !errors.Is(err, errExternalPairConflict) {
@@ -583,6 +583,48 @@ func TestHandleTestExternalModelUsesStoredKey(t *testing.T) {
 	}
 	if len(bad) > 0 {
 		t.Fatalf("requests without stored key: %v", bad)
+	}
+}
+
+// Editing a model must keep its stored key usable even when the endpoint host
+// changes (rotating tunnels, moving a server), both for a test probe and for
+// the save that follows.
+func TestHandleTestExternalModelKeepsStoredKeyOnHostChange(t *testing.T) {
+	var mu sync.Mutex
+	var auths []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auths = append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer ts.Close()
+
+	srv := &Server{externalModels: newExternalModelsStore("")}
+	rec, _ := srv.externalModels.Upsert("", "m", "http://old-host.example/v1", "real-key", nil, false, "")
+
+	body := fmt.Sprintf(`{"id":%q,"name":"m","url":%q,"api_key":""}`, rec.ID, ts.URL)
+	req := httptest.NewRequest(http.MethodPost, "/api/external-models/test", strings.NewReader(body))
+	rr := httptest.NewRecorder()
+	srv.handleTestExternalModel(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp map[string]any
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	if resp["ok"] != true {
+		t.Fatalf("probe failed: %v", resp)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(auths) == 0 {
+		t.Fatalf("probe never reached the endpoint")
+	}
+	for _, g := range auths {
+		if g != "Bearer real-key" {
+			t.Fatalf("host change must reuse the stored key, got %q", g)
+		}
 	}
 }
 
@@ -821,14 +863,17 @@ func TestExternalCreateHandlerCredentialSafety(t *testing.T) {
 	}
 	mu.Lock()
 	for _, g := range extBAuths {
-		if g == "Bearer keyA" || g == "Bearer "+maskedAPIKey {
-			t.Fatalf("old/masked key must not leak to new endpoint: %v", extBAuths)
+		if g == "Bearer "+maskedAPIKey {
+			t.Fatalf("masked placeholder must never be sent as a key: %v", extBAuths)
 		}
 	}
 	mu.Unlock()
 	recA, _ = srv.externalModels.Get(a.ID)
-	if recA.APIKey != "" {
-		t.Fatalf("endpoint change must clear stored key, got %q", recA.APIKey)
+	if recA.APIKey != "keyA" {
+		t.Fatalf("editing a model must keep its stored key across endpoint changes, got %q", recA.APIKey)
+	}
+	if len(extBAuths) == 0 || extBAuths[0] != "Bearer keyA" {
+		t.Fatalf("endpoint move must probe with the stored key: %v", extBAuths)
 	}
 }
 

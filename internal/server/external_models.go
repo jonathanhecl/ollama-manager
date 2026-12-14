@@ -274,7 +274,10 @@ func (s *externalModelsStore) Upsert(id, name, targetURL, apiKey string, capabil
 	}
 
 	fieldsChanged := !exists || rec.Name != name || rec.URL != targetURL || (apiKey != "" && rec.APIKey != apiKey)
-	if apiKey == "" && exists && normalizeOpenAIEndpoint(rec.URL) == normalizeOpenAIEndpoint(targetURL) {
+	if apiKey == "" && exists {
+		// A blank key on an existing record means "keep what is stored",
+		// including when the endpoint moves: wiping it would lose the secret
+		// the user cannot recover.
 		apiKey = rec.APIKey
 	}
 	rec.ID = key

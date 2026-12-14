@@ -4133,11 +4133,14 @@ func (s *Server) handleCreateExternalModel(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// An edit identified by ID keeps the stored key even when the endpoint
+	// (host or path) changes: the user is editing that model, not creating a
+	// new one. Only an explicitly provided key replaces it.
 	apiKey := strings.TrimSpace(body.APIKey)
 	if apiKey == "" || apiKey == maskedAPIKey {
 		apiKey = ""
 		if id != "" {
-			if existing, ok := s.externalModels.Get(id); ok && normalizeOpenAIEndpoint(existing.URL) == normalizeOpenAIEndpoint(targetURL) {
+			if existing, ok := s.externalModels.Get(id); ok {
 				apiKey = existing.APIKey
 			}
 		} else if existing, ok := s.externalModels.findPair(name, targetURL); ok {
@@ -4227,6 +4230,9 @@ func (s *Server) handleTestExternalModel(w http.ResponseWriter, r *http.Request)
 	if apiKey == maskedAPIKey {
 		apiKey = ""
 	}
+	// Editing an existing model reuses its stored key regardless of the
+	// endpoint typed above, so a changed host or path does not lose the
+	// credential nor break the test.
 	if apiKey == "" && s.externalModels != nil {
 		var existing ExternalModelRecord
 		var ok bool
@@ -4235,7 +4241,7 @@ func (s *Server) handleTestExternalModel(w http.ResponseWriter, r *http.Request)
 		} else {
 			existing, ok = s.externalModels.findPair(name, targetURL)
 		}
-		if ok && (id == "" || normalizeOpenAIEndpoint(existing.URL) == normalizeOpenAIEndpoint(targetURL)) {
+		if ok {
 			apiKey = existing.APIKey
 		}
 	}

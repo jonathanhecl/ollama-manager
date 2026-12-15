@@ -462,6 +462,7 @@ func (s *Server) Routes() http.Handler {
 	// sends the session cookie (allow-same-origin), so it keeps working
 	// while logged in.
 	mux.Handle("GET /api/artifacts/{rest...}", s.requireAuth(s.handleArtifactFiles))
+	mux.Handle("DELETE /api/artifacts", s.requireAuth(s.handleDeleteAllArtifacts))
 	mux.Handle("DELETE /api/artifacts/{rest...}", s.requireAuth(s.handleDeleteArtifact))
 
 	return logging(mux)

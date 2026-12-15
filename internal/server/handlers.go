@@ -3618,6 +3618,61 @@ func (s *Server) handleDeleteArtifact(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": rest})
 }
 
+// countArtifactProjects counts the artifact project folders under the
+// artifacts root: artifacts/<digest>/<date> for the current layout and
+// artifacts/<date> for the legacy one. It is a pre-delete count for the UI.
+func countArtifactProjects(root string) int {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		sub, err := os.ReadDir(filepath.Join(root, e.Name()))
+		if err != nil {
+			continue
+		}
+		subdirs := 0
+		for _, se := range sub {
+			if se.IsDir() {
+				subdirs++
+			}
+		}
+		if subdirs > 0 {
+			n += subdirs
+		} else {
+			// Legacy layout stores one artifact project directly at the top.
+			n++
+		}
+	}
+	return n
+}
+
+// handleDeleteAllArtifacts wipes every saved artifact project without touching
+// chat sessions, usage stats or benchmark history.
+// Path: DELETE /api/artifacts
+func (s *Server) handleDeleteAllArtifacts(w http.ResponseWriter, r *http.Request) {
+	root := "artifacts"
+	if _, err := os.Lstat(root); err != nil {
+		if os.IsNotExist(err) {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": 0})
+			return
+		}
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("failed to inspect artifacts: %w", err))
+		return
+	}
+	deleted := countArtifactProjects(root)
+	if err := os.RemoveAll(root); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("failed to delete artifacts: %w", err))
+		return
+	}
+	log.Printf("[artifacts] cleared %d artifact project(s)", deleted)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
+}
+
 func (s *Server) handleArtifactFiles(w http.ResponseWriter, r *http.Request) {
 	// Path: /api/artifacts/{rest...}
 	// Current layout: artifacts/<model-digest>/<timestamp>/<files...>

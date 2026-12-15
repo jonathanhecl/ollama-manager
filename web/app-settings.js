@@ -382,6 +382,36 @@ function bindChatSessionsSettingsEvents() {
       }
     });
   }
+
+  const clearArtifacts = $("set-artifacts-clear-all");
+  if (clearArtifacts && !clearArtifacts._bound) {
+    clearArtifacts._bound = true;
+    clearArtifacts.addEventListener("click", async () => {
+      const conf = await askConfirm({
+        title: t("settings.artifacts_clear_all_title"),
+        text: t("settings.artifacts_clear_all_desc"),
+        okText: t("settings.artifacts_clear_all_btn"),
+        okClass: "danger",
+      });
+      if (!conf?.ok) return;
+      try {
+        const res = await api("/api/artifacts", { method: "DELETE" });
+        toast(t("settings.artifacts_clear_all_done", { count: res?.deleted ?? 0 }), "success");
+        // If an artifact from the deleted set is open, close its preview so
+        // the panel does not keep pointing at files that no longer exist.
+        if (typeof activeArtifactTimestamp !== "undefined" && activeArtifactTimestamp) {
+          activeArtifactTimestamp = null;
+          activeArtifactName = null;
+          activeArtifactUrl = null;
+          if (typeof hideArtifactPanel === "function") hideArtifactPanel();
+          if (typeof updateArtifactResourceBtn === "function") updateArtifactResourceBtn();
+        }
+        if (typeof refreshModelArtifactCount === "function") void refreshModelArtifactCount();
+      } catch (e) {
+        toast(t("toast.error", { msg: e.message }), "error");
+      }
+    });
+  }
 }
 
 function bindSettingsNavEvents() {

@@ -59,6 +59,8 @@ const researchPortalTemplate = `<!doctype html>
   --code-bg: #070b11;
   --shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
   --radius: 12px;
+  --hero-glow: radial-gradient(700px circle at 92% -10%, rgba(106, 164, 255, 0.28), transparent 55%), radial-gradient(600px circle at 0% 110%, rgba(167, 139, 250, 0.18), transparent 55%);
+  --grad-accent: linear-gradient(90deg, var(--accent), var(--accent-2));
 }
 html[data-theme="light"] {
   --bg: #f4f7fb;
@@ -83,13 +85,14 @@ html[data-theme="light"] {
   --purple-soft: rgba(109, 40, 217, 0.1);
   --code-bg: #f1f5f9;
   --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+  --hero-glow: radial-gradient(700px circle at 92% -10%, rgba(37, 99, 235, 0.16), transparent 55%), radial-gradient(600px circle at 0% 110%, rgba(109, 40, 217, 0.12), transparent 55%);
 }
 * { box-sizing: border-box; }
 html, body {
   margin: 0;
   padding: 0;
   min-height: 100%;
-  background: var(--bg);
+  background: radial-gradient(1200px circle at 50% -200px, var(--accent-soft), transparent 60%), var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
   line-height: 1.68;
@@ -248,6 +251,7 @@ button { font-family: inherit; }
 .nav-btn.active {
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 .nav-btn-top {
   display: flex;
@@ -382,15 +386,15 @@ button { font-family: inherit; }
   overflow: hidden;
   border: 1px solid var(--border-strong);
   border-radius: 16px;
-  padding: 26px 28px;
+  padding: 30px 32px;
   background:
-    radial-gradient(600px circle at 95% 0%, var(--accent-soft), transparent 55%),
+    var(--hero-glow),
     linear-gradient(180deg, var(--surface), color-mix(in srgb, var(--surface) 80%, var(--bg)));
   box-shadow: var(--shadow);
   margin-bottom: 20px;
 }
 .hero-title {
-  font-size: clamp(1.55rem, 2.6vw, 2.2rem);
+  font-size: clamp(1.7rem, 3vw, 2.5rem);
   line-height: 1.18;
   margin: 8px 0 10px;
   letter-spacing: -0.025em;
@@ -410,7 +414,8 @@ button { font-family: inherit; }
   padding: 9px 16px;
   border-radius: 9px;
   border: 1px solid var(--accent);
-  background: var(--accent);
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 45%, transparent);
   color: #fff;
   font-size: 0.86rem;
   font-weight: 650;
@@ -432,23 +437,40 @@ button { font-family: inherit; }
   margin-bottom: 22px;
 }
 .kpi-card {
+  position: relative;
+  overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 14px 16px;
+  padding: 16px 16px 14px;
+  transition: transform 0.14s, box-shadow 0.14s;
 }
+.kpi-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: var(--grad-accent);
+}
+.kpi-card:nth-child(2)::before { background: linear-gradient(90deg, var(--purple), var(--accent-2)); }
+.kpi-card:nth-child(3)::before { background: linear-gradient(90deg, var(--good), var(--accent-2)); }
+.kpi-card:nth-child(4)::before { background: linear-gradient(90deg, var(--warn), var(--accent)); }
+.kpi-card:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
 .kpi-label {
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--muted);
   font-weight: 700;
+  min-height: 2.5em;
+  line-height: 1.35;
 }
 .kpi-val {
-  font-size: 1.5rem;
+  font-size: 1.7rem;
   font-weight: 750;
   letter-spacing: -0.02em;
   margin: 3px 0 2px;
+  color: var(--text);
 }
 .kpi-sub { font-size: 0.77rem; color: var(--muted); }
 .mini-bar {
@@ -490,21 +512,33 @@ button { font-family: inherit; }
 }
 
 .section-heading {
-  font-size: 1.12rem;
+  position: relative;
+  font-size: 1.28rem;
   font-weight: 720;
-  margin: 24px 0 12px;
+  margin: 26px 0 14px;
   letter-spacing: -0.01em;
+  padding-bottom: 9px;
+  border-bottom: 2px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
+.section-heading::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -2px;
+  width: 64px;
+  height: 2px;
+  background: var(--grad-accent);
+}
 .synthesis-card {
-  background: var(--surface);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--accent-soft) 55%, var(--surface)), var(--surface) 70%);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
+  border-left: 4px solid var(--accent);
   border-radius: var(--radius);
-  padding: 16px 20px;
+  padding: 18px 22px;
   margin-bottom: 22px;
 }
 .synthesis-card p { margin: 0 0 8px; color: var(--text-dim); font-size: 0.95rem; }
@@ -531,7 +565,7 @@ button { font-family: inherit; }
 }
 .chapter-card:hover {
   border-color: var(--accent);
-  transform: translateY(-1px);
+  transform: translateY(-2px);
   box-shadow: var(--shadow);
 }
 .chapter-card-top {
@@ -546,6 +580,9 @@ button { font-family: inherit; }
   font-size: 0.76rem;
   font-weight: 700;
   color: var(--accent);
+  background: var(--accent-soft);
+  padding: 3px 9px;
+  border-radius: 999px;
 }
 .chapter-card-title {
   font-size: 1.03rem;
@@ -681,16 +718,16 @@ button { font-family: inherit; }
 .badge-warn { background: var(--warn-soft); color: var(--warn); }
 .badge-bad { background: var(--bad-soft); color: var(--bad); }
 .article-title {
-  font-size: clamp(1.5rem, 2.4vw, 2rem);
+  font-size: clamp(1.65rem, 2.8vw, 2.25rem);
   line-height: 1.22;
   margin: 0 0 10px;
   letter-spacing: -0.02em;
   text-wrap: balance;
 }
 .article-summary {
-  background: var(--surface);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--accent-soft) 55%, var(--surface)), var(--surface) 72%);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
+  border-left: 4px solid var(--accent);
   padding: 13px 16px;
   border-radius: 0 10px 10px 0;
   color: var(--text-dim);
@@ -719,17 +756,17 @@ button { font-family: inherit; }
   display: flex;
   align-items: baseline;
   gap: 10px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 2px solid var(--border);
   padding-bottom: 7px;
-  font-size: 1.36rem;
+  font-size: 1.42rem;
 }
 .h2-num {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.85rem;
-  color: var(--accent);
-  background: var(--accent-soft);
-  padding: 1px 7px;
-  border-radius: 6px;
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  padding: 2px 8px;
+  border-radius: 7px;
   flex: 0 0 auto;
 }
 .h-anchor {
@@ -774,15 +811,15 @@ button { font-family: inherit; }
   margin: 1.2em 0;
   padding: 12px 16px;
   border: 1px solid var(--border);
-  border-left: 3.5px solid var(--accent);
+  border-left: 4.5px solid var(--accent);
   border-radius: 10px;
   background: var(--surface);
 }
-.callout--note { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface)); }
-.callout--tip { border-left-color: var(--good); background: color-mix(in srgb, var(--good-soft) 45%, var(--surface)); }
-.callout--important { border-left-color: var(--purple); background: color-mix(in srgb, var(--purple-soft) 45%, var(--surface)); }
-.callout--warning { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn-soft) 45%, var(--surface)); }
-.callout--caution { border-left-color: var(--bad); background: color-mix(in srgb, var(--bad-soft) 45%, var(--surface)); }
+.callout--note { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 65%, var(--surface)); }
+.callout--tip { border-left-color: var(--good); background: color-mix(in srgb, var(--good-soft) 65%, var(--surface)); }
+.callout--important { border-left-color: var(--purple); background: color-mix(in srgb, var(--purple-soft) 65%, var(--surface)); }
+.callout--warning { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn-soft) 65%, var(--surface)); }
+.callout--caution { border-left-color: var(--bad); background: color-mix(in srgb, var(--bad-soft) 65%, var(--surface)); }
 .callout-head {
   display: flex;
   align-items: center;
@@ -1385,6 +1422,7 @@ button { font-family: inherit; }
     border-color: #cbd5e1 !important;
     box-shadow: none !important;
   }
+  .h2-num { background: none !important; color: #1d4ed8 !important; }
   .cite-pill { background: none !important; border: none !important; color: #1d4ed8 !important; font-size: 0.85em; padding: 0; }
   .ref-item .badge { display: none; }
   .md-body pre, .table-wrap, .callout, .bench-card, .ref-item, .concept-card, .timeline-item, .md-body img { break-inside: avoid; }
@@ -2068,7 +2106,7 @@ button { font-family: inherit; }
       "</section>" +
       '<div class="kpi-grid">' +
         '<div class="kpi-card"><div class="kpi-label">Chapters</div><div class="kpi-val">' + articles.length + '</div><div class="kpi-sub">' + totalSections + " structured sections</div></div>" +
-        '<div class="kpi-card"><div class="kpi-label">Sources Consulted</div><div class="kpi-val">' + sources.length + '</div><div class="kpi-sub">' + fetchedCount + " downloaded in full" + (concepts.length > 0 ? " · " + concepts.length + " verified concepts" : "") + "</div></div>" +
+        '<div class="kpi-card"><div class="kpi-label">Sources Consulted</div><div class="kpi-val">' + sources.length + '</div><div class="kpi-sub">' + fetchedCount + " downloaded in full" + "</div></div>" +
         '<div class="kpi-card"><div class="kpi-label">Reading Volume</div><div class="kpi-val">' + totalWords + '</div><div class="kpi-sub">~' + readMins(totalWords) + " min total read time</div></div>" +
         '<div class="kpi-card"><div class="kpi-label">' + (concepts.length > 0 ? "Verified Concepts" : "Source Domains") + '</div><div class="kpi-val">' + (concepts.length > 0 ? concepts.length : domainSet.size) + '</div><div class="kpi-sub">' + (concepts.length > 0 ? "ground-truth glossary terms" : "unique domains cited") + "</div></div>" +
       "</div>" +

@@ -61,6 +61,9 @@ const researchPortalTemplate = `<!doctype html>
   --radius: 12px;
   --hero-glow: radial-gradient(700px circle at 92% -10%, rgba(106, 164, 255, 0.28), transparent 55%), radial-gradient(600px circle at 0% 110%, rgba(167, 139, 250, 0.18), transparent 55%);
   --grad-accent: linear-gradient(90deg, var(--accent), var(--accent-2));
+  --pop: #ff6b4a;
+  --pop-2: #ff8a5c;
+  --pop-soft: rgba(255, 107, 74, 0.14);
 }
 html[data-theme="light"] {
   --bg: #f4f7fb;
@@ -86,6 +89,9 @@ html[data-theme="light"] {
   --code-bg: #f1f5f9;
   --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
   --hero-glow: radial-gradient(700px circle at 92% -10%, rgba(37, 99, 235, 0.16), transparent 55%), radial-gradient(600px circle at 0% 110%, rgba(109, 40, 217, 0.12), transparent 55%);
+  --pop: #e8481f;
+  --pop-2: #f26a3d;
+  --pop-soft: rgba(232, 72, 31, 0.1);
 }
 * { box-sizing: border-box; }
 html, body {
@@ -1379,6 +1385,29 @@ button { font-family: inherit; }
   .pager-btn--next { text-align: left; align-items: flex-start; }
   .bench-row { grid-template-columns: 1fr; gap: 4px; }
 }
+/* Editorial pass: magazine-style hero, pop-coral accents, restrained stat chips. */
+:root { --bg: #070a0f; --surface: #0e1319; --surface-2: #141b24; --surface-3: #1a222d; }
+.hero-card { background: radial-gradient(560px circle at 100% -10%, color-mix(in srgb, var(--pop) 20%, transparent), transparent 55%), var(--hero-glow), linear-gradient(180deg, var(--surface), var(--surface-2)); }
+.hero-card .badge { border-radius: 999px; padding: 7px 16px; letter-spacing: 0.14em; font-size: 0.7rem; font-weight: 750; text-transform: uppercase; }
+.hero-kicker { background: var(--warn-soft) !important; color: var(--warn) !important; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); }
+.hero-kicker::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); margin-right: 8px; vertical-align: 1px; }
+.hero-title { font-size: clamp(2.1rem, 4.2vw, 3.3rem); letter-spacing: -0.035em; line-height: 1.06; }
+.hero-sub { font-size: 1.08rem; color: var(--text-dim); max-width: 62ch; }
+.cta-btn { border-radius: 999px; padding: 12px 22px; font-size: 0.95rem; font-weight: 650; }
+.cta-btn:not(.cta-btn--ghost) { background: linear-gradient(135deg, var(--pop), var(--pop-2)); border-color: transparent; box-shadow: 0 12px 30px color-mix(in srgb, var(--pop) 45%, transparent); }
+.kpi-card { border-radius: 20px; }
+.kpi-card::before { display: none; }
+.kpi-val { font-size: 2rem; font-weight: 800; letter-spacing: -0.03em; }
+.kpi-label { letter-spacing: 0.14em; }
+.section-heading::after { background: linear-gradient(90deg, var(--pop), var(--pop-2)); }
+.synthesis-card { border-left-color: var(--pop); }
+.chapter-card { overflow: hidden; }
+.chapter-card > * { position: relative; z-index: 1; }
+.chapter-watermark { position: absolute; z-index: 0; right: 10px; top: 50%; transform: translateY(-50%); font-size: 5.2rem; font-weight: 800; line-height: 1; letter-spacing: -0.04em; color: transparent; -webkit-text-stroke: 1.5px var(--border-strong); opacity: 0.3; pointer-events: none; }
+.chapter-num { background: var(--pop-soft); color: var(--pop); }
+.md-body .h2-num { background: linear-gradient(135deg, var(--pop), var(--pop-2)); }
+.nav-btn.active { box-shadow: inset 3px 0 0 var(--pop); }
+
 @media print {
   @page {
     margin: 2.1cm 1.9cm 2.4cm 1.9cm;
@@ -1409,7 +1438,7 @@ button { font-family: inherit; }
     --code-bg: #f6f6f3;
     --shadow: none;
   }
-  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .code-head, .read-progress, .cite-popover, .hero-actions, .filter-tabs, .concept-export-bar, .toc-box, .toc-rail, .breadcrumbs, .kpi-grid, .mini-bar, .backlink-btn, .ref-backlinks, .h-anchor, .concepts-toolbar, .concepts-jump, .concepts-count, .concept-map-card { display: none !important; }
+  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .code-head, .read-progress, .cite-popover, .hero-actions, .filter-tabs, .concept-export-bar, .toc-box, .toc-rail, .breadcrumbs, .kpi-grid, .mini-bar, .backlink-btn, .ref-backlinks, .h-anchor, .concepts-toolbar, .concepts-jump, .concepts-count, .concept-map-card, .chapter-watermark { display: none !important; }
   .app-shell { display: block !important; }
   .main-content { max-width: 100%; padding: 0; }
   html, body { background: #fff !important; color: #111 !important; }
@@ -2068,6 +2097,7 @@ button { font-family: inherit; }
             const sc = secMatches ? secMatches.length : 0;
             const cc = Array.isArray(a.citations) ? a.citations.length : 0;
             return '<button type="button" class="chapter-card" data-go="' + esc(a.slug) + '">' +
+              '<span class="chapter-watermark" aria-hidden="true">' + pad2(idx + 1) + "</span>" +
               '<div class="chapter-card-top"><span class="chapter-num">CHAPTER ' + pad2(idx + 1) + '</span><span class="badge badge-muted">' + esc(a.category || "Research") + "</span></div>" +
               '<h3 class="chapter-card-title">' + esc(a.title) + "</h3>" +
               (a.summary ? '<p class="chapter-card-sum">' + esc(a.summary) + "</p>" : "") +
@@ -2094,7 +2124,7 @@ button { font-family: inherit; }
       : "";
 
     return '<section class="hero-card">' +
-        '<div class="article-meta"><span class="badge">' + esc(depthLabel) + '</span><span class="badge ' + statusBadgeCls + '">' + esc(statusLabel) + '</span>' + (primaryGoal && primaryGoal.elapsed_ms ? '<span class="badge badge-muted">' + esc(fmtElapsed(primaryGoal.elapsed_ms)) + "</span>" : "") + "</div>" +
+        '<div class="article-meta"><span class="badge hero-kicker">' + esc(depthLabel) + '</span><span class="badge ' + statusBadgeCls + '">' + esc(statusLabel) + '</span>' + (primaryGoal && primaryGoal.elapsed_ms ? '<span class="badge badge-muted">' + esc(fmtElapsed(primaryGoal.elapsed_ms)) + "</span>" : "") + "</div>" +
         '<h1 class="hero-title">' + esc(state.portal_title || "Deep Research Report") + "</h1>" +
         (state.portal_subtitle ? '<p class="hero-sub">' + esc(state.portal_subtitle) + "</p>" : "") +
         '<div class="hero-actions">' +

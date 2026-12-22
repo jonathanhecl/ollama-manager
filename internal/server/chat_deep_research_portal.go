@@ -1408,6 +1408,24 @@ button { font-family: inherit; }
 .md-body .h2-num { background: linear-gradient(135deg, var(--pop), var(--pop-2)); }
 .nav-btn.active { box-shadow: inset 3px 0 0 var(--pop); }
 
+/* Editorial pass 2: color-coded chapter cards + closing takeaway block. */
+.chapter-card { position: relative; }
+.chapter-card::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: var(--card-accent, var(--pop)); }
+.chapter-card--t1 { --card-accent: var(--warn); }
+.chapter-card--t2 { --card-accent: var(--pop); }
+.chapter-card--t3 { --card-accent: var(--good); }
+.chapter-card--t4 { --card-accent: var(--purple); }
+.chapter-card .chapter-num { background: color-mix(in srgb, var(--card-accent) 14%, transparent); color: var(--card-accent); }
+.chapter-cat { background: transparent !important; border: none !important; color: var(--card-accent); font-size: 0.7rem; font-weight: 750; letter-spacing: 0.14em; text-transform: uppercase; padding: 0; }
+.chapter-card-title { font-size: 1.18rem; }
+.section-kicker { color: var(--warn); font-size: 0.74rem; font-weight: 800; letter-spacing: 0.18em; text-transform: uppercase; margin-bottom: 2px; }
+.closing-card { margin-top: 34px; border-radius: 22px; padding: 30px 34px; background: linear-gradient(120deg, var(--pop), var(--pop-2) 45%, var(--warn)); color: #221106; }
+.closing-kicker { font-size: 0.72rem; font-weight: 800; letter-spacing: 0.2em; text-transform: uppercase; color: rgba(34, 17, 6, 0.62); margin-bottom: 10px; }
+.closing-statement { font-size: clamp(1.35rem, 2.4vw, 1.9rem); font-weight: 800; line-height: 1.28; letter-spacing: -0.015em; margin: 0 0 12px; text-wrap: balance; }
+.closing-statement p { margin: 0 0 10px; }
+.closing-body p { margin: 8px 0 0; font-size: 1rem; line-height: 1.6; color: rgba(34, 17, 6, 0.85); }
+.closing-body p:first-child { margin-top: 0; }
+
 @media print {
   @page {
     margin: 2.1cm 1.9cm 2.4cm 1.9cm;
@@ -1438,7 +1456,7 @@ button { font-family: inherit; }
     --code-bg: #f6f6f3;
     --shadow: none;
   }
-  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .code-head, .read-progress, .cite-popover, .hero-actions, .filter-tabs, .concept-export-bar, .toc-box, .toc-rail, .breadcrumbs, .kpi-grid, .mini-bar, .backlink-btn, .ref-backlinks, .h-anchor, .concepts-toolbar, .concepts-jump, .concepts-count, .concept-map-card, .chapter-watermark { display: none !important; }
+  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .code-head, .read-progress, .cite-popover, .hero-actions, .filter-tabs, .concept-export-bar, .toc-box, .toc-rail, .breadcrumbs, .kpi-grid, .mini-bar, .backlink-btn, .ref-backlinks, .h-anchor, .concepts-toolbar, .concepts-jump, .concepts-count, .concept-map-card, .chapter-watermark, .closing-card, .section-kicker { display: none !important; }
   .app-shell { display: block !important; }
   .main-content { max-width: 100%; padding: 0; }
   html, body { background: #fff !important; color: #111 !important; }
@@ -2090,15 +2108,15 @@ button { font-family: inherit; }
       : "";
 
     const cardsHtml = articles.length
-      ? '<h2 class="section-heading"><span>Report Chapters</span><span class="stat-pill">' + articles.length + ' sections total</span></h2><div class="chapter-grid">' +
+      ? '<div class="section-kicker">Contents</div><h2 class="section-heading"><span>Report Chapters</span><span class="stat-pill">' + articles.length + ' sections total</span></h2><div class="chapter-grid">' +
           articles.map((a, idx) => {
             const wc = wordCountOf(a.markdown);
             const secMatches = String(a.markdown || "").match(/^#{2,3}\s+/gm);
             const sc = secMatches ? secMatches.length : 0;
             const cc = Array.isArray(a.citations) ? a.citations.length : 0;
-            return '<button type="button" class="chapter-card" data-go="' + esc(a.slug) + '">' +
+            return '<button type="button" class="chapter-card chapter-card--t' + ((idx % 4) + 1) + '" data-go="' + esc(a.slug) + '">' +
               '<span class="chapter-watermark" aria-hidden="true">' + pad2(idx + 1) + "</span>" +
-              '<div class="chapter-card-top"><span class="chapter-num">CHAPTER ' + pad2(idx + 1) + '</span><span class="badge badge-muted">' + esc(a.category || "Research") + "</span></div>" +
+              '<div class="chapter-card-top"><span class="chapter-num">CHAPTER ' + pad2(idx + 1) + '</span><span class="badge badge-muted chapter-cat">' + esc(a.category || "Research") + "</span></div>" +
               '<h3 class="chapter-card-title">' + esc(a.title) + "</h3>" +
               (a.summary ? '<p class="chapter-card-sum">' + esc(a.summary) + "</p>" : "") +
               '<div class="chapter-card-foot"><span>~' + wc + " words</span><span>" + readMins(wc) + " min</span><span>" + sc + " sections</span><span>" + cc + " refs</span></div>" +
@@ -2123,6 +2141,12 @@ button { font-family: inherit; }
         "</div></section>"
       : "";
 
+    const closingHtml = (isCompleted && synthItems.length)
+      ? '<section class="closing-card"><div class="closing-kicker">Key Takeaway</div><p class="closing-statement">' + renderInline(synthItems[0]) + "</p>" +
+          (synthItems.length > 1 ? '<div class="closing-body">' + synthItems.slice(1).map((p) => "<p>" + renderInline(p) + "</p>").join("") + "</div>" : "") +
+        "</section>"
+      : "";
+
     return '<section class="hero-card">' +
         '<div class="article-meta"><span class="badge hero-kicker">' + esc(depthLabel) + '</span><span class="badge ' + statusBadgeCls + '">' + esc(statusLabel) + '</span>' + (primaryGoal && primaryGoal.elapsed_ms ? '<span class="badge badge-muted">' + esc(fmtElapsed(primaryGoal.elapsed_ms)) + "</span>" : "") + "</div>" +
         '<h1 class="hero-title">' + esc(state.portal_title || "Deep Research Report") + "</h1>" +
@@ -2142,7 +2166,8 @@ button { font-family: inherit; }
       "</div>" +
       synthHtml +
       cardsHtml +
-      coverageHtml;
+      coverageHtml +
+      closingHtml;
   }
 
   function setupScrollspy(headings) {

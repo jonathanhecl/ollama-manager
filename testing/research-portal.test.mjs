@@ -346,6 +346,12 @@ test("multi-article portal opens Executive Overview, renders KPI & chapter cards
   assert.ok(main.innerHTML.includes("Source Domains"));
   assert.ok(main.innerHTML.includes("Report Coverage"));
   assert.ok(main.innerHTML.includes("Pages downloaded in full"));
+  assert.ok(main.innerHTML.includes("section-kicker"));
+  assert.ok(main.innerHTML.includes("chapter-card--t1"));
+  assert.ok(main.innerHTML.includes("chapter-card--t2"));
+  assert.ok(main.innerHTML.includes("chapter-cat"));
+  assert.ok(main.innerHTML.includes("closing-card"));
+  assert.ok(main.innerHTML.includes("Key Takeaway"));
   assert.ok(!main.innerHTML.includes("Tokens invested"));
 
   // Navigate to Chapter 1 from sidebar

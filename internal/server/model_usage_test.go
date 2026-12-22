@@ -182,6 +182,7 @@ func TestSetMetaPersistence(t *testing.T) {
 		SizeLabel:      "8B",
 		IsMOE:          true,
 		ContextLength:  8192,
+		Capabilities:   []string{"completion", "tools", "thinking"},
 	}); err != nil {
 		t.Fatalf("SetMeta failed: %v", err)
 	}
@@ -198,6 +199,9 @@ func TestSetMetaPersistence(t *testing.T) {
 	if rec.ContextLength != 8192 {
 		t.Errorf("context_length = %d, want 8192", rec.ContextLength)
 	}
+	if strings.Join(rec.Capabilities, ",") != "completion,tools,thinking" {
+		t.Errorf("capabilities = %v, want completion,tools,thinking", rec.Capabilities)
+	}
 
 	// Empty values must NOT overwrite known ones (including IsMOE).
 	if err := store.SetMeta("llama3:8b", modelUsageMeta{}); err != nil {
@@ -210,6 +214,9 @@ func TestSetMetaPersistence(t *testing.T) {
 	if rec.ContextLength != 8192 {
 		t.Errorf("empty SetMeta overwrote context_length: %d", rec.ContextLength)
 	}
+	if len(rec.Capabilities) != 3 {
+		t.Errorf("empty SetMeta overwrote capabilities: %v", rec.Capabilities)
+	}
 
 	// Persistence across reload.
 	store2 := newModelUsageStore(path)
@@ -220,6 +227,9 @@ func TestSetMetaPersistence(t *testing.T) {
 	}
 	if rec2.ContextLength != 8192 {
 		t.Errorf("context_length did not persist: %d", rec2.ContextLength)
+	}
+	if len(rec2.Capabilities) != 3 {
+		t.Errorf("capabilities did not persist: %v", rec2.Capabilities)
 	}
 }
 
@@ -906,6 +916,74 @@ func TestHandleListModelsDeviceFilter(t *testing.T) {
 	}
 	if !foundLlama {
 		t.Errorf("expected llama3:8b in ghost models for win device")
+	}
+}
+
+func TestGhostModelsExposeCapabilitiesAndExtendedMetrics(t *testing.T) {
+	tmpDir := t.TempDir()
+	store := newModelUsageStore(filepath.Join(tmpDir, "model_usage.json"))
+	store.SetCurrentSpecs(DeviceSpecs{OS: "macOS", CPU: "Apple M5", RAM: "32 GB"}, "mac-m5")
+
+	now := time.Date(2026, 8, 18, 10, 0, 0, 0, time.UTC)
+	if err := store.SetMeta("ghost:7b", modelUsageMeta{
+		ParameterSize: "7.0B",
+		Size:          4_000_000_000,
+		Quantization:  "Q4_K_M",
+		Family:        "llama",
+		Capabilities:  []string{"completion", "tools"},
+	}); err != nil {
+		t.Fatalf("SetMeta: %v", err)
+	}
+	if err := store.RecordDecision("ghost:7b", 3, 100, 20, 1500, true, now); err != nil {
+		t.Fatalf("RecordDecision: %v", err)
+	}
+	if err := store.RecordSpeech("ghost:7b", 200, 4000, 1000, false, now); err != nil {
+		t.Fatalf("RecordSpeech: %v", err)
+	}
+
+	fakeOllama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			_, _ = io.WriteString(w, `{"models":[]}`)
+		case "/api/ps":
+			_, _ = io.WriteString(w, `{"models":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fakeOllama.Close)
+
+	srv := &Server{usage: store, ollama: ollama.New(fakeOllama.URL)}
+	req := httptest.NewRequest(http.MethodGet, "/api/models", nil)
+	w := httptest.NewRecorder()
+	srv.handleListModels(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	var res struct {
+		GhostModels []modelView `json:"ghost_models"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&res); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if len(res.GhostModels) != 1 {
+		t.Fatalf("expected 1 ghost model, got %d", len(res.GhostModels))
+	}
+	g := res.GhostModels[0]
+	if strings.Join(g.Capabilities, ",") != "completion,tools" {
+		t.Errorf("capabilities = %v, want completion,tools", g.Capabilities)
+	}
+	if g.DecisionCalls != 1 || g.DecisionQuestions != 3 || g.DecisionAvgMs != 1500 {
+		t.Errorf("decision metrics = calls %d questions %d avg %d", g.DecisionCalls, g.DecisionQuestions, g.DecisionAvgMs)
+	}
+	if math.Abs(g.DecisionQuestionsPerSec-2) > 1e-9 {
+		t.Errorf("decision qps = %v, want 2", g.DecisionQuestionsPerSec)
+	}
+	if g.SpeechCalls != 1 || g.SpeechAvgMs != 1000 {
+		t.Errorf("speech metrics = calls %d avg %d", g.SpeechCalls, g.SpeechAvgMs)
+	}
+	if math.Abs(g.SpeechCharsPerSec-200) > 1e-9 || math.Abs(g.RecordCharsPerSec-200) > 1e-9 {
+		t.Errorf("speech chars/s = %v (record chars/s %v), want 200", g.SpeechCharsPerSec, g.RecordCharsPerSec)
 	}
 }
 

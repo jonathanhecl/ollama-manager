@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,12 +38,13 @@ type ModelUsageRecord struct {
 	Quantization  string `json:"quantization,omitempty"`
 	Family        string `json:"family,omitempty"`
 	// Additional metadata sourced from the GGUF model_info block.
-	ParameterCount int64  `json:"parameter_count,omitempty"`
-	Architecture   string `json:"architecture,omitempty"`
-	FileType       int64  `json:"file_type,omitempty"`
-	SizeLabel      string `json:"size_label,omitempty"`
-	IsMOE          bool   `json:"is_moe,omitempty"`
-	ContextLength  int64  `json:"context_length,omitempty"`
+	ParameterCount int64    `json:"parameter_count,omitempty"`
+	Architecture   string   `json:"architecture,omitempty"`
+	FileType       int64    `json:"file_type,omitempty"`
+	SizeLabel      string   `json:"size_label,omitempty"`
+	IsMOE          bool     `json:"is_moe,omitempty"`
+	ContextLength  int64    `json:"context_length,omitempty"`
+	Capabilities   []string `json:"capabilities,omitempty"`
 	// Decision (System One) metrics. These models answer JSON questions rather
 	// than stream tokens, so throughput is tracked as wall-clock latency and
 	// question rate instead of tokens/sec.
@@ -122,6 +124,7 @@ type modelUsageMeta struct {
 	SizeLabel      string
 	IsMOE          bool
 	ContextLength  int64
+	Capabilities   []string
 }
 
 type modelUsageStore struct {
@@ -805,6 +808,10 @@ func (s *modelUsageStore) SetMeta(name string, meta modelUsageMeta) error {
 		rec.IsMOE = true
 		changed = true
 	}
+	if len(meta.Capabilities) > 0 && !slices.Equal(rec.Capabilities, meta.Capabilities) {
+		rec.Capabilities = append([]string(nil), meta.Capabilities...)
+		changed = true
+	}
 	models[name] = rec
 
 	// Also propagate static model metadata across other device entries if model exists there
@@ -843,6 +850,9 @@ func (s *modelUsageStore) SetMeta(name string, meta modelUsageMeta) error {
 				}
 				if meta.IsMOE {
 					otherRec.IsMOE = true
+				}
+				if len(meta.Capabilities) > 0 {
+					otherRec.Capabilities = append([]string(nil), meta.Capabilities...)
 				}
 				entry.Models[name] = otherRec
 			}

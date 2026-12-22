@@ -129,7 +129,10 @@ function analyticsFilterMatches(p) {
   if (f.paramsMin !== "" && p.params > 0 && p.params < Number(f.paramsMin) * 1e9) return false;
   if (f.paramsMax !== "" && p.params > 0 && p.params > Number(f.paramsMax) * 1e9) return false;
   if (f.tpsMin !== "" && p.tps > 0 && p.tps < Number(f.tpsMin)) return false;
-  if (f.scope && f.scope !== "all" && !p.caps.has(f.scope)) return false;
+  // Ghosts migrated from older records may not have capabilities persisted;
+  // treat unknown capabilities as matching so their historical stats stay
+  // visible instead of disappearing from every league filter.
+  if (f.scope && f.scope !== "all" && p.caps.size > 0 && !p.caps.has(f.scope)) return false;
   return true;
 }
 

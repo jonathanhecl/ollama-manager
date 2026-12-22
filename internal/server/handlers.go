@@ -1023,6 +1023,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 				SizeLabel:      meta.SizeLabel,
 				IsMOE:          meta.IsMOE,
 				ContextLength:  meta.ContextLength,
+				Capabilities:   meta.Capabilities,
 			}); err != nil {
 				log.Printf("usage: SetMeta failed for %q: %v", m.Name, err)
 			}
@@ -1096,26 +1097,21 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			gv := modelView{
-				Name:                 name,
-				IsGhost:              true,
-				RecordTokensPerSec:   rec.RecordTokensPerSec,
-				RecordTokensPerSecAt: rec.RecordTokensPerSecAt,
-				MinColdLoadMs:        rec.MinColdLoadMs,
-				MinColdLoadAt:        rec.MinColdLoadAt,
-				LastUsedAt:           rec.LastUsedAt,
-				TotalTokens:          rec.TotalTokens,
-				TotalCalls:           rec.TotalCalls,
-				ParameterSize:        rec.ParameterSize,
-				Size:                 rec.Size,
-				Quantization:         rec.Quantization,
-				Family:               rec.Family,
-				ParameterCount:       rec.ParameterCount,
-				Architecture:         rec.Architecture,
-				FileType:             rec.FileType,
-				SizeLabel:            rec.SizeLabel,
-				IsMOE:                rec.IsMOE,
-				ContextLength:        rec.ContextLength,
+				Name:           name,
+				IsGhost:        true,
+				ParameterSize:  rec.ParameterSize,
+				Size:           rec.Size,
+				Quantization:   rec.Quantization,
+				Family:         rec.Family,
+				ParameterCount: rec.ParameterCount,
+				Architecture:   rec.Architecture,
+				FileType:       rec.FileType,
+				SizeLabel:      rec.SizeLabel,
+				IsMOE:          rec.IsMOE,
+				ContextLength:  rec.ContextLength,
+				Capabilities:   append([]string(nil), rec.Capabilities...),
 			}
+			applyUsageRecord(&gv, rec)
 			if rec.LastUsedAt != nil {
 				gv.ModifiedAt = *rec.LastUsedAt
 			}
@@ -1853,6 +1849,8 @@ func (s *Server) handleDeleteModel(w http.ResponseWriter, r *http.Request) {
 					FileType:       meta.FileType,
 					SizeLabel:      meta.SizeLabel,
 					IsMOE:          meta.IsMOE,
+					ContextLength:  meta.ContextLength,
+					Capabilities:   meta.Capabilities,
 				})
 				break
 			}

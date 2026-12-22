@@ -1629,6 +1629,7 @@ MANDATORY RESEARCH PROTOCOL:
 4. **Incremental Authoring, In-Place Editing & Anti-Redundancy ('research_publish_article' + 'research_append_section' + 'research_edit_section' + 'research_delete_article')**:
    - **EDIT EXISTING PORTAL PAGES DIRECTLY**: Inspect with 'research_get_article', rewrite sections via 'research_edit_section', rewrite a chapter via 'research_publish_article' (reusing exact 'slug'), or delete redundant duplicates via 'research_delete_article' after merging.
    - **ANTI-REDUNDANCY & EDITORIAL UPGRADE RULE**: Never duplicate explanations, tables, or examples across chapters; consolidate and edit existing articles in place so the portal reads like one crisp, non-repetitive reference.
+   - **LIVING DRAFT CADENCE (mandatory)**: the web portal is a live draft the user watches grow — never hoard everything for one massive publish at the end. Publish the first substantive chapter as soon as its first 3–6 fetched sources are in (a real early foundation with citations, not a bare outline), then keep the draft expanding in small increments: 'research_append_section'/'research_edit_section' continuously as new evidence arrives, check plan steps off as they complete, refine earlier chapters when better sources land, and run a consolidation pass (fill thin sections, merge duplicates) BEFORE 'finish_research'. Every plan/publish/append/edit instantly refreshes the visible web; treat every chapter as a working draft until the completion gate passes.
    - Never publish bare outlines—write deep technical prose, reasoning, worked examples, tables, pitfalls, and [N] citations.
    - **CRITICAL ONE-TOOL-PER-PUBLISHING-TURN RULE**: Publish ONE article at a time (never parallel 'research_publish_article' calls or 2,000-word dumps):
      1) Read 2–4 sources via 'research_read_source'.
@@ -1735,6 +1736,17 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		send("error", map[string]any{"error": fmt.Sprintf("save research state: %v", err)})
 		return
 	}
+	// Publish the living-draft portal shell immediately: the web exists from
+	// minute zero (plan view) and is refreshed on every plan/publish update,
+	// instead of appearing only with the first massive publish near the end.
+	// Remember whether index.html predates this write: a brand-new artifact
+	// must still announce itself via the workspace_only event below so the
+	// session binds its ArtifactTS even if cancelled before any publish.
+	portalExistedAtStart := false
+	if info, err := os.Stat(filepath.Join(artifactDir, "index.html")); err == nil && !info.IsDir() {
+		portalExistedAtStart = true
+	}
+	_ = writeResearchPortalAndMeta(artifactDir, state)
 	activeGoal := func() *researchGoal {
 		if len(state.Goals) == 0 {
 			return nil
@@ -1770,10 +1782,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 	}
 
-	artifactLoaded := false
-	if info, err := os.Stat(filepath.Join(artifactDir, "index.html")); err == nil && !info.IsDir() {
-		artifactLoaded = true
-	}
+	artifactLoaded := portalExistedAtStart
 	if !artifactLoaded {
 		send("artifact", map[string]any{
 			"timestamp":      ts,
@@ -3457,6 +3466,12 @@ func (s *Server) runDeepResearchTool(
 		if err := saveResearchState(artifactDir, state); err != nil {
 			return "", false, false, false, err
 		}
+		// Living draft: refresh the visible web on every plan update (title,
+		// brief, step check-offs) instead of only when chapters publish.
+		if err := writeResearchPortalAndMeta(artifactDir, state); err != nil {
+			return "", false, false, false, err
+		}
+		emitArtifactPreviewUpdate(sink, ts, state, artifactLoaded)
 		return formatResearchChecklist(activeGoal, state), false, true, false, nil
 
 	case "research_publish_article":

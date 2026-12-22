@@ -649,3 +649,32 @@ test("concept map renders nodes and mention edges and jumps to cards", () => {
   assert.ok(gammaCard.classList.contains("concept-card--highlight"));
   assert.ok(!betaCard.classList.contains("concept-card--highlight"));
 });
+
+test("article timeline renders dated events in screen and print", () => {
+  const state = JSON.parse(JSON.stringify(sampleState));
+  state.articles[0].timeline = [
+    { date: "2020-03-01", title: "Lockdown begins", description: "Strict measures start [1].", source_ids: [1] },
+    { date: "2021-06-15", title: "Vaccines roll out", description: "Mass vaccination campaign." },
+  ];
+  const { doc, main, nav, printAll } = runPortal(state);
+
+  // Chapter 2 has no timeline: no timeline section there.
+  nav.querySelector('[data-nav-article="caveats"]').dispatch("click");
+  assert.ok(!main.innerHTML.includes("timeline-section"));
+
+  // Chapter 1: dated events in the order supplied, with cite pill.
+  nav.querySelector('[data-nav-article="foundations"]').dispatch("click");
+  assert.ok(main.innerHTML.includes("timeline-section"));
+  assert.ok(main.innerHTML.includes("2020-03-01"));
+  assert.ok(main.innerHTML.includes("Lockdown begins"));
+  assert.ok(main.innerHTML.includes("Vaccines roll out"));
+  assert.ok(main.innerHTML.includes('data-cite="1"'));
+  const i1 = main.innerHTML.indexOf("2020-03-01");
+  const i2 = main.innerHTML.indexOf("2021-06-15");
+  assert.ok(i1 >= 0 && i2 > i1, "timeline events keep chronological order");
+
+  // Print: the timeline is content and must be included.
+  doc.getElementById("print-all-btn").dispatch("click");
+  assert.ok(printAll.innerHTML.includes("Timeline"));
+  assert.ok(printAll.innerHTML.includes("Lockdown begins"));
+});

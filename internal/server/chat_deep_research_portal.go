@@ -933,6 +933,55 @@ button { font-family: inherit; }
 .bench-notes { font-size: 0.78rem; color: var(--muted); margin: -5px 0 4px 2px; }
 
 /* References & Appendix */
+.timeline-section { margin-top: 30px; }
+.timeline-heading {
+  font-size: 0.78rem;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--muted);
+  margin: 0 0 14px;
+}
+.timeline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 22px;
+  position: relative;
+}
+.timeline-list::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(var(--accent), var(--border));
+}
+.timeline-item { position: relative; padding: 0 0 20px 6px; }
+.timeline-item:last-child { padding-bottom: 4px; }
+.timeline-dot {
+  position: absolute;
+  left: -20px;
+  top: 5px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 2.5px solid var(--accent);
+}
+.timeline-date {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.timeline-title { font-size: 0.98rem; font-weight: 650; color: var(--text); margin-top: 2px; }
+.timeline-desc { font-size: 0.9rem; color: var(--text-dim); line-height: 1.55; margin-top: 3px; }
+.timeline-refs { margin-top: 5px; display: flex; gap: 5px; flex-wrap: wrap; }
+
 .refs-section { margin-top: 34px; padding-top: 22px; border-top: 1px solid var(--border); }
 .filter-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
 .filter-tab {
@@ -1338,9 +1387,9 @@ button { font-family: inherit; }
   }
   .cite-pill { background: none !important; border: none !important; color: #1d4ed8 !important; font-size: 0.85em; padding: 0; }
   .ref-item .badge { display: none; }
-  .md-body pre, .table-wrap, .callout, .bench-card, .ref-item, .concept-card, .md-body img { break-inside: avoid; }
+  .md-body pre, .table-wrap, .callout, .bench-card, .ref-item, .concept-card, .timeline-item, .md-body img { break-inside: avoid; }
   .md-body h2, .md-body h3, .md-body h4, .article-title, .print-chapter-title { break-after: avoid; }
-  .bench-fill, .bench-track, .callout, .article-summary, .synthesis-card { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .bench-fill, .bench-track, .callout, .article-summary, .synthesis-card, .timeline-dot { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .print-cover { padding-top: 15vh; page-break-after: always; }
   .print-cover-kicker { font-size: 10pt; letter-spacing: 0.22em; text-transform: uppercase; color: #1d4ed8; font-weight: 700; margin-bottom: 14pt; }
   .print-cover-title { font-family: Georgia, "Times New Roman", serif; font-size: 30pt; line-height: 1.22; margin: 0 0 10pt; string-set: doctitle content(text); }
@@ -1783,6 +1832,28 @@ button { font-family: inherit; }
         '<div class="bench-bars">' + bars + "</div>" +
       "</div>";
     }).join("") + "</section>";
+  }
+
+  function renderTimeline(events) {
+    if (!Array.isArray(events) || !events.length) return "";
+    const items = events.map((e) => {
+      const date = String((e && e.date) || "").trim();
+      const title = String((e && e.title) || "").trim();
+      if (!date && !title) return "";
+      const ids = (Array.isArray(e.source_ids) ? e.source_ids.map(Number) : []).filter((n) => sourceById.has(n));
+      const pills = ids.map((n) => {
+        const src = sourceById.get(n);
+        return '<a class="cite-pill" href="#src-' + n + '" data-cite="' + n + '" title="' + esc(src.title || "") + '">[' + n + "]</a>";
+      }).join(" ");
+      return '<li class="timeline-item"><span class="timeline-dot"></span><div class="timeline-body">' +
+        (date ? '<div class="timeline-date">' + esc(date) + "</div>" : "") +
+        (title ? '<div class="timeline-title">' + esc(title) + "</div>" : "") +
+        (e.description ? '<div class="timeline-desc">' + renderInline(e.description) + "</div>" : "") +
+        (pills ? '<div class="timeline-refs">' + pills + "</div>" : "") +
+        "</div></li>";
+    }).join("");
+    if (!items) return "";
+    return '<section class="timeline-section"><h3 class="timeline-heading">Timeline</h3><ol class="timeline-list">' + items + "</ol></section>";
   }
 
   function buildSourceBacklinksMap() {
@@ -2600,6 +2671,7 @@ button { font-family: inherit; }
           tocMobileHtml +
           '<div class="md-body">' + rendered.html + "</div>" +
           renderBenchmarks(art.benchmarks) +
+          renderTimeline(art.timeline) +
           refsHtml +
           pagerHtml +
         "</div>" +
@@ -2643,6 +2715,7 @@ button { font-family: inherit; }
         (a.summary ? '<div class="article-summary"><span class="article-summary-label">Key Takeaway</span>' + renderInline(a.summary) + "</div>" : "") +
         '<div class="md-body">' + rendered.html + "</div>" +
         renderBenchmarks(a.benchmarks) +
+        renderTimeline(a.timeline) +
         chapterRefsHtml(a) +
       "</article>";
     });

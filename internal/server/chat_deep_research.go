@@ -695,16 +695,17 @@ type researchStep struct {
 }
 
 type researchArticle struct {
-	Slug       string              `json:"slug"`
-	GoalID     int                 `json:"goal_id"`
-	Order      int                 `json:"order"`
-	Category   string              `json:"category,omitempty"`
-	Title      string              `json:"title"`
-	Summary    string              `json:"summary,omitempty"`
-	Markdown   string              `json:"markdown"`
-	Citations  []int               `json:"citations,omitempty"`
-	Benchmarks []researchBenchmark `json:"benchmarks,omitempty"`
-	UpdatedAt  string              `json:"updated_at"`
+	Slug       string                  `json:"slug"`
+	GoalID     int                     `json:"goal_id"`
+	Order      int                     `json:"order"`
+	Category   string                  `json:"category,omitempty"`
+	Title      string                  `json:"title"`
+	Summary    string                  `json:"summary,omitempty"`
+	Markdown   string                  `json:"markdown"`
+	Citations  []int                   `json:"citations,omitempty"`
+	Benchmarks []researchBenchmark     `json:"benchmarks,omitempty"`
+	Timeline   []researchTimelineEvent `json:"timeline,omitempty"`
+	UpdatedAt  string                  `json:"updated_at"`
 }
 
 type researchBenchmark struct {
@@ -719,6 +720,16 @@ type researchBenchmarkPoint struct {
 	Label string  `json:"label"`
 	Value float64 `json:"value"`
 	Notes string  `json:"notes,omitempty"`
+}
+
+// researchTimelineEvent is one dated milestone rendered as a vertical
+// timeline in the article (screen + print). Events are stored in the
+// chronological order supplied by the researcher.
+type researchTimelineEvent struct {
+	Date        string `json:"date"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	SourceIDs   []int  `json:"source_ids,omitempty"`
 }
 
 type researchSource struct {
@@ -948,6 +959,21 @@ func deepResearchToolDefinitions() []any {
 		},
 	}
 
+	timelineSchema := map[string]any{
+		"type":        "array",
+		"description": "Optional chronological events rendered as a vertical timeline in the article. Provide events in chronological order (oldest first); use the most precise date the sources support (e.g. 2020-03-01, March 2020, Q3 2019). Use whenever the topic is historical or evolutionary (history, product/model lineages, regulation, releases).",
+		"items": map[string]any{
+			"type":     "object",
+			"required": []string{"date", "title"},
+			"properties": map[string]any{
+				"date":        map[string]any{"type": "string", "description": "Event date or period label as supported by sources"},
+				"title":       map[string]any{"type": "string", "description": "Short event headline"},
+				"description": map[string]any{"type": "string", "description": "One or two sentences on what happened and why it matters; may include [N] citations"},
+				"source_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Source Ledger IDs backing this event"},
+			},
+		},
+	}
+
 	return []any{
 		map[string]any{
 			"type": "function",
@@ -1003,7 +1029,7 @@ func deepResearchToolDefinitions() []any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "research_publish_article",
-				"description": "Create or replace one ordered Markdown article in the self-contained web portal. Write deep, well-explained prose with examples and [N] citations—never thin title-only outlines. You can expand any article afterwards with research_append_section.",
+				"description": "Create or replace one ordered Markdown article in the self-contained web portal. Write deep, well-explained prose with examples and [N] citations—never thin title-only outlines. You can expand any article afterwards with research_append_section. When the topic is chronological (history, evolution, lineages, events), also pass 'timeline': dated events in chronological order (date, title, optional description and source_ids), rendered as a vertical timeline.",
 				"parameters": map[string]any{
 					"type":     "object",
 					"required": []string{"slug", "title", "markdown"},
@@ -1020,6 +1046,7 @@ func deepResearchToolDefinitions() []any {
 							"items":       map[string]any{"type": "integer"},
 						},
 						"benchmarks": benchmarkSchema,
+						"timeline":   timelineSchema,
 					},
 				},
 			},
@@ -1612,7 +1639,7 @@ MANDATORY RESEARCH PROTOCOL:
    - **Editorial Organization & Visual Hierarchy**: Order chapters cleanly without overlap (Foundations -> Mechanisms/Matrices/Examples -> Pitfalls & Playbook); write conclusion-first 'summary' fields; use '##'/'###' subsections, concise paragraphs, comparison tables, and '> [!IMPORTANT]' / '> [!TIP]' / '> [!WARNING]' / '> [!CAUTION]' / '> [!NOTE]' callouts in the Goal's language.
 
 5. **100%% Completion Gate ('finish_research')**:
-   - Never stop early without 'finish_research'. Deterministic gates + Domain-Aware Auditor verify 100%% coverage; fix any gaps ('research_edit_section', 'research_append_section', 'web_fetch', etc.) and re-call 'finish_research', then write a crisp chat summary.
+   - Never stop early without 'finish_research'. Deterministic gates + Domain-Aware Auditor verify 100%% coverage; fix any gaps ('research_edit_section', 'research_append_section', 'web_fetch', etc.) and re-call 'finish_research', then write a crisp chat summary. Shell inspection of '.research/state.json' (grep/cat/python reads) is NOT progress and never substitutes calling 'finish_research': after an auditor rejection, fix gaps with research tools and re-call 'finish_research' promptly instead of looping shell checks.
 
 AVAILABLE TOOLS:
 - Research lifecycle: 'research_plan', 'research_save_concept', 'research_lookup', 'research_publish_article', 'research_append_section', 'research_edit_section', 'research_delete_article', 'research_get_article', 'research_read_source', 'research_status', 'finish_research'
@@ -2694,7 +2721,11 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 					out, toolErr = s.runArtifactTool(ctx, artifactDir, n, tc.Function.Arguments)
 					if toolErr == nil && n == "exec" && strings.Contains(out, "[exit:0]") {
 						cmdArg, _ := parseToolArgs(tc.Function.Arguments)["command"].(string)
-						if recordDeepResearchExperiment(artifactDir, state, activeGoal(), cmdArg) {
+						// Read-only shell inspection (grep/cat/python reads of
+						// .research/state.json etc.) is not research progress:
+						// recording it as a fresh "experiment" every round would
+						// reset the stall ladder forever while the model loops.
+						if !isReadOnlyExecCommand(cmdArg) && recordDeepResearchExperiment(artifactDir, state, activeGoal(), cmdArg) {
 							roundProgress = true
 						}
 					} else if toolErr == nil && (n == "write_file" || n == "patch_file" || n == "replace_in_file" || n == "append_to_file") && !strings.HasPrefix(out, "Error:") {
@@ -2821,6 +2852,41 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 			}
 		} else if roundsSinceProgress >= deepResearchMaxStallRounds {
 			doneSteps, totalSteps := countResearchStepProgress(activeGoal())
+			// Backstop against zombie loops: if every step is done and the
+			// deterministic gate already passes, replay the real finish path
+			// (gate + Domain-Aware Auditor + rejection cap) server-side
+			// instead of erroring out a report that is already complete.
+			if autoSummary, ok := shouldAutoFinishStalledResearch(state, activeGoal(), profile); ok {
+				if g := activeGoal(); g != nil {
+					g.ElapsedMs = goalElapsedMs()
+				}
+				stampGoalTokens()
+				log.Printf("[deep-research] stall auto-finish attempt at round %d (%d/%d steps, gate passed)", round+1, doneSteps, totalSteps)
+				autoArgs, _ := json.Marshal(map[string]any{"summary": autoSummary})
+				out, completedNow, _, _, ferr := s.runDeepResearchTool(ctx, sink, body, artifactDir, ts, state, activeGoal(), profile, &artifactLoaded, "finish_research", autoArgs, func(status string) {
+					if strings.TrimSpace(status) != "" {
+						send("research_progress", buildResearchProgressPayload(activeGoal(), state, profile, "auditing", round+1, status, goalElapsedMs(), time.Since(roundStartedAt).Milliseconds()))
+					}
+				})
+				if ferr == nil && completedNow {
+					researchCompleted = true
+					if accComp > 0 || accPrompt > 0 {
+						s.recordModelUsage(body.Model, accComp, accEvalNS, last.PromptEvalCount, time.Now())
+					}
+					send("done", map[string]any{
+						"elapsed_ms":         time.Since(startedAt).Milliseconds(),
+						"prompt_tokens":      accPrompt,
+						"completion_tokens":  accComp,
+						"total_tokens":       accPrompt + accComp,
+						"prompt_duration_ns": last.PromptEvalDuration,
+						"eval_duration_ns":   accEvalNS,
+						"total_duration_ns":  last.TotalDuration,
+						"done_reason":        last.DoneReason,
+					})
+					return
+				}
+				log.Printf("[deep-research] stall auto-finish rejected: %s", truncateToolPreview(strings.TrimSpace(out), 300))
+			}
 			errMsg := fmt.Sprintf("deep research stalled: %d consecutive rounds without advancing plan, concepts, sources, or articles (%d/%d steps completed). Resume the session to continue from saved progress.",
 				roundsSinceProgress, doneSteps, totalSteps)
 			log.Printf("[deep-research] %s", errMsg)
@@ -3431,6 +3497,10 @@ func (s *Server) runDeepResearchTool(
 		}
 
 		benchmarks := parseResearchBenchmarks(m["benchmarks"])
+		timeline := parseResearchTimeline(m["timeline"], state.Sources)
+		for _, ev := range timeline {
+			citations = mergeResearchCitations(citations, ev.SourceIDs)
+		}
 		now := time.Now().UTC().Format(time.RFC3339)
 
 		updatedIdx := -1
@@ -3458,6 +3528,7 @@ func (s *Server) runDeepResearchTool(
 				Markdown:   markdown,
 				Citations:  citations,
 				Benchmarks: benchmarks,
+				Timeline:   timeline,
 				UpdatedAt:  now,
 			}
 		} else {
@@ -3474,6 +3545,7 @@ func (s *Server) runDeepResearchTool(
 				Markdown:   markdown,
 				Citations:  citations,
 				Benchmarks: benchmarks,
+				Timeline:   timeline,
 				UpdatedAt:  now,
 			})
 		}
@@ -3498,8 +3570,8 @@ func (s *Server) runDeepResearchTool(
 
 		emitArtifactPreviewUpdate(sink, ts, state, artifactLoaded)
 		q := analyzeArticleQuality(markdown)
-		resp := fmt.Sprintf("Published article %q (%s) [order=%d, words=%d, prose_words=%d, sections=%d, citations=%d, benchmarks=%d]. Web portal index.html updated.",
-			title, slug, order, q.TotalWords, q.ProseWords, q.HeadingCount, len(citations), len(benchmarks))
+		resp := fmt.Sprintf("Published article %q (%s) [order=%d, words=%d, prose_words=%d, sections=%d, citations=%d, benchmarks=%d, timeline=%d]. Web portal index.html updated.",
+			title, slug, order, q.TotalWords, q.ProseWords, q.HeadingCount, len(citations), len(benchmarks), len(timeline))
 		if q.TotalWords < profile.MinWordsPerArticle || q.HeadingCount < profile.MinHeadingsPerArticle {
 			resp += fmt.Sprintf("\n\nDRAFT WARNING: Depth %q requires >= %d words and >= %d subsections per article (this draft has %d words, %d sections). Call 'research_append_section' on slug %q to add detailed explanations, concrete examples, caveats, and [N] citations.",
 				profile.Level, profile.MinWordsPerArticle, profile.MinHeadingsPerArticle, q.TotalWords, q.HeadingCount, slug)
@@ -5288,6 +5360,110 @@ func isStallLoopReadOrWebTool(name string) bool {
 	}
 }
 
+// execCommandHasWriteHints reports whether a shell command appears to mutate
+// files (redirection, in-place edits, copies/moves/deletes, python writes).
+// It is intentionally conservative: false negatives only mean the command is
+// treated as a regular experiment, never as read-only inspection.
+func execCommandHasWriteHints(lower string) bool {
+	hints := []string{
+		">>", "sed -i", "sed --in-place", " tee ", "cp ", " mv ", " rm ",
+		"mkdir ", "touch ", "chmod ", "chown ", "ln -s",
+		"write_text", ".write(", "writelines", "os.remove", "os.rename", "shutil.",
+		"-delete", "-exec ", "-execdir ", "-fprint", "-fprintf", "-fls",
+		"'w'", "\"w\"", "'a+'", "\"a+\"",
+	}
+	for _, h := range hints {
+		if strings.Contains(lower, h) {
+			return true
+		}
+	}
+	// Shell redirection to a file: '>' followed (after optional spaces) by a
+	// non-digit, non-'=' target. Comparisons like "x > 0" stay hint-free.
+	for i := 0; i < len(lower); i++ {
+		if lower[i] != '>' {
+			continue
+		}
+		j := i + 1
+		for j < len(lower) && lower[j] == ' ' {
+			j++
+		}
+		if j < len(lower) && lower[j] != '=' && (lower[j] < '0' || lower[j] > '9') {
+			return true
+		}
+	}
+	return false
+}
+
+// isReadOnlyExecCommand reports whether an exec call merely inspects existing
+// files (grep/cat/python reads of .research/state.json, ls, wc, ...) instead of
+// producing research evidence. Such calls must neither be recorded as
+// experiments nor reset the stall ladder: with per-round pattern tweaks, each
+// variant previously counted as fresh progress and the loop never broke.
+func isReadOnlyExecCommand(command string) bool {
+	c := strings.ToLower(strings.TrimSpace(command))
+	if c == "" || execCommandHasWriteHints(c) {
+		return false
+	}
+	if strings.Contains(c, "state.json") || strings.Contains(c, ".research/") || strings.Contains(c, ".research\\") {
+		return true
+	}
+	// Strip leading `cd <dir> &&` prefixes before inspecting the first program.
+	for strings.HasPrefix(c, "cd ") {
+		idx := strings.Index(c, "&&")
+		if idx < 0 {
+			return false
+		}
+		c = strings.TrimSpace(c[idx+2:])
+	}
+	fields := strings.Fields(c)
+	if len(fields) == 0 {
+		return false
+	}
+	prog := fields[0]
+	if i := strings.LastIndex(prog, "/"); i >= 0 {
+		prog = prog[i+1:]
+	}
+	switch prog {
+	case "grep", "rg", "cat", "head", "tail", "wc", "ls", "find", "sort", "uniq", "du", "stat", "file", "pwd", "diff":
+		return true
+	}
+	return false
+}
+
+func synthesizedFinishSummary(state *researchState, goal *researchGoal) string {
+	if goal != nil && strings.TrimSpace(goal.Summary) != "" {
+		return strings.TrimSpace(goal.Summary)
+	}
+	title := "Deep Research Report"
+	nArticles, nSources := 0, 0
+	if state != nil {
+		if strings.TrimSpace(state.PortalTitle) != "" {
+			title = strings.TrimSpace(state.PortalTitle)
+		}
+		nArticles = len(state.Articles)
+		nSources = len(state.Sources)
+	}
+	return fmt.Sprintf("Completed research report '%s' with %d chapter(s) and %d source(s) (auto-finished after the plan stalled with all steps complete).", title, nArticles, nSources)
+}
+
+// shouldAutoFinishStalledResearch decides whether a stalled loop may be closed
+// server-side: every plan step is done and the deterministic completion gate
+// already passes. The caller then replays the exact finish_research path
+// (gate + auditor + rejection cap) instead of erroring out a finished report.
+func shouldAutoFinishStalledResearch(state *researchState, goal *researchGoal, profile deepResearchProfile) (string, bool) {
+	if state == nil || goal == nil {
+		return "", false
+	}
+	done, total := countResearchStepProgress(goal)
+	if total == 0 || done != total {
+		return "", false
+	}
+	if validateDeepResearchGate(state, goal, profile) != "" {
+		return "", false
+	}
+	return synthesizedFinishSummary(state, goal), true
+}
+
 func isPureReadOrWebStall(counts map[string]int) bool {
 	total := 0
 	readOrWeb := 0
@@ -5631,6 +5807,51 @@ func formatValidSourceRange(sources []researchSource) string {
 		return "none (run web_search or web_fetch first)"
 	}
 	return fmt.Sprintf("1..%d", len(sources))
+}
+
+// parseResearchTimeline validates model-supplied timeline events: requires
+// date+title, preserves the supplied (chronological) order, drops source IDs
+// that are not in the ledger, and caps the event count.
+func parseResearchTimeline(v any, sources []researchSource) []researchTimelineEvent {
+	arr, ok := v.([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	valid := make(map[int]bool, len(sources))
+	for _, s := range sources {
+		valid[s.ID] = true
+	}
+	var out []researchTimelineEvent
+	for _, item := range arr {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		date, _ := m["date"].(string)
+		title, _ := m["title"].(string)
+		date = strings.TrimSpace(date)
+		title = strings.TrimSpace(title)
+		if date == "" || title == "" {
+			continue
+		}
+		desc, _ := m["description"].(string)
+		var ids []int
+		for _, id := range parseIntSliceAny(m["source_ids"]) {
+			if valid[id] {
+				ids = appendUniqueInt(ids, id)
+			}
+		}
+		out = append(out, researchTimelineEvent{
+			Date:        date,
+			Title:       title,
+			Description: strings.TrimSpace(desc),
+			SourceIDs:   ids,
+		})
+		if len(out) >= 80 {
+			break
+		}
+	}
+	return out
 }
 
 func parseResearchBenchmarks(v any) []researchBenchmark {

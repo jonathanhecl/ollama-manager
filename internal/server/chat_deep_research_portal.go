@@ -394,6 +394,7 @@ button { font-family: inherit; }
   line-height: 1.18;
   margin: 8px 0 10px;
   letter-spacing: -0.025em;
+  text-wrap: balance;
 }
 .hero-sub {
   color: var(--text-dim);
@@ -461,6 +462,31 @@ button { font-family: inherit; }
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--accent), var(--good));
+}
+
+.coverage-card {
+  margin-top: 28px;
+  border-top: 1px solid var(--border);
+}
+.coverage-heading { margin-top: 16px; }
+.coverage-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 30px;
+}
+.coverage-item { min-width: 104px; }
+.coverage-value {
+  font-size: 0.99rem;
+  font-weight: 690;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.coverage-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 700;
 }
 
 .section-heading {
@@ -659,6 +685,7 @@ button { font-family: inherit; }
   line-height: 1.22;
   margin: 0 0 10px;
   letter-spacing: -0.02em;
+  text-wrap: balance;
 }
 .article-summary {
   background: var(--surface);
@@ -1135,8 +1162,7 @@ button { font-family: inherit; }
 }
 
 .print-all-container { display: none; }
-.print-chapter { margin-bottom: 28px; padding-bottom: 24px; border-bottom: 2px solid #d4deec; page-break-after: always; }
-.print-chapter:last-child { page-break-after: auto; border-bottom: none; }
+.print-chapter { margin-bottom: 28px; padding-bottom: 24px; }
 
 @media (max-width: 960px) {
   .app-shell, .app-shell.sidebar-collapsed { grid-template-columns: 1fr; }
@@ -1165,16 +1191,72 @@ button { font-family: inherit; }
   .bench-row { grid-template-columns: 1fr; gap: 4px; }
 }
 @media print {
-  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .read-progress, .cite-popover, .hero-actions, .filter-tabs, .concept-export-bar { display: none !important; }
+  @page {
+    margin: 2.1cm 1.9cm 2.4cm 1.9cm;
+    @bottom-left { content: string(doctitle); font-family: Georgia, "Times New Roman", serif; font-size: 9pt; color: #777; }
+    @bottom-right { content: "Page " counter(page) " of " counter(pages); font-family: Georgia, "Times New Roman", serif; font-size: 9pt; color: #777; }
+  }
+  :root, html[data-theme="dark"], html[data-theme="light"] {
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #f4f4f1;
+    --surface-3: #eceee9;
+    --border: #d9d9d2;
+    --border-strong: #b9b9ae;
+    --text: #17171a;
+    --text-dim: #333338;
+    --muted: #6a6a72;
+    --accent: #1d4ed8;
+    --accent-2: #0369a1;
+    --accent-soft: #e8effc;
+    --good: #15803d;
+    --good-soft: #e5f4ea;
+    --warn: #b45309;
+    --warn-soft: #fdf3e3;
+    --bad: #b91c1c;
+    --bad-soft: #fdecec;
+    --purple: #6d28d9;
+    --purple-soft: #f1eafd;
+    --code-bg: #f6f6f3;
+    --shadow: none;
+  }
+  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .code-head, .read-progress, .cite-popover, .hero-actions, .filter-tabs, .concept-export-bar, .toc-box, .toc-rail, .breadcrumbs, .kpi-grid, .mini-bar, .backlink-btn, .ref-backlinks, .h-anchor { display: none !important; }
   .app-shell { display: block !important; }
   .main-content { max-width: 100%; padding: 0; }
   html, body { background: #fff !important; color: #111 !important; }
+  body { font-family: Georgia, "Times New Roman", serif; }
+  .md-body { font-family: Georgia, "Times New Roman", serif; font-size: 11.5pt; line-height: 1.62; color: #17171a; }
+  .md-body h1, .md-body h2, .md-body h3, .md-body h4, .article-title, .bench-title, .print-cover-kicker, .print-abstract h2, .print-toc-title, .print-chapter-kicker { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   .hero-card, .kpi-card, .synthesis-card, .chapter-card, .article-summary, .callout, .bench-card, .ref-item, .goal-card, .concept-card, .table-wrap, pre {
     background: #fff !important;
     color: #111 !important;
     border-color: #cbd5e1 !important;
     box-shadow: none !important;
   }
+  .cite-pill { background: none !important; border: none !important; color: #1d4ed8 !important; font-size: 0.85em; padding: 0; }
+  .ref-item .badge { display: none; }
+  .md-body pre, .table-wrap, .callout, .bench-card, .ref-item, .concept-card, .md-body img { break-inside: avoid; }
+  .md-body h2, .md-body h3, .md-body h4, .article-title, .print-chapter-title { break-after: avoid; }
+  .bench-fill, .bench-track, .callout, .article-summary, .synthesis-card { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .print-cover { padding-top: 15vh; page-break-after: always; }
+  .print-cover-kicker { font-size: 10pt; letter-spacing: 0.22em; text-transform: uppercase; color: #1d4ed8; font-weight: 700; margin-bottom: 14pt; }
+  .print-cover-title { font-family: Georgia, "Times New Roman", serif; font-size: 30pt; line-height: 1.22; margin: 0 0 10pt; string-set: doctitle content(text); }
+  .print-cover-sub { font-size: 14pt; color: #444; margin: 0 0 18pt; }
+  .print-cover-rule { width: 72pt; height: 3pt; background: #1d4ed8; margin: 0 0 22pt; }
+  .print-abstract { border-left: 3pt solid #1d4ed8; padding-left: 14pt; max-width: 94%; }
+  .print-abstract h2 { font-size: 11pt; text-transform: uppercase; letter-spacing: 0.09em; margin: 0 0 8pt; }
+  .print-abstract p { font-family: Georgia, "Times New Roman", serif; font-size: 11pt; line-height: 1.6; margin: 0 0 8pt; }
+  .print-toc { page-break-after: always; padding-top: 5vh; }
+  .print-toc-title { font-size: 16pt; margin: 0 0 18pt; border-bottom: 1.5pt solid #17171a; padding-bottom: 8pt; }
+  .print-toc-list { list-style: none; margin: 0; padding: 0; font-family: Georgia, "Times New Roman", serif; font-size: 12pt; }
+  .print-toc-list li { margin: 0 0 9pt; border-bottom: 1pt dotted #bbb; padding-bottom: 9pt; }
+  .print-toc-list a { color: #17171a; text-decoration: none; }
+  .print-toc-list a::after { content: target-counter(attr(href), page); float: right; color: #666; }
+  .print-toc-num { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #1d4ed8; font-weight: 700; margin-right: 6pt; }
+  .print-chapter { page-break-before: always; margin-bottom: 0; padding-bottom: 0; }
+  .print-chapter-kicker { font-size: 9.5pt; letter-spacing: 0.16em; text-transform: uppercase; color: #1d4ed8; font-weight: 700; margin-bottom: 8pt; }
+  .print-chapter-title { font-family: Georgia, "Times New Roman", serif; font-size: 21pt; line-height: 1.28; margin: 0 0 14pt; }
+  .print-appendix h1 { font-family: Georgia, "Times New Roman", serif; font-size: 19pt; margin: 0 0 16pt; }
   body.print-full-report #main { display: none !important; }
   body.print-full-report .print-all-container { display: block !important; }
 }
@@ -1242,6 +1324,54 @@ button { font-family: inherit; }
   let activeView = articles.length >= 2
     ? { type: "overview" }
     : (articles.length === 1 ? { type: "article", slug: articles[0].slug } : { type: "plan" });
+  let pendingRestoreScrollY = 0;
+
+  // Persist the reading position per artifact so an iframe reload (e.g. after
+  // the researcher publishes or edits a chapter) returns to the same view.
+  const VIEW_STORAGE_PREFIX = "deep_research_view:";
+  function viewStorageKey() {
+    try { return VIEW_STORAGE_PREFIX + ((window.location && window.location.pathname) || "/"); }
+    catch (e) { return VIEW_STORAGE_PREFIX + "/"; }
+  }
+  function saveViewState(scrollYOverride) {
+    try {
+      const y = typeof scrollYOverride === "number" ? scrollYOverride : Math.round(window.scrollY || 0);
+      localStorage.setItem(viewStorageKey(), JSON.stringify({
+        type: activeView.type,
+        slug: activeView.slug || "",
+        scrollY: y,
+      }));
+    } catch (e) {}
+  }
+  function loadSavedView() {
+    try {
+      const raw = localStorage.getItem(viewStorageKey());
+      if (!raw) return null;
+      const v = JSON.parse(raw);
+      if (!v || typeof v.type !== "string") return null;
+      return v;
+    } catch (e) { return null; }
+  }
+  function savedViewIsValid(v) {
+    if (v.type === "article") return articles.some((a) => a.slug === v.slug);
+    if (v.type === "overview") return articles.length >= 1;
+    if (v.type === "concepts") return concepts.length > 0;
+    return v.type === "sources" || v.type === "plan";
+  }
+  let viewSaveTimer = null;
+  function scheduleViewSave() {
+    try {
+      if (viewSaveTimer !== null && typeof clearTimeout === "function") clearTimeout(viewSaveTimer);
+      viewSaveTimer = setTimeout(() => { viewSaveTimer = null; saveViewState(); }, 250);
+    } catch (e) {}
+  }
+  const savedView = loadSavedView();
+  if (savedView && savedViewIsValid(savedView)) {
+    activeView = savedView.type === "article"
+      ? { type: "article", slug: savedView.slug }
+      : { type: savedView.type };
+    if (savedView.scrollY > 0) pendingRestoreScrollY = Number(savedView.scrollY) || 0;
+  }
   let searchQuery = "";
   let sourceFilter = "all";
   let tocObserver = null;
@@ -1299,6 +1429,11 @@ button { font-family: inherit; }
     if (m < 60) return m + "m" + (s ? " " + s + "s" : "");
     const h = Math.floor(m / 60);
     return h + "h " + (m % 60) + "m";
+  }
+
+  function fmtInt(n) {
+    const v = Math.round(Math.abs(Number(n) || 0));
+    return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   }
 
   function domainOf(src) {
@@ -1608,8 +1743,7 @@ button { font-family: inherit; }
     document.getElementById("portal-stats").innerHTML =
       '<span class="stat-pill">' + articles.length + " chapters</span>" +
       '<span class="stat-pill">' + fetchedCount + "/" + sources.length + " verified</span>" +
-      (concepts.length > 0 ? '<span class="stat-pill">' + concepts.length + " concepts</span>" : "") +
-      '<span class="stat-pill">' + goals.length + " goal(s)</span>";
+      (concepts.length > 0 ? '<span class="stat-pill">' + concepts.length + " concepts</span>" : "");
 
     const filtered = filteredArticles();
     const countEl = document.getElementById("search-count");
@@ -1659,6 +1793,7 @@ button { font-family: inherit; }
         closeMobileDrawer();
         render();
         if (window.scrollTo) window.scrollTo({ top: 0, behavior: "smooth" });
+        saveViewState(0);
       });
     });
     nav.querySelectorAll("[data-nav-view]").forEach((btn) => {
@@ -1667,8 +1802,21 @@ button { font-family: inherit; }
         closeMobileDrawer();
         render();
         if (window.scrollTo) window.scrollTo({ top: 0, behavior: "smooth" });
+        saveViewState(0);
       });
     });
+  }
+
+  function getSynthesisItems() {
+    const primaryGoal = goals.length ? goals[goals.length - 1] : null;
+    const items = [];
+    if (primaryGoal && primaryGoal.summary) items.push(primaryGoal.summary);
+    if (!items.length) {
+      for (const a of articles.slice(0, 4)) {
+        if (a.summary) items.push("**" + a.title + "**: " + a.summary);
+      }
+    }
+    return items;
   }
 
   function renderOverviewHTML() {
@@ -1678,26 +1826,21 @@ button { font-family: inherit; }
       return sum + (m ? m.length : 0);
     }, 0);
     const fetchedCount = sources.filter((s) => s.fetched).length;
-    let stepsTotal = 0;
-    let stepsDone = 0;
-    let primaryGoal = goals.length ? goals[goals.length - 1] : null;
+    const domainSet = new Set();
+    for (const s of sources) { const d = domainOf(s); if (d) domainSet.add(d); }
+    const primaryGoal = goals.length ? goals[goals.length - 1] : null;
+    let tokensInvested = 0;
+    let elapsedTotalMs = 0;
     for (const g of goals) {
-      const st = Array.isArray(g.steps) ? g.steps : [];
-      stepsTotal += st.length;
-      stepsDone += st.filter((s) => s.status === "done").length;
+      tokensInvested += (Number(g.prompt_tokens) || 0) + (Number(g.completion_tokens) || 0);
+      elapsedTotalMs += Number(g.elapsed_ms) || 0;
     }
-    const planPct = stepsTotal > 0 ? Math.round((stepsDone / stepsTotal) * 100) : 0;
+    const isCompleted = !!(primaryGoal && primaryGoal.status === "completed");
     const depthLabel = primaryGoal && primaryGoal.depth ? primaryGoal.depth.toUpperCase() : "RESEARCH";
     const statusLabel = primaryGoal && primaryGoal.status ? primaryGoal.status : "active";
     const statusBadgeCls = statusLabel === "completed" ? "badge-good" : "badge-muted";
 
-    const synthItems = [];
-    if (primaryGoal && primaryGoal.summary) synthItems.push(primaryGoal.summary);
-    if (!synthItems.length) {
-      for (const a of articles.slice(0, 4)) {
-        if (a.summary) synthItems.push("**" + a.title + "**: " + a.summary);
-      }
-    }
+    const synthItems = getSynthesisItems();
     const synthHtml = synthItems.length
       ? '<h2 class="section-heading">Executive Synthesis</h2><div class="synthesis-card">' +
           synthItems.map((p) => "<p>" + renderInline(p) + "</p>").join("") +
@@ -1721,6 +1864,22 @@ button { font-family: inherit; }
         "</div>"
       : '<div class="goal-card"><h2>Preparing Research Report…</h2><p class="brand-sub">Chapters will appear here as soon as they are published.</p></div>';
 
+    const coverageItems = [];
+    if (isCompleted) {
+      coverageItems.push(["Pages reviewed", fetchedCount + " full pages fetched"]);
+      coverageItems.push(["Sources cited", String(sources.length)]);
+      coverageItems.push(["Domains", String(domainSet.size)]);
+      if (concepts.length > 0) coverageItems.push(["Concepts verified", String(concepts.length)]);
+      coverageItems.push(["Words", fmtInt(totalWords)]);
+      if (tokensInvested > 0) coverageItems.push(["Tokens invested", fmtInt(tokensInvested)]);
+      if (elapsedTotalMs > 0) coverageItems.push(["Production time", fmtElapsed(elapsedTotalMs)]);
+    }
+    const coverageHtml = coverageItems.length
+      ? '<section class="coverage-card"><h2 class="section-heading coverage-heading"><span>Report Coverage</span></h2><div class="coverage-grid">' +
+          coverageItems.map((it) => '<div class="coverage-item"><div class="coverage-value">' + esc(it[1]) + '</div><div class="coverage-label">' + esc(it[0]) + "</div></div>").join("") +
+        "</div></section>"
+      : "";
+
     return '<section class="hero-card">' +
         '<div class="article-meta"><span class="badge">' + esc(depthLabel) + '</span><span class="badge ' + statusBadgeCls + '">' + esc(statusLabel) + '</span>' + (primaryGoal && primaryGoal.elapsed_ms ? '<span class="badge badge-muted">' + esc(fmtElapsed(primaryGoal.elapsed_ms)) + "</span>" : "") + "</div>" +
         '<h1 class="hero-title">' + esc(state.portal_title || "Deep Research Report") + "</h1>" +
@@ -1736,10 +1895,11 @@ button { font-family: inherit; }
         '<div class="kpi-card"><div class="kpi-label">Chapters</div><div class="kpi-val">' + articles.length + '</div><div class="kpi-sub">' + totalSections + " structured sections</div></div>" +
         '<div class="kpi-card"><div class="kpi-label">Verified Sources</div><div class="kpi-val">' + fetchedCount + '<span style="font-size:0.95rem;color:var(--muted);"> / ' + sources.length + '</span></div><div class="kpi-sub">' + (concepts.length > 0 ? concepts.length + " verified concepts · Full-page evidence fetched" : "Full-page evidence fetched") + "</div></div>" +
         '<div class="kpi-card"><div class="kpi-label">Reading Volume</div><div class="kpi-val">' + totalWords + '</div><div class="kpi-sub">~' + readMins(totalWords) + " min total read time</div></div>" +
-        '<div class="kpi-card"><div class="kpi-label">Plan Progress</div><div class="kpi-val">' + planPct + '%</div><div class="kpi-sub">' + stepsDone + " of " + stepsTotal + ' steps completed</div><div class="mini-bar"><div class="mini-bar-fill" style="width:' + planPct + '%"></div></div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">' + (concepts.length > 0 ? "Verified Concepts" : "Source Domains") + '</div><div class="kpi-val">' + (concepts.length > 0 ? concepts.length : domainSet.size) + '</div><div class="kpi-sub">' + (concepts.length > 0 ? "ground-truth glossary terms" : "unique domains cited") + "</div></div>" +
       "</div>" +
       synthHtml +
-      cardsHtml;
+      cardsHtml +
+      coverageHtml;
   }
 
   function setupScrollspy(headings) {
@@ -1814,6 +1974,7 @@ button { font-family: inherit; }
         activeView = { type: "article", slug: btn.getAttribute("data-go") };
         render();
         if (window.scrollTo) window.scrollTo({ top: 0, behavior: "smooth" });
+        saveViewState(0);
       });
     });
     main.querySelectorAll("[data-nav-view]").forEach((btn) => {
@@ -1821,6 +1982,7 @@ button { font-family: inherit; }
         activeView = { type: btn.getAttribute("data-nav-view") };
         render();
         if (window.scrollTo) window.scrollTo({ top: 0, behavior: "smooth" });
+        saveViewState(0);
       });
     });
     main.querySelectorAll("[data-print-all]").forEach((btn) => {
@@ -1846,6 +2008,7 @@ button { font-family: inherit; }
           activeView = { type: "sources" };
           sourceFilter = "all";
           render();
+          saveViewState();
           target = document.getElementById("src-" + id);
         }
         if (target) {
@@ -1893,6 +2056,14 @@ button { font-family: inherit; }
       priorHtml +
       srcHtml +
     "</article>";
+  }
+
+  function chapterRefsHtml(a) {
+    const citedIds = Array.isArray(a.citations) ? a.citations.map(Number) : [];
+    const artSources = citedIds.map((id) => sourceById.get(id)).filter(Boolean);
+    return artSources.length
+      ? '<section class="refs-section"><h2>Chapter References (' + artSources.length + ")</h2>" + artSources.map((s) => renderSourceItem(s, null)).join("") + "</section>"
+      : "";
   }
 
   function renderMain() {
@@ -2112,11 +2283,8 @@ button { font-family: inherit; }
       ? '<aside class="toc-rail"><div class="toc-rail-title">On This Page</div><ul class="toc-list">' + tocLinksHtml + "</ul></aside>"
       : "";
 
-    const citedIds = Array.isArray(art.citations) ? art.citations.map(Number) : [];
-    const artSources = citedIds.map((id) => sourceById.get(id)).filter(Boolean);
-    const refsHtml = artSources.length
-      ? '<section class="refs-section"><h2>Chapter References (' + artSources.length + ")</h2>" + artSources.map((s) => renderSourceItem(s, null)).join("") + "</section>"
-      : "";
+    const refsHtml = chapterRefsHtml(art);
+    const artSourcesCount = (Array.isArray(art.citations) ? art.citations.map(Number) : []).map((id) => sourceById.get(id)).filter(Boolean).length;
 
     const prevArt = chIdx > 0 ? articles[chIdx - 1] : null;
     const nextArt = chIdx + 1 < articles.length ? articles[chIdx + 1] : null;
@@ -2133,7 +2301,7 @@ button { font-family: inherit; }
         '<div class="article-main">' +
           '<div class="breadcrumbs"><button type="button" class="crumb-link" data-nav-view="overview">Overview</button><span>/</span><span>' + esc(art.category || "Research") + "</span><span>/</span><span>" + chLabel + "</span></div>" +
           '<header class="article-header">' +
-            '<div class="article-meta"><span class="badge">' + esc(art.category || "Research") + '</span><span class="badge badge-muted">Goal #' + (art.goal_id || 1) + '</span><span class="badge badge-muted">~' + wordCount + ' words</span><span class="badge badge-muted">' + readMins(wordCount) + ' min read</span>' + (artSources.length ? '<span class="badge badge-muted">' + artSources.length + " refs</span>" : "") + "</div>" +
+            '<div class="article-meta"><span class="badge">' + esc(art.category || "Research") + '</span><span class="badge badge-muted">Goal #' + (art.goal_id || 1) + '</span><span class="badge badge-muted">~' + wordCount + ' words</span><span class="badge badge-muted">' + readMins(wordCount) + ' min read</span>' + (artSourcesCount ? '<span class="badge badge-muted">' + artSourcesCount + " refs</span>" : "") + "</div>" +
             '<h1 class="article-title">' + esc(art.title) + "</h1>" +
             (art.summary ? '<div class="article-summary"><span class="article-summary-label">Key Takeaway</span>' + renderInline(art.summary) + "</div>" : "") +
           "</header>" +
@@ -2153,22 +2321,44 @@ button { font-family: inherit; }
   function printFullReport() {
     const host = document.getElementById("print-all-container");
     if (!host) { window.print(); return; }
-    let html = '<div class="print-chapter">' + renderOverviewHTML() + "</div>";
+    const title = state.portal_title || "Deep Research Report";
+    const subtitle = state.portal_subtitle || "";
+    const synthItems = getSynthesisItems();
+
+    let html = '<section class="print-cover">' +
+      '<div class="print-cover-kicker">Research Report</div>' +
+      '<h1 class="print-cover-title">' + esc(title) + "</h1>" +
+      (subtitle ? '<p class="print-cover-sub">' + esc(subtitle) + "</p>" : "") +
+      '<div class="print-cover-rule"></div>' +
+      (synthItems.length
+        ? '<div class="print-abstract"><h2>Abstract</h2>' + synthItems.map((p) => "<p>" + renderInline(p) + "</p>").join("") + "</div>"
+        : "") +
+    "</section>";
+
+    html += '<section class="print-toc"><h2 class="print-toc-title">Contents</h2><ol class="print-toc-list">' +
+      articles.map((a, idx) =>
+        '<li><a href="#print-ch-' + esc(a.slug) + '"><span class="print-toc-num">' + pad2(idx + 1) + "</span>" + esc(a.title) + "</a></li>"
+      ).join("") +
+      (concepts.length ? '<li><a href="#print-glossary">Verified Concept Glossary (' + concepts.length + ")</a></li>" : "") +
+      (sources.length ? '<li><a href="#print-references">References (' + sources.length + ")</a></li>" : "") +
+    "</ol></section>";
+
     articles.forEach((a, idx) => {
       const rendered = renderMarkdown(a.markdown || "");
-      html += '<article class="print-chapter">' +
-        '<div class="article-meta"><span class="badge">Chapter ' + pad2(idx + 1) + '</span><span class="badge badge-muted">' + esc(a.category || "Research") + "</span></div>" +
-        '<h1 class="article-title">' + esc(a.title) + "</h1>" +
+      html += '<article class="print-chapter" id="print-ch-' + esc(a.slug) + '">' +
+        '<div class="print-chapter-kicker">Chapter ' + pad2(idx + 1) + (a.category ? " · " + esc(a.category) : "") + "</div>" +
+        '<h1 class="print-chapter-title">' + esc(a.title) + "</h1>" +
         (a.summary ? '<div class="article-summary"><span class="article-summary-label">Key Takeaway</span>' + renderInline(a.summary) + "</div>" : "") +
         '<div class="md-body">' + rendered.html + "</div>" +
         renderBenchmarks(a.benchmarks) +
+        chapterRefsHtml(a) +
       "</article>";
     });
     if (concepts.length) {
-      html += '<section class="print-chapter"><h1>Verified Concept Glossary (' + concepts.length + ")</h1>" + concepts.map(renderConceptCard).join("") + "</section>";
+      html += '<section class="print-chapter print-appendix" id="print-glossary"><div class="print-chapter-kicker">Appendix</div><h1>Verified Concept Glossary (' + concepts.length + ")</h1>" + concepts.map(renderConceptCard).join("") + "</section>";
     }
     if (sources.length) {
-      html += '<section class="print-chapter"><h1>All Verified References</h1>' + sources.map((s) => renderSourceItem(s, null)).join("") + "</section>";
+      html += '<section class="print-chapter print-appendix" id="print-references"><div class="print-chapter-kicker">Appendix</div><h1>References</h1>' + sources.map((s) => renderSourceItem(s, null)).join("") + "</section>";
     }
     host.innerHTML = html;
     document.body.classList.add("print-full-report");
@@ -2228,9 +2418,11 @@ button { font-family: inherit; }
       hideCitePopover();
     }
   });
-  window.addEventListener("scroll", updateReadProgress, { passive: true });
+  window.addEventListener("scroll", () => { updateReadProgress(); scheduleViewSave(); }, { passive: true });
+  window.addEventListener("beforeunload", () => saveViewState());
 
   render();
+  if (pendingRestoreScrollY > 0 && window.scrollTo) window.scrollTo({ top: pendingRestoreScrollY });
 })();
 </script>
 </body>

@@ -216,8 +216,9 @@ function runPortal(stateObj, opts = {}) {
   const doc = new MockDoc(stateObj);
   const winListeners = {};
   let printed = 0;
-  const storage = new Map();
+  const storage = opts.storage || new Map();
   const postedMessages = [];
+  const scrollCalls = [];
   const sandbox = {
     document: doc,
     window: {
@@ -226,7 +227,7 @@ function runPortal(stateObj, opts = {}) {
       scrollY: 0,
       location: opts.location || { pathname: "/", origin: "http://127.0.0.1:7860" },
       parent: opts.hasParent ? { postMessage(msg, origin) { postedMessages.push({ msg, origin }); } } : null,
-      scrollTo() {},
+      scrollTo(...args) { scrollCalls.push(args); },
       print() { printed++; },
       addEventListener(ev, fn) { (winListeners[ev] ||= []).push(fn); },
       removeEventListener() {},
@@ -258,6 +259,8 @@ function runPortal(stateObj, opts = {}) {
     printAll: doc.getElementById("print-all-container"),
     getPrinted: () => printed,
     postedMessages,
+    scrollCalls,
+    storage,
   };
 }
 
@@ -334,6 +337,13 @@ test("multi-article portal opens Executive Overview, renders KPI & chapter cards
   assert.ok(main.innerHTML.includes("CHAPTER 01"));
   assert.ok(main.innerHTML.includes("CHAPTER 02"));
   assert.ok(main.innerHTML.includes("1<span style=\"font-size:0.95rem;color:var(--muted);\"> / 2</span>"));
+  // Plan progress is gone; the 4th KPI is content-based and the completed
+  // report closes with a coverage strip (no token stat without token data).
+  assert.ok(!main.innerHTML.includes("Plan Progress"));
+  assert.ok(main.innerHTML.includes("Source Domains"));
+  assert.ok(main.innerHTML.includes("Report Coverage"));
+  assert.ok(main.innerHTML.includes("Pages reviewed"));
+  assert.ok(!main.innerHTML.includes("Tokens invested"));
 
   // Navigate to Chapter 1 from sidebar
   const ch1Btn = nav.querySelector('[data-nav-article="foundations"]');
@@ -373,6 +383,13 @@ test("multi-article portal opens Executive Overview, renders KPI & chapter cards
   const printHost = doc.getElementById("print-all-container");
   assert.ok(printHost.innerHTML.includes("Architecture &amp; Token Processing"));
   assert.ok(printHost.innerHTML.includes("Failure Modes &amp; Recovery"));
+  // Academic print: cover + abstract + contents, per-chapter references,
+  // and no research-process chrome (plan/methodology) in the output.
+  assert.ok(printHost.innerHTML.includes("Contents"));
+  assert.ok(printHost.innerHTML.includes("Abstract"));
+  assert.ok(printHost.innerHTML.includes("Chapter References (2)"));
+  assert.ok(!printHost.innerHTML.includes("Plan Progress"));
+  assert.ok(!printHost.innerHTML.includes("Methodology"));
 });
 
 test("single-article portal lands directly on that chapter and search filters sidebar", () => {
@@ -513,4 +530,38 @@ test("verified concepts glossary view filters cards, includes PDF appendix, and 
   const printHost = doc.getElementById("print-all-container");
   assert.ok(printHost.innerHTML.includes("Verified Concept Glossary (2)"));
   assert.ok(printHost.innerHTML.includes("Flux.2"));
+});
+
+test("completed report coverage shows token investment only when token data exists", () => {
+  const withTokens = {
+    ...sampleState,
+    goals: [{ ...sampleState.goals[0], prompt_tokens: 12000, completion_tokens: 3000 }],
+  };
+  const { main } = runPortal(withTokens);
+  assert.ok(main.innerHTML.includes("Tokens invested"));
+  assert.ok(main.innerHTML.includes("15,000"));
+});
+
+test("reading position persists across reloads and restores view and scroll", () => {
+  const location = { pathname: "/api/artifacts/chat-model/2026-12-11_00-00-00/", origin: "http://127.0.0.1:7860" };
+  const shared = new Map();
+  const first = runPortal(sampleState, { location, storage: shared });
+  const ch1 = first.nav.querySelector('[data-nav-article="foundations"]');
+  assert.ok(ch1);
+  ch1.dispatch("click");
+  const saved = JSON.parse(shared.get("deep_research_view:" + location.pathname));
+  assert.equal(saved.type, "article");
+  assert.equal(saved.slug, "foundations");
+
+  // A reload (e.g. after the researcher publishes a chapter) lands back on
+  // the chapter the user was reading instead of the overview index.
+  const second = runPortal(sampleState, { location, storage: shared });
+  assert.ok(second.main.innerHTML.includes("Chapter 01 of 02"));
+
+  // Scroll position is restored on load.
+  const scrolled = new Map();
+  scrolled.set("deep_research_view:/", JSON.stringify({ type: "article", slug: "foundations", scrollY: 420 }));
+  const third = runPortal(sampleState, { storage: scrolled });
+  assert.ok(third.main.innerHTML.includes("Chapter 01 of 02"));
+  assert.ok(third.scrollCalls.some((args) => args[0] && args[0].top === 420));
 });

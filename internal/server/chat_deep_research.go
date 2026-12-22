@@ -677,6 +677,8 @@ type researchGoal struct {
 	AuditPasses         int                 `json:"audit_passes,omitempty"`
 	AuditNote           string              `json:"audit_note,omitempty"`
 	ElapsedMs           int64               `json:"elapsed_ms,omitempty"`
+	PromptTokens        int                 `json:"prompt_tokens,omitempty"`
+	CompletionTokens    int                 `json:"completion_tokens,omitempty"`
 	CreatedAt           string              `json:"created_at"`
 	CompletedAt         string              `json:"completed_at,omitempty"`
 }
@@ -1011,7 +1013,7 @@ func deepResearchToolDefinitions() []any {
 						"category": map[string]any{"type": "string", "description": "Concise chapter category badge (e.g. Foundations, Architecture, Comparison, Cookbook, Pitfalls)"},
 						"title":    map[string]any{"type": "string", "description": "Specific, informative chapter headline"},
 						"summary":  map[string]any{"type": "string", "description": "2-3 sentence conclusion-first executive takeaway shown at the top of the chapter and in the Overview grid (state concrete conclusions, never meta-text like 'This article covers...')"},
-						"markdown": map[string]any{"type": "string", "description": "Structured Markdown body with scannable ##/### headings, focused 3-5 sentence paragraphs, Markdown comparison tables, worked code/examples, callout blocks (> [!IMPORTANT], > [!TIP], > [!WARNING], > [!NOTE]), and [1], [2] citations."},
+						"markdown": map[string]any{"type": "string", "description": "Structured Markdown body with scannable ##/### headings, focused 3-5 sentence paragraphs, Markdown comparison tables, worked code/examples, callout blocks (> [!IMPORTANT], > [!TIP], > [!WARNING], > [!CAUTION], > [!NOTE]), and [1], [2] citations."},
 						"citations": map[string]any{
 							"type":        "array",
 							"description": "Optional explicit array of Source Ledger integer IDs referenced by this article",
@@ -1403,7 +1405,7 @@ RULES:
 - EPISTEMIC PRIORITY #1: Primary evidence overrides pretraining memory. NEVER conceive, define, or assume unfamiliar/user-named concepts without investigating them FIRST via 'web_search' + 'web_fetch' (or 'exec').
 - Use native structured tool calls ONLY (never write tool calls as prose, code blocks, or raw XML/reasoning tags).
 - Scout key concepts with 'web_search' + 'web_fetch', store verified definitions via 'research_save_concept' (requires fetched source_ids), and consult 'research_lookup' / 'research_read_source' before drafting or refining plans. Cite ONLY valid Source Ledger [N] IDs.
-- Publish or update ONE article at a time: create a 400-600 word foundation with 'research_publish_article' (reuse exact slug to update existing), then expand/edit with 'research_append_section' / 'research_edit_section' (use ##/### sections, concise conclusion-first summaries, Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING] callouts; avoid redundancy across chapters; match the Research Goal language).
+- Publish or update ONE article at a time: create a 400-600 word foundation with 'research_publish_article' (reuse exact slug to update existing), then expand/edit with 'research_append_section' / 'research_edit_section' (use ##/### sections, concise conclusion-first summaries, Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING]/[!CAUTION] callouts; avoid redundancy across chapters; match the Research Goal language).
 - Handle pending user directives ('user-*') strictly ONE BY ONE in order using existing sources/articles first without unnecessary extra web searches, and mark each completed directive 'done' in 'research_plan'.
 - Run 'finish_research' before giving your final chat summary.`,
 		goalID, goalSpec, strings.ToUpper(profile.Level),
@@ -1607,7 +1609,7 @@ MANDATORY RESEARCH PROTOCOL:
      3) Expand 1–3x via 'research_append_section' (~350–500 words each).
      4) Refine sections surgically via 'research_edit_section'.
    - Keep working notes in 'notes/*.md' ('write_file'/'append_to_file'/'patch_file'; avoid 'replace_in_file' on large files). Do NOT hand-write 'index.html'.
-   - **Editorial Organization & Visual Hierarchy**: Order chapters cleanly without overlap (Foundations -> Mechanisms/Matrices/Examples -> Pitfalls & Playbook); write conclusion-first 'summary' fields; use '##'/'###' subsections, concise paragraphs, comparison tables, and '> [!IMPORTANT]' / '> [!TIP]' / '> [!WARNING]' / '> [!NOTE]' callouts in the Goal's language.
+   - **Editorial Organization & Visual Hierarchy**: Order chapters cleanly without overlap (Foundations -> Mechanisms/Matrices/Examples -> Pitfalls & Playbook); write conclusion-first 'summary' fields; use '##'/'###' subsections, concise paragraphs, comparison tables, and '> [!IMPORTANT]' / '> [!TIP]' / '> [!WARNING]' / '> [!CAUTION]' / '> [!NOTE]' callouts in the Goal's language.
 
 5. **100%% Completion Gate ('finish_research')**:
    - Never stop early without 'finish_research'. Deterministic gates + Domain-Aware Auditor verify 100%% coverage; fix any gaps ('research_edit_section', 'research_append_section', 'web_fetch', etc.) and re-call 'finish_research', then write a crisp chat summary.
@@ -1897,7 +1899,23 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	}
 
 	accComp := 0
+	accPrompt := 0
 	var accEvalNS int64
+	baseGoalPromptTokens, baseGoalCompletionTokens := 0, 0
+	if g := activeGoal(); g != nil {
+		baseGoalPromptTokens = g.PromptTokens
+		baseGoalCompletionTokens = g.CompletionTokens
+	}
+	stampGoalTokens := func() {
+		if g := activeGoal(); g != nil {
+			g.PromptTokens = baseGoalPromptTokens + accPrompt
+			g.CompletionTokens = baseGoalCompletionTokens + accComp
+		}
+	}
+	defer func() {
+		stampGoalTokens()
+		_ = saveResearchState(artifactDir, state)
+	}()
 	researchCompleted := false
 	consecutiveNoToolRounds := 0
 	consecutiveStreamStalls := 0
@@ -2438,28 +2456,35 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 		msgs = append(msgs, historyAssistant)
 		accComp += last.EvalCount
+		accPrompt += last.PromptEvalCount
 		accEvalNS += last.EvalDuration
+		stampGoalTokens()
 
 		if len(assistant.ToolCalls) == 0 {
 			if researchCompleted {
 				emptyFinal := strings.TrimSpace(assistant.Content) == "" && strings.TrimSpace(assistant.Thinking) == ""
 				if emptyFinal {
 					accComp -= last.EvalCount
+					accPrompt -= last.PromptEvalCount
 					accEvalNS -= last.EvalDuration
 					if accComp < 0 {
 						accComp = 0
 					}
+					if accPrompt < 0 {
+						accPrompt = 0
+					}
 					if accEvalNS < 0 {
 						accEvalNS = 0
 					}
+					stampGoalTokens()
 				} else {
 					s.recordModelUsage(body.Model, accComp, accEvalNS, last.PromptEvalCount, time.Now())
 				}
 				send("done", map[string]any{
 					"elapsed_ms":         time.Since(startedAt).Milliseconds(),
-					"prompt_tokens":      last.PromptEvalCount,
+					"prompt_tokens":      accPrompt,
 					"completion_tokens":  accComp,
-					"total_tokens":       last.PromptEvalCount + accComp,
+					"total_tokens":       accPrompt + accComp,
 					"prompt_duration_ns": last.PromptEvalDuration,
 					"eval_duration_ns":   accEvalNS,
 					"total_duration_ns":  last.TotalDuration,
@@ -2541,6 +2566,7 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 				if g := activeGoal(); g != nil {
 					g.ElapsedMs = goalElapsedMs()
 				}
+				stampGoalTokens()
 			}
 
 			var out string

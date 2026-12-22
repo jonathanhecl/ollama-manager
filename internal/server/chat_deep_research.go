@@ -1432,7 +1432,7 @@ RULES:
 - EPISTEMIC PRIORITY #1: Primary evidence overrides pretraining memory. NEVER conceive, define, or assume unfamiliar/user-named concepts without investigating them FIRST via 'web_search' + 'web_fetch' (or 'exec').
 - Use native structured tool calls ONLY (never write tool calls as prose, code blocks, or raw XML/reasoning tags).
 - Scout key concepts with 'web_search' + 'web_fetch', store verified definitions via 'research_save_concept' (requires fetched source_ids), and consult 'research_lookup' / 'research_read_source' before drafting or refining plans. Cite ONLY valid Source Ledger [N] IDs.
-- PHASED PLANNING (mandatory order): 1) OUTLINE first ('research_plan' + 'brief' skeleton of chapters/points/evidence needed, prefix 'Outline:'); 2) EXPLORE topic by topic ('Explore:' — resources visited scale with DEPTH); 3) DRAFT living chapters as you explore ('Draft:'); 4) REVIEW all drafts + concepts ('Review:' — mandatory: gaps/duplicates/thin sections/order, decide the final structure); 5) ASSEMBLE fixes + consolidation, then finish ('Assemble:'). Never mark later-phase steps done before earlier phases complete.
+- PHASED PLANNING (mandatory order): 1) OUTLINE first ('research_plan' + 'brief' skeleton of chapters/points/evidence needed, prefix 'Outline:'); 2) EXPLORE topic by topic ('Explore:' — resources visited scale with DEPTH); 3) DRAFT living chapters as you explore ('Draft:'); 4) REVIEW all drafts + concepts ('Review:' — mandatory: gaps/duplicates/thin sections/order, decide the final structure); 5) ASSEMBLE fixes + consolidation, then finish ('Assemble:'). Never mark later-phase steps done before earlier phases complete, and never mark a step done while its notes say pending (the server downgrades it). After an auditor rejection the server opens an 'Audit fix' step scoped to the listed defects — fix only those and re-call finish_research promptly.
 - Publish or update ONE article at a time: create a 400-600 word foundation with 'research_publish_article' (reuse exact slug to update existing), then expand/edit with 'research_append_section' / 'research_edit_section' (use ##/### sections, fully developed sections (multiple paragraphs of analysis per ## section, with evidence, examples and [N] citations — never a few lead-in lines per section), Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING]/[!CAUTION] callouts; avoid redundancy across chapters; match the Research Goal language).
 - Handle pending user directives ('user-*') strictly ONE BY ONE in order using existing sources/articles first without unnecessary extra web searches, and mark each completed directive 'done' in 'research_plan'.
 - Run 'finish_research' before giving your final chat summary.`,
@@ -1620,6 +1620,7 @@ MANDATORY RESEARCH PROTOCOL:
    - **Phase 3 — DRAFT**: grow the living draft chapter by chapter as each topic gets explored (protocol 4 cadence); do NOT wait for all exploration to finish before writing.
    - **Phase 4 — REVIEW (mandatory, never skip)**: once every outline chapter exists as a draft, STOP exploring and re-read ALL articles plus the saved concepts ('research_get_article' / 'research_lookup'). Audit coverage against the outline and the goal: missing points, duplicates, thin sections, wrong ordering, stale claims. Decide the FINAL structure now that concepts and evidence are known (merge/split/rename/reorder chapters) and record the fixes as plan steps; update or 'replace: true' as fetched facts reshape scope (sub-goal kinds: research | experiment | verify | write).
    - **Phase 5 — ASSEMBLE**: apply the review fixes plus the consolidation pass, then call 'finish_research'.
+   - **Honest check-offs**: never mark a step 'done' while its notes describe pending work ('Pendiente:', 'pending:'). The server downgrades such steps back to pending and the finish gate rejects done steps whose notes say the work is unfinished — do the work first, then tick it. After an auditor rejection the server opens an 'Audit fix' step scoped to the listed defects only — fix those defects, do not start new exploration or open-ended polish, and re-call finish_research promptly.
    - If mid-exploration evidence reshapes the scope (new subtopics or dead ends), run a mini re-outline first — update 'brief' and the phase steps via 'research_plan' — before exploring further.
    - **ORDERED USER DIRECTIVES RULE (HIGHEST PRIORITY)**: When pending 'user-dN' steps exist, pause older unrelated steps and execute them **STRICTLY ONE BY ONE IN ORDER** (start with the single 'in_progress' 'user-dN'). Check 'research_lookup'/'research_read_source'/'research_get_article' first instead of extra web searches; edit pages in place and mark that exact 'user-dN' step 'done' before advancing.
 
@@ -1742,6 +1743,15 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		}
 		send("error", map[string]any{"error": fmt.Sprintf("save research state: %v", err)})
 		return
+	}
+	// Honest check-offs sweep on (re)start: steps a previous run ticked
+	// done while their notes still describe pending work are reopened so
+	// the plan view tells the truth from minute zero.
+	if len(state.Goals) > 0 {
+		if n := downgradePendingNotesSteps(&state.Goals[len(state.Goals)-1]); n > 0 {
+			log.Printf("[deep-research] reopened %d step(s) ticked done with pending notes", n)
+			_ = saveResearchState(artifactDir, state)
+		}
 	}
 	// Publish the living-draft portal shell immediately: the web exists from
 	// minute zero (plan view) and is refreshed on every plan/publish update,
@@ -1967,6 +1977,8 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 	consecutiveToolParseErrors := 0
 	consecutiveWebOnlyRounds := 0
 	roundsSinceProgress := 0
+	auditFixPending := false
+	auditFixRounds := 0
 	stallToolCounts := make(map[string]int)
 	stallRecoveryLevel := 0
 	suppressReadWebToolsThisRound := false
@@ -2862,9 +2874,20 @@ func (s *Server) runDeepResearchLoop(ctx context.Context, sink chatSink, body ch
 		steeredMsg, hadLiveSteering := drainLiveSteering(round + 1)
 
 		if auditRejectedThisRound && !researchCompleted {
+			auditFixPending = true
+			auditFixRounds = 0
 			msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "audit_feedback", lastFailureNote)
 			if hadLiveSteering {
 				msgs = append(msgs, steeredMsg)
+			}
+		} else if auditFixPending && !researchCompleted {
+			auditFixRounds++
+			if auditFixRounds >= 12 {
+				auditFixRounds = 0
+				msgs = buildDeepResearchCheckpointMessages(activeSysPrompt, anchorGoalPrompt, artifactDir, state, activeGoal(), profile, round+1, "audit_feedback", "AUDIT-FIX BUDGET EXHAUSTED: you have spent 12 rounds fixing auditor defects without calling 'finish_research'. Stop polishing beyond the listed defects and call 'finish_research' NOW with your current state; the auditor will judge what exists.")
+				if hadLiveSteering {
+					msgs = append(msgs, steeredMsg)
+				}
 			}
 		} else if roundsSinceProgress >= deepResearchMaxStallRounds {
 			doneSteps, totalSteps := countResearchStepProgress(activeGoal())
@@ -3224,6 +3247,27 @@ func inferResearchPhase(goal *researchGoal, st *researchState, completed bool) s
 	if goal == nil || len(goal.Steps) == 0 {
 		return "planning"
 	}
+	// After an auditor rejection with every step closed, the model is fixing
+	// auditor defects — surface that honestly instead of "publishing".
+	if goal.AuditPasses > 0 {
+		allClosed := true
+		for _, step := range goal.Steps {
+			if step.Status == "pending" || step.Status == "in_progress" {
+				allClosed = false
+				break
+			}
+		}
+		if allClosed {
+			return "auditing"
+		}
+	}
+	// The server-opened audit-fix step is in_progress while the model fixes
+	// auditor defects — that is auditing, not publishing.
+	for _, step := range goal.Steps {
+		if step.Status == "in_progress" && strings.HasPrefix(step.ID, "auditfix-") {
+			return "auditing"
+		}
+	}
 	hasGoalArticles := false
 	for _, a := range st.Articles {
 		if a.GoalID == goal.ID {
@@ -3361,6 +3405,7 @@ func (s *Server) runDeepResearchTool(
 			prevTiming[st.ID] = st
 		}
 		prevOrder := append([]researchStep(nil), activeGoal.Steps...)
+		var downgradedPending []string
 		replace, _ := m["replace"].(bool)
 		if replace {
 			activeGoal.Steps = nil
@@ -3421,6 +3466,11 @@ func (s *Server) runDeepResearchTool(
 					activeGoal.Steps[existingIdx].Notes = notes
 				}
 				applyStepTiming(&activeGoal.Steps[existingIdx])
+				if activeGoal.Steps[existingIdx].Status == "done" && researchStepNotesSayPending(activeGoal.Steps[existingIdx].Notes) {
+					activeGoal.Steps[existingIdx].Status = "pending"
+					activeGoal.Steps[existingIdx].CompletedAt = ""
+					downgradedPending = append(downgradedPending, title)
+				}
 			} else {
 				newStep := researchStep{
 					ID:     id,
@@ -3435,6 +3485,11 @@ func (s *Server) runDeepResearchTool(
 					newStep.ElapsedMs = prev.ElapsedMs
 				}
 				applyStepTiming(&newStep)
+				if newStep.Status == "done" && researchStepNotesSayPending(newStep.Notes) {
+					newStep.Status = "pending"
+					newStep.CompletedAt = ""
+					downgradedPending = append(downgradedPending, title)
+				}
 				byID[id] = len(activeGoal.Steps)
 				activeGoal.Steps = append(activeGoal.Steps, newStep)
 			}
@@ -3479,7 +3534,11 @@ func (s *Server) runDeepResearchTool(
 			return "", false, false, false, err
 		}
 		emitArtifactPreviewUpdate(sink, ts, state, artifactLoaded)
-		return formatResearchChecklist(activeGoal, state), false, true, false, nil
+		checklist := formatResearchChecklist(activeGoal, state)
+		if len(downgradedPending) > 0 {
+			checklist += fmt.Sprintf("\n\nNOTE: step(s) submitted as done whose notes describe pending work were kept pending (finish the work, update the notes, then mark done): %s", strings.Join(downgradedPending, "; "))
+		}
+		return checklist, false, true, false, nil
 
 	case "research_publish_article":
 		if activeGoal == nil {
@@ -3921,7 +3980,11 @@ func (s *Server) runDeepResearchTool(
 				if activeGoal.AuditNote == "" {
 					activeGoal.AuditNote = strings.Join(verdict.Missing, "; ")
 				}
+				ensureAuditFixStep(activeGoal, profile.MaxAuditRejections)
+				downgradePendingNotesSteps(activeGoal)
 				_ = saveResearchState(artifactDir, state)
+				_ = writeResearchPortalAndMeta(artifactDir, state)
+				emitArtifactPreviewUpdate(sink, ts, state, artifactLoaded)
 
 				var msg strings.Builder
 				fmt.Fprintf(&msg, "AUDIT REJECTED (pass %d/%d, depth=%s, estimated coverage: %d%%).\n",
@@ -3933,7 +3996,7 @@ func (s *Server) runDeepResearchTool(
 				for _, gap := range verdict.Missing {
 					fmt.Fprintf(&msg, "- %s\n", gap)
 				}
-				msg.WriteString("Address every missing requirement (update 'research_plan', 'web_fetch' any needed sources, expand articles via 'research_append_section' or publish new articles), and call 'finish_research' again.")
+				msg.WriteString("Fix ONLY the defects listed above (the server opened an 'Audit fix' plan step scoped to them; update 'research_plan' if needed, 'web_fetch' any needed sources, expand articles via 'research_append_section' or publish new articles). Do not start new exploration or unrelated polish. Then call 'finish_research' again promptly.")
 				return msg.String(), false, true, true, nil
 			} else if verdict.Verdict != "" {
 				activeGoal.AuditNote = verdict.Verdict
@@ -3943,6 +4006,7 @@ func (s *Server) runDeepResearchTool(
 		activeGoal.Status = "completed"
 		activeGoal.Summary = summary
 		activeGoal.CompletedAt = time.Now().UTC().Format(time.RFC3339)
+		completeAuditFixSteps(activeGoal)
 		if err := saveResearchState(artifactDir, state); err != nil {
 			return "", false, false, false, err
 		}
@@ -4184,6 +4248,82 @@ func buildResearchProgressPayload(goal *researchGoal, state *researchState, prof
 	}
 }
 
+// ensureAuditFixStep opens (or refreshes) the visible plan step for the
+// current auditor-rejection pass, scoped to the listed defects. Auditor
+// defect-fixing used to be invisible in the plan (all steps already done),
+// which let the model polish indefinitely without a tracked scope.
+func ensureAuditFixStep(goal *researchGoal, maxPasses int) {
+	if goal == nil {
+		return
+	}
+	id := fmt.Sprintf("auditfix-%d", goal.AuditPasses)
+	title := fmt.Sprintf("Audit fix (pass %d/%d): address auditor defects", goal.AuditPasses, maxPasses)
+	notes := truncateRunes(strings.TrimSpace(goal.AuditNote), 240)
+	for i := range goal.Steps {
+		if goal.Steps[i].ID == id {
+			goal.Steps[i].Title = title
+			goal.Steps[i].Kind = "verify"
+			goal.Steps[i].Status = "in_progress"
+			goal.Steps[i].Notes = notes
+			goal.Steps[i].CompletedAt = ""
+			return
+		}
+	}
+	goal.Steps = append(goal.Steps, researchStep{ID: id, Title: title, Kind: "verify", Status: "in_progress", Notes: notes})
+}
+
+// completeAuditFixSteps ticks every server-opened audit-fix step done once
+// finish_research is finally accepted.
+func completeAuditFixSteps(goal *researchGoal) {
+	if goal == nil {
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	for i := range goal.Steps {
+		if strings.HasPrefix(goal.Steps[i].ID, "auditfix-") {
+			goal.Steps[i].Status = "done"
+			if goal.Steps[i].CompletedAt == "" {
+				goal.Steps[i].CompletedAt = now
+			}
+		}
+	}
+}
+
+// downgradePendingNotesSteps reopens done steps whose notes still describe
+// pending work. Returns how many steps were reopened.
+func downgradePendingNotesSteps(goal *researchGoal) int {
+	if goal == nil {
+		return 0
+	}
+	n := 0
+	for i := range goal.Steps {
+		if goal.Steps[i].Status == "done" && researchStepNotesSayPending(goal.Steps[i].Notes) {
+			goal.Steps[i].Status = "pending"
+			goal.Steps[i].CompletedAt = ""
+			n++
+		}
+	}
+	return n
+}
+
+// researchStepNotesSayPending reports notes that describe unfinished work
+// despite the step being submitted as done (e.g. "Pendiente: capítulo
+// maestro"). The plan is self-reported by the model; this keeps the
+// checklist (and the finish gate) honest.
+func researchStepNotesSayPending(notes string) bool {
+	lower := strings.ToLower(notes)
+	for _, marker := range []string{
+		"pendiente", "pending", "not yet", "por hacer",
+		"todavía falta", "aún falta", "aun falta", "falta completar",
+		"sin completar", "not completed", "still missing", "still to do",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func validateDeepResearchGate(state *researchState, goal *researchGoal, profile deepResearchProfile) string {
 	minSteps, minArticles, minEvidence, isRevision := effectiveDeepResearchGateLimits(state, goal, profile)
 	touched := goalTouchedArticleSet(goal)
@@ -4194,10 +4334,18 @@ func validateDeepResearchGate(state *researchState, goal *researchGoal, profile 
 			profile.Level, minSteps, len(goal.Steps)))
 	}
 	for _, st := range goal.Steps {
+		if strings.HasPrefix(st.ID, "auditfix-") {
+			// Server-owned audit-fix steps never block the gate: an auditor
+			// rejection opens them and an accepted finish_research closes
+			// them (see completeAuditFixSteps).
+			continue
+		}
 		if st.Status == "pending" || st.Status == "in_progress" {
 			problems = append(problems, fmt.Sprintf("- Step %q (%s) is still %q; complete it and mark 'done' (or 'blocked' with notes).", st.Title, st.ID, st.Status))
 		} else if st.Status == "blocked" && strings.TrimSpace(st.Notes) == "" {
 			problems = append(problems, fmt.Sprintf("- Blocked step %q (%s) must explain why in 'notes'.", st.Title, st.ID))
+		} else if st.Status == "done" && researchStepNotesSayPending(st.Notes) {
+			problems = append(problems, fmt.Sprintf("- Step %q (%s) is marked done but its notes say the work is still pending (%q); finish the work, update the notes, and mark done again.", st.Title, st.ID, truncateRunes(st.Notes, 120)))
 		}
 	}
 
@@ -5352,7 +5500,7 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 	case "premature_stop":
 		sb.WriteString("DIRECTIVE: You stopped without calling a tool or passing 'finish_research'. Do NOT write a final reply yet. Call ONE tool NOW (use 'research_read_source' to pull source details, publish one compact article foundation with 'research_publish_article', expand a [TOO SHORT] article via 'research_append_section', or call 'finish_research' if all requirements are met).")
 	case "audit_feedback":
-		sb.WriteString("DIRECTIVE: Address the ACTIVE AUDITOR FEEDBACK above using tools ('research_read_source', 'web_fetch', 'research_append_section', 'research_publish_article', 'research_plan'), then call 'finish_research' again.")
+		sb.WriteString("DIRECTIVE: Address ONLY the defects in the ACTIVE AUDITOR FEEDBACK above (the server opened an 'Audit fix' plan step scoped to them) using tools ('research_read_source', 'web_fetch', 'research_append_section', 'research_publish_article', 'research_plan') — no new exploration or unrelated polish — then call 'finish_research' again promptly.")
 	case "stall_recovery":
 		sb.WriteString("DIRECTIVE: Auto-recovery after consecutive rounds without advancing the plan, verified concepts, or articles. DO NOT repeat read-only lookups or redundant web searches. Check LAST ISSUE above and immediately execute ONE concrete state-advancing tool call: save a verified concept ('research_save_concept'), update/close completed steps ('research_plan'), publish or expand an article ('research_publish_article' / 'research_append_section' / 'research_edit_section'), or call 'finish_research' if all requirements are met.")
 	case "stream_stall":

@@ -1228,6 +1228,41 @@ button { font-family: inherit; }
 .concept-card { transition: border-color 0.15s ease; }
 .concept-card:hover { border-color: var(--border-strong); }
 .concept-title { letter-spacing: -0.015em; }
+.concept-card--highlight { border-color: var(--accent) !important; box-shadow: 0 0 0 2px var(--accent-soft); }
+
+.concept-map-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px 20px 14px;
+  margin-bottom: 22px;
+}
+.concept-map-title { font-size: 1.05rem; margin: 0 0 4px; letter-spacing: -0.015em; }
+.concept-map-sub { color: var(--muted); font-size: 0.85rem; margin: 0 0 10px; }
+.concept-map-svg { width: 100%; height: auto; display: block; }
+.concept-map-node { cursor: pointer; outline: none; }
+.concept-map-node circle { fill: var(--surface); stroke: var(--accent); stroke-width: 1.6; }
+.concept-map-node:hover circle, .concept-map-node:focus circle { stroke-width: 2.6; }
+.concept-map-node--hub circle { fill: var(--accent); }
+.concept-map-node text { fill: var(--text); font-size: 12.5px; font-weight: 600; pointer-events: none; }
+.concept-map-node--hub text { fill: #ffffff; }
+.concept-map-edge { stroke-width: 1.6; }
+.concept-map-edge-mention { stroke: var(--accent); }
+.concept-map-edge-shared { stroke: var(--muted); stroke-dasharray: 5 4; }
+.concept-map-edge-category { stroke: var(--border-strong); stroke-dasharray: 2 4; }
+.concept-map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  margin-top: 6px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.legend-line { display: inline-block; width: 26px; border-top: 2px solid var(--accent); vertical-align: middle; margin-right: 6px; }
+.legend-line-shared { border-top-style: dashed; border-top-color: var(--muted); }
+.legend-line-category { border-top-style: dotted; border-top-color: var(--border-strong); }
 
 .print-all-container { display: none; }
 .print-chapter { margin-bottom: 28px; padding-bottom: 24px; }
@@ -1288,7 +1323,7 @@ button { font-family: inherit; }
     --code-bg: #f6f6f3;
     --shadow: none;
   }
-  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .code-head, .read-progress, .cite-popover, .hero-actions, .filter-tabs, .concept-export-bar, .toc-box, .toc-rail, .breadcrumbs, .kpi-grid, .mini-bar, .backlink-btn, .ref-backlinks, .h-anchor, .concepts-toolbar, .concepts-jump, .concepts-count { display: none !important; }
+  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .code-head, .read-progress, .cite-popover, .hero-actions, .filter-tabs, .concept-export-bar, .toc-box, .toc-rail, .breadcrumbs, .kpi-grid, .mini-bar, .backlink-btn, .ref-backlinks, .h-anchor, .concepts-toolbar, .concepts-jump, .concepts-count, .concept-map-card { display: none !important; }
   .app-shell { display: block !important; }
   .main-content { max-width: 100%; padding: 0; }
   html, body { background: #fff !important; color: #111 !important; }
@@ -2158,8 +2193,97 @@ button { font-family: inherit; }
     return countHtml + jumpHtml + groupsHtml;
   }
 
+  function conceptMapEdges(list) {
+    const edges = [];
+    const textOf = (c) => ((c.definition || "") + " " + (Array.isArray(c.facts) ? c.facts.join(" ") : "") + " " + (Array.isArray(c.distinctions) ? c.distinctions.join(" ") : "") + " " + (c.corrected_prior || "")).toLowerCase();
+    const namesOf = (c) => [c.term || ""].concat(Array.isArray(c.aliases) ? c.aliases : []).filter(Boolean);
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const a = list[i];
+        const b = list[j];
+        let kind = "";
+        const bText = textOf(b);
+        const aText = textOf(a);
+        const mentions = namesOf(a).some((n) => n && bText.indexOf(String(n).toLowerCase()) !== -1) || namesOf(b).some((n) => n && aText.indexOf(String(n).toLowerCase()) !== -1);
+        if (mentions) {
+          kind = "mention";
+        } else {
+          const aSrc = Array.isArray(a.source_ids) ? a.source_ids.map(Number) : [];
+          const bSrc = Array.isArray(b.source_ids) ? b.source_ids.map(Number) : [];
+          if (aSrc.some((n) => bSrc.indexOf(n) !== -1)) {
+            kind = "shared";
+          } else if (a.category && b.category && String(a.category).trim().toLowerCase() === String(b.category).trim().toLowerCase()) {
+            kind = "category";
+          }
+        }
+        if (kind) edges.push({ i: i, j: j, kind: kind });
+      }
+    }
+    return edges;
+  }
+
+  function renderConceptMap(list) {
+    if (!list || list.length < 2) return "";
+    const sorted = sortedConcepts(list);
+    const edges = conceptMapEdges(sorted);
+    const degree = sorted.map(() => 0);
+    edges.forEach((e) => { degree[e.i]++; degree[e.j]++; });
+    let hub = 0;
+    for (let i = 1; i < sorted.length; i++) if (degree[i] > degree[hub]) hub = i;
+    const W = 720;
+    const H = 460;
+    const CX = 360;
+    const CY = 224;
+    const R = 158;
+    const pos = sorted.map((c, i) => {
+      if (i === hub) return { x: CX, y: CY };
+      const others = sorted.length - 1;
+      const k = i > hub ? i - 1 : i;
+      const ang = (2 * Math.PI * k) / Math.max(others, 1) - Math.PI / 2;
+      return { x: Math.round(CX + R * Math.cos(ang)), y: Math.round(CY + R * Math.sin(ang) * 0.92) };
+    });
+    const edgeHtml = edges.map((e) => {
+      const p = pos[e.i];
+      const q = pos[e.j];
+      return '<line class="concept-map-edge concept-map-edge-' + e.kind + '" x1="' + p.x + '" y1="' + p.y + '" x2="' + q.x + '" y2="' + q.y + '"/>';
+    }).join("");
+    const nodeHtml = sorted.map((c, i) => {
+      const p = pos[i];
+      const isHub = i === hub;
+      const r = isHub ? 36 : 25;
+      const termStr = String(c.term || "");
+      const label = termStr.length > 18 ? termStr.slice(0, 17) + "…" : termStr;
+      const ty = isHub ? p.y + 4 : (p.y < CY ? p.y - r - 9 : p.y + r + 16);
+      return '<g class="concept-map-node' + (isHub ? " concept-map-node--hub" : "") + '" data-concept-node="' + esc(termStr) + '" tabindex="0" role="button" aria-label="Jump to ' + esc(termStr) + '">' +
+        '<circle cx="' + p.x + '" cy="' + p.y + '" r="' + r + '"/>' +
+        '<text x="' + p.x + '" y="' + ty + '" text-anchor="middle">' + esc(label) + "</text></g>";
+    }).join("");
+    const legendHtml = '<div class="concept-map-legend">' +
+      '<span><span class="legend-line"></span>Mentioned in another concept</span>' +
+      '<span><span class="legend-line legend-line-shared"></span>Shared verified source</span>' +
+      '<span><span class="legend-line legend-line-category"></span>Same category</span>' +
+      "</div>";
+    return '<section class="concept-map-card"><h2 class="concept-map-title">Concept Map</h2>' +
+      '<p class="concept-map-sub">Connections inferred from mentions, shared sources and categories. Click a node to jump to its card.</p>' +
+      '<svg class="concept-map-svg" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Graph of concept connections">' + edgeHtml + nodeHtml + "</svg>" +
+      legendHtml + "</section>";
+  }
+
+  function jumpToConceptCard(term, main) {
+    let target = null;
+    main.querySelectorAll("[data-concept-card]").forEach((el) => {
+      if (el.classList && el.classList.remove) el.classList.remove("concept-card--highlight");
+      if (!target && el.getAttribute("data-concept-card") === term) target = el;
+    });
+    if (!target) return;
+    if (target.classList && target.classList.add) target.classList.add("concept-card--highlight");
+    if (typeof target.scrollIntoView === "function") target.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
   function bindConceptsZone(main) {
     main.querySelectorAll("[data-clear-concepts]").forEach((btn) => {
+      if (btn.getAttribute("data-concepts-bound")) return;
+      btn.setAttribute("data-concepts-bound", "1");
       btn.addEventListener("click", () => {
         conceptsLocalQuery = "";
         searchQuery = "";
@@ -2173,6 +2297,8 @@ button { font-family: inherit; }
       });
     });
     main.querySelectorAll("[data-concept-jump]").forEach((btn) => {
+      if (btn.getAttribute("data-concepts-bound")) return;
+      btn.setAttribute("data-concepts-bound", "1");
       btn.addEventListener("click", () => {
         const key = btn.getAttribute("data-concept-jump");
         let target = null;
@@ -2180,6 +2306,18 @@ button { font-family: inherit; }
           if (!target && el.getAttribute("data-concept-group") === key) target = el;
         });
         if (target && target.scrollIntoView) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+    main.querySelectorAll("[data-concept-node]").forEach((btn) => {
+      if (btn.getAttribute("data-concepts-bound")) return;
+      btn.setAttribute("data-concepts-bound", "1");
+      const go = () => jumpToConceptCard(btn.getAttribute("data-concept-node") || "", main);
+      btn.addEventListener("click", go);
+      btn.addEventListener("keydown", (ev) => {
+        if (ev && (ev.key === "Enter" || ev.key === " ")) {
+          if (ev.preventDefault) ev.preventDefault();
+          go();
+        }
       });
     });
   }
@@ -2205,7 +2343,7 @@ button { font-family: inherit; }
     const srcHtml = citeStr
       ? '<div class="concept-sources"><span>Verified by:</span>' + citeStr + "</div>"
       : "";
-    return '<article class="concept-card">' +
+    return '<article class="concept-card" data-concept-card="' + esc(c.term || "") + '">' +
       '<div class="concept-head"><h2 class="concept-title">' + esc(c.term || "") + "</h2>" +
         '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
           (c.category ? '<span class="badge">' + esc(c.category) + "</span>" : "") +
@@ -2265,6 +2403,7 @@ button { font-family: inherit; }
           '<input type="search" class="search-input concepts-search-input" data-concepts-search aria-label="Search concepts" placeholder="Search concepts by term, alias or definition..." value="' + esc(conceptsLocalQuery) + '">' +
           '<button type="button" class="cta-btn cta-btn--ghost" data-clear-concepts>Clear</button>' +
         "</div>" +
+        renderConceptMap(filteredConcepts()) +
         '<div data-concepts-results>' + renderConceptsResults() + "</div>";
       bindMainInteractive(main);
       const exportBtn = document.getElementById("export-rag-btn");

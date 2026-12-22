@@ -610,3 +610,42 @@ test("concepts glossary has local search, A-Z groups and alphabetical order", ()
   assert.ok(zone.innerHTML.includes("Zeta Engine"));
   assert.ok(zone.innerHTML.includes("Showing 3 of 3 concepts"));
 });
+
+test("concept map renders nodes and mention edges and jumps to cards", () => {
+  const state = {
+    ...sampleState,
+    concepts: [
+      { id: "alpha", term: "Alpha Net", category: "Core", definition: "Alpha Net builds on Beta Protocol for transport [1].", source_ids: [1], verified_by: "web_fetch" },
+      { id: "beta", term: "Beta Protocol", category: "Core", definition: "Beta Protocol defines framing [1].", source_ids: [1], verified_by: "web_fetch" },
+      { id: "gamma", term: "Gamma Store", category: "Storage", definition: "Gamma Store persists blobs [1].", source_ids: [2], verified_by: "web_fetch" },
+    ],
+  };
+  const { main, nav } = runPortal(state);
+  nav.querySelector('[data-nav-view="concepts"]').dispatch("click");
+
+  // Map card with one node per concept; Alpha mentions Beta, so the mention
+  // edge wins over the shared-source edge for that pair.
+  assert.ok(main.innerHTML.includes("Concept Map"));
+  assert.ok(main.innerHTML.includes('data-concept-node="Alpha Net"'));
+  assert.ok(main.innerHTML.includes('data-concept-node="Beta Protocol"'));
+  assert.ok(main.innerHTML.includes('data-concept-node="Gamma Store"'));
+  assert.ok(main.innerHTML.includes("concept-map-edge-mention"));
+  assert.ok(!main.innerHTML.includes("concept-map-edge-shared"));
+  assert.ok(!main.innerHTML.includes("concept-map-edge-category"));
+
+  // Clicking a node highlights its card and clears the previous highlight.
+  const betaNode = main.querySelector('[data-concept-node="Beta Protocol"]');
+  assert.ok(betaNode);
+  betaNode.dispatch("click");
+  const betaCard = main.querySelector('[data-concept-card="Beta Protocol"]');
+  assert.ok(betaCard);
+  assert.ok(betaCard.classList.contains("concept-card--highlight"));
+
+  const gammaNode = main.querySelector('[data-concept-node="Gamma Store"]');
+  assert.ok(gammaNode);
+  gammaNode.dispatch("keydown", { key: "Enter" });
+  const gammaCard = main.querySelector('[data-concept-card="Gamma Store"]');
+  assert.ok(gammaCard);
+  assert.ok(gammaCard.classList.contains("concept-card--highlight"));
+  assert.ok(!betaCard.classList.contains("concept-card--highlight"));
+});

@@ -1432,7 +1432,7 @@ RULES:
 - EPISTEMIC PRIORITY #1: Primary evidence overrides pretraining memory. NEVER conceive, define, or assume unfamiliar/user-named concepts without investigating them FIRST via 'web_search' + 'web_fetch' (or 'exec').
 - Use native structured tool calls ONLY (never write tool calls as prose, code blocks, or raw XML/reasoning tags).
 - Scout key concepts with 'web_search' + 'web_fetch', store verified definitions via 'research_save_concept' (requires fetched source_ids), and consult 'research_lookup' / 'research_read_source' before drafting or refining plans. Cite ONLY valid Source Ledger [N] IDs.
-- PHASED PLANNING (mandatory order): 1) OUTLINE first ('research_plan' + 'brief' skeleton of chapters/points/evidence needed, prefix 'Outline:'); 2) EXPLORE topic by topic ('Explore:' — resources visited scale with DEPTH); 3) DRAFT living chapters as you explore ('Draft:'); 4) REVIEW all drafts + concepts ('Review:' — mandatory: gaps/duplicates/thin sections/order, decide the final structure); 5) ASSEMBLE fixes + consolidation, then finish ('Assemble:'). Never mark later-phase steps done before earlier phases complete, and never mark a step done while its notes say pending (the server downgrades it). After an auditor rejection the server opens an 'Audit fix' step scoped to the listed defects — fix only those and re-call finish_research promptly. Work arising after every step is closed is server-declared as audit-fix/polish steps with round budgets — to keep working beyond them, declare your own step via 'research_plan' instead of silently editing.
+- PHASED PLANNING (mandatory order): 1) OUTLINE first ('research_plan' + 'brief' skeleton of chapters/points/evidence needed, prefix 'Outline:'); 2) EXPLORE topic by topic ('Explore:' — resources visited scale with DEPTH); 3) DRAFT living chapters as you explore ('Draft:'); 4) REVIEW all drafts + concepts ('Review:' — mandatory: gaps/duplicates/thin sections/order, decide the final structure); 5) ASSEMBLE fixes + consolidation, then finish ('Assemble:'). Never mark later-phase steps done before earlier phases complete, and never mark a step done while its notes say pending (the server downgrades it). After an auditor rejection the server opens an 'Audit fix' step scoped to the listed defects — fix only those and re-call finish_research promptly. Work arising after every step is closed is server-declared as audit-fix/polish steps with round budgets — to keep working beyond them, declare your own step via 'research_plan' instead of silently editing. Tick each Explore step 'done' immediately after finishing its recon block, before drafting that block's chapters — the plan must never lag behind published chapters.
 - Publish or update ONE article at a time: create a 400-600 word foundation with 'research_publish_article' (reuse exact slug to update existing), then expand/edit with 'research_append_section' / 'research_edit_section' (use ##/### sections, fully developed sections (multiple paragraphs of analysis per ## section, with evidence, examples and [N] citations — never a few lead-in lines per section), Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING]/[!CAUTION] callouts; avoid redundancy across chapters; match the Research Goal language).
 - Handle pending user directives ('user-*') strictly ONE BY ONE in order using existing sources/articles first without unnecessary extra web searches, and mark each completed directive 'done' in 'research_plan'.
 - Run 'finish_research' before giving your final chat summary.`,
@@ -1620,7 +1620,7 @@ MANDATORY RESEARCH PROTOCOL:
    - **Phase 3 — DRAFT**: grow the living draft chapter by chapter as each topic gets explored (protocol 4 cadence); do NOT wait for all exploration to finish before writing.
    - **Phase 4 — REVIEW (mandatory, never skip)**: once every outline chapter exists as a draft, STOP exploring and re-read ALL articles plus the saved concepts ('research_get_article' / 'research_lookup'). Audit coverage against the outline and the goal: missing points, duplicates, thin sections, wrong ordering, stale claims. Decide the FINAL structure now that concepts and evidence are known (merge/split/rename/reorder chapters) and record the fixes as plan steps; update or 'replace: true' as fetched facts reshape scope (sub-goal kinds: research | experiment | verify | write).
    - **Phase 5 — ASSEMBLE**: apply the review fixes plus the consolidation pass, then call 'finish_research'.
-   - **Honest check-offs**: never mark a step 'done' while its notes describe pending work ('Pendiente:', 'pending:'). The server downgrades such steps back to pending and the finish gate rejects done steps whose notes say the work is unfinished — do the work first, then tick it. After an auditor rejection the server opens an 'Audit fix' step scoped to the listed defects only — fix those defects, do not start new exploration or open-ended polish, and re-call finish_research promptly. Work arising after every step is closed is server-declared as audit-fix/polish steps with round budgets — to keep working beyond them, declare your own step via 'research_plan' instead of silently editing.
+   - **Honest check-offs**: never mark a step 'done' while its notes describe pending work ('Pendiente:', 'pending:'). The server downgrades such steps back to pending and the finish gate rejects done steps whose notes say the work is unfinished — do the work first, then tick it. After an auditor rejection the server opens an 'Audit fix' step scoped to the listed defects only — fix those defects, do not start new exploration or open-ended polish, and re-call finish_research promptly. Work arising after every step is closed is server-declared as audit-fix/polish steps with round budgets — to keep working beyond them, declare your own step via 'research_plan' instead of silently editing. Tick each Explore step 'done' immediately after finishing its recon block, before drafting that block's chapters — the plan must never lag behind published chapters.
    - If mid-exploration evidence reshapes the scope (new subtopics or dead ends), run a mini re-outline first — update 'brief' and the phase steps via 'research_plan' — before exploring further.
    - **ORDERED USER DIRECTIVES RULE (HIGHEST PRIORITY)**: When pending 'user-dN' steps exist, pause older unrelated steps and execute them **STRICTLY ONE BY ONE IN ORDER** (start with the single 'in_progress' 'user-dN'). Check 'research_lookup'/'research_read_source'/'research_get_article' first instead of extra web searches; edit pages in place and mark that exact 'user-dN' step 'done' before advancing.
 
@@ -3695,6 +3695,10 @@ func (s *Server) runDeepResearchTool(
 			resp += fmt.Sprintf("\n\nDRAFT WARNING: Depth %q requires >= %d words and >= %d subsections per article (this draft has %d words, %d sections). Call 'research_append_section' on slug %q to add detailed explanations, concrete examples, caveats, and [N] citations.",
 				profile.Level, profile.MinWordsPerArticle, profile.MinHeadingsPerArticle, q.TotalWords, q.HeadingCount, slug)
 		}
+		if pending := pendingPhaseStepTitles(activeGoal); len(pending) > 0 {
+			resp += fmt.Sprintf("\n\nPLAN SYNC NOTE: this chapter was published while %d earlier-phase step(s) are still pending: %s. If that exploration is already done, tick those steps now via 'research_plan' with an evidence note; published chapters must not run ahead of pending Explore steps.",
+				len(pending), strings.Join(pending, "; "))
+		}
 		if len(invalidCites) > 0 && len(citations) > 0 {
 			resp += fmt.Sprintf("\n\nCITATION NOTE: Ignored out-of-range bracketed reference(s) %v (valid Source Ledger IDs: %s). Only valid citations %v were linked; if any ignored number was meant to be a citation, fix it with 'research_edit_section'.",
 				invalidCites, formatValidSourceRange(state.Sources), citations)
@@ -4290,6 +4294,26 @@ func buildResearchProgressPayload(goal *researchGoal, state *researchState, prof
 // isServerDeclaredStepID reports steps the server itself opens (audit-fix
 // and post-plan polish). They are visibility/budget bookkeeping for work
 // that happens outside the model's plan, so they never block the gate.
+// pendingPhaseStepTitles lists Outline:/Explore: steps still pending, so a
+// publish that runs ahead of its exploration phases can be flagged back to
+// the model in the tool result (plan ticks are self-reported and often lag).
+func pendingPhaseStepTitles(goal *researchGoal) []string {
+	if goal == nil {
+		return nil
+	}
+	var out []string
+	for _, st := range goal.Steps {
+		if st.Status != "pending" {
+			continue
+		}
+		lower := strings.ToLower(strings.TrimSpace(st.Title))
+		if strings.HasPrefix(lower, "outline:") || strings.HasPrefix(lower, "explore:") {
+			out = append(out, strings.TrimSpace(st.Title))
+		}
+	}
+	return out
+}
+
 func isServerDeclaredStepID(id string) bool {
 	return strings.HasPrefix(id, "auditfix-") || strings.HasPrefix(id, "polish-")
 }

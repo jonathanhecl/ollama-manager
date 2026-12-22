@@ -94,3 +94,30 @@ func TestIsServerDeclaredStepID(t *testing.T) {
 		}
 	}
 }
+
+func TestPendingPhaseStepTitles(t *testing.T) {
+	goal := &researchGoal{ID: 1, Steps: []researchStep{
+		{ID: "o1", Title: "Outline: skeleton", Kind: "research", Status: "done"},
+		{ID: "e1", Title: "Explore: Ene–Mar 2026", Kind: "research", Status: "in_progress"},
+		{ID: "e2", Title: "Explore: Abr–Jun 2026", Kind: "research", Status: "pending"},
+		{ID: "e3", Title: "explore: Jul–Sep 2026", Kind: "research", Status: "pending"},
+		{ID: "d1", Title: "Draft: chapters", Kind: "write", Status: "pending"},
+		{ID: "polish-1", Title: "Polish: server-declared", Kind: "write", Status: "pending"},
+	}}
+	got := pendingPhaseStepTitles(goal)
+	if len(got) != 2 {
+		t.Fatalf("pendingPhaseStepTitles = %v, want the 2 pending Explore steps (in_progress and Draft excluded)", got)
+	}
+	if got[0] != "Explore: Abr–Jun 2026" || got[1] != "explore: Jul–Sep 2026" {
+		t.Fatalf("unexpected titles: %v", got)
+	}
+	if got := pendingPhaseStepTitles(nil); got != nil {
+		t.Fatalf("nil goal = %v, want nil", got)
+	}
+	honest := &researchGoal{ID: 1, Steps: []researchStep{
+		{ID: "e1", Title: "Explore: x", Kind: "research", Status: "done"},
+	}}
+	if got := pendingPhaseStepTitles(honest); len(got) != 0 {
+		t.Fatalf("honest goal = %v, want empty", got)
+	}
+}

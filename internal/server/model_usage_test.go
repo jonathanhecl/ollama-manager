@@ -124,6 +124,70 @@ func TestModelUsageStore(t *testing.T) {
 	}
 }
 
+func TestRecordRejectsImplausibleTPS(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "model_usage.json")
+	store := newModelUsageStore(path)
+	if err := store.Load(); err != nil {
+		t.Fatalf("Load on empty store failed: %v", err)
+	}
+
+	t1 := time.Date(2026, 8, 18, 10, 0, 0, 0, time.UTC)
+	// 100 tokens in 2s = 50 tok/s, a sane record.
+	if err := store.Record("model:1b", 100, 2000000000, 10, t1); err != nil {
+		t.Fatalf("Record failed: %v", err)
+	}
+
+	// Same control-token failure that produced ~100k tok/s: huge eval_count
+	// with a near-zero eval_duration must not overwrite the speed record.
+	t2 := t1.Add(time.Hour)
+	if err := store.Record("model:1b", 5000, 50000000, 10, t2); err != nil {
+		t.Fatalf("Record with implausible speed failed: %v", err)
+	}
+	rec, ok := store.Get("model:1b")
+	if !ok {
+		t.Fatalf("expected record for model:1b")
+	}
+	if rec.RecordTokensPerSec != 50 {
+		t.Errorf("implausible speed overwrote record: got %f, want 50", rec.RecordTokensPerSec)
+	}
+	if rec.RecordTokensPerSecAt == nil || !rec.RecordTokensPerSecAt.Equal(t1) {
+		t.Errorf("implausible speed changed record timestamp: got %v, want %v", rec.RecordTokensPerSecAt, t1)
+	}
+	if rec.TotalCalls != 2 || rec.TotalTokens != 5120 {
+		t.Errorf("call/token counters should still advance: calls=%d tokens=%d", rec.TotalCalls, rec.TotalTokens)
+	}
+
+	// A fresh model whose only measurement is implausible must not get a
+	// speed record at all.
+	if err := store.Record("broken:1b", 100000, 1000000000, 10, t2); err != nil {
+		t.Fatalf("Record on fresh model failed: %v", err)
+	}
+	broken, ok := store.Get("broken:1b")
+	if !ok {
+		t.Fatalf("expected record for broken:1b")
+	}
+	if broken.RecordTokensPerSec != 0 || broken.RecordTokensPerSecAt != nil {
+		t.Errorf("implausible speed was saved: %f at %v", broken.RecordTokensPerSec, broken.RecordTokensPerSecAt)
+	}
+
+	// The TPS-entry path (battery/runner) has the same guard.
+	if err := store.RecordTPS("runner:1b", 100000, t2); err != nil {
+		t.Fatalf("RecordTPS failed: %v", err)
+	}
+	rec, _ = store.Get("runner:1b")
+	if rec.RecordTokensPerSec != 0 {
+		t.Errorf("RecordTPS saved implausible speed: %f", rec.RecordTokensPerSec)
+	}
+	if err := store.RecordTPS("runner:1b", 55, t2); err != nil {
+		t.Fatalf("RecordTPS plausible failed: %v", err)
+	}
+	rec, _ = store.Get("runner:1b")
+	if rec.RecordTokensPerSec != 55 {
+		t.Errorf("RecordTPS rejected plausible speed: got %f, want 55", rec.RecordTokensPerSec)
+	}
+}
+
 func TestFixedModelInheritsUsage(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "model_usage.json")
@@ -334,6 +398,14 @@ func TestRecordCancelUsage(t *testing.T) {
 		rec, _ := s.usage.Get("cold:1b")
 		if rec.RecordTokensPerSec != minRecordTPS {
 			t.Errorf("expected RecordTokensPerSec %.1f, got %f", minRecordTPS, rec.RecordTokensPerSec)
+		}
+	})
+
+	t.Run("whitespace-only content saves nothing", func(t *testing.T) {
+		s := &Server{usage: newStore()}
+		s.recordCancelUsage("spaces:1b", "  \n\t ", time.Now().Add(-10*time.Second))
+		if _, ok := s.usage.Get("spaces:1b"); ok {
+			t.Errorf("expected no record with whitespace-only content")
 		}
 	})
 

@@ -2812,6 +2812,9 @@ func (s *Server) recordCancelUsage(model, content string, startedAt time.Time) {
 	if rec, ok := s.usage.Get(model); ok && rec.RecordTokensPerSec > 0 {
 		return
 	}
+	if strings.TrimSpace(content) == "" {
+		return
+	}
 	est := estimateTextTokens(content)
 	if est <= 0 {
 		return

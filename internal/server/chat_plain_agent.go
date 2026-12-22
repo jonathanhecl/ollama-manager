@@ -132,6 +132,7 @@ func (s *Server) runPlainChatLoop(ctx context.Context, sink chatSink, body chatR
 		var firstTokenTime time.Duration
 		var final ollama.GenerateChunk
 		var accContent strings.Builder
+		hasImageOutput := false
 		err := s.ollama.Generate(ctx, genReq, func(chunk ollama.GenerateChunk) error {
 			if wasCold && firstTokenTime == 0 && (chunk.Response != "" || chunk.Image != "") {
 				firstTokenTime = time.Since(startedAt)
@@ -139,6 +140,9 @@ func (s *Server) runPlainChatLoop(ctx context.Context, sink chatSink, body chatR
 			}
 			if chunk.Response != "" {
 				accContent.WriteString(chunk.Response)
+			}
+			if chunk.Image != "" {
+				hasImageOutput = true
 			}
 			chatChunk := ollama.ChatChunk{
 				Model:     chunk.Model,
@@ -175,12 +179,16 @@ func (s *Server) runPlainChatLoop(ctx context.Context, sink chatSink, body chatR
 			firstTokenTime = 0
 			final = ollama.GenerateChunk{}
 			accContent.Reset()
+			hasImageOutput = false
 			err = s.ollama.Generate(ctx, genReq, func(chunk ollama.GenerateChunk) error {
 				if firstTokenTime == 0 && (chunk.Response != "" || chunk.Image != "") {
 					firstTokenTime = time.Since(startedAt)
 				}
 				if chunk.Response != "" {
 					accContent.WriteString(chunk.Response)
+				}
+				if chunk.Image != "" {
+					hasImageOutput = true
 				}
 				chatChunk := ollama.ChatChunk{
 					Model:     chunk.Model,
@@ -242,11 +250,20 @@ func (s *Server) runPlainChatLoop(ctx context.Context, sink chatSink, body chatR
 				promptEvalCount = est
 			}
 		}
+		// Same control-token guard as the chat path: an image/tool backend that
+		// reports eval tokens for an empty generation is not a real run.
+		answered := strings.TrimSpace(accContent.String()) != "" || hasImageOutput
+		if !answered {
+			evalCount = 0
+			evalDuration = 0
+		}
 		if evalCount > 0 && evalDuration <= 0 {
 			evalDuration = int64(time.Since(startedAt))
 		}
 		totalTokens := promptEvalCount + evalCount
-		s.recordModelUsage(body.Model, evalCount, evalDuration, promptEvalCount, time.Now())
+		if answered {
+			s.recordModelUsage(body.Model, evalCount, evalDuration, promptEvalCount, time.Now())
+		}
 		send("done", map[string]any{
 			"elapsed_ms":         time.Since(startedAt).Milliseconds(),
 			"prompt_tokens":      promptEvalCount,

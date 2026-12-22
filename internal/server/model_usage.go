@@ -22,6 +22,14 @@ const minRecordTPS = 0.1
 // response must complete normally to count.
 const cancelRecordThreshold = 1.0
 
+// maxRecordTPS is a sanity ceiling for tokens-per-second readings. Broken
+// models (or broken control-token output) can make Ollama report a huge
+// eval_count with a near-zero eval_duration, which would otherwise become an
+// absurd speed record and destroy the analytics scale. Real local inference
+// stays well below this bound, embeddings included, so faster readings are
+// treated as corrupted measurements and never saved as a record.
+const maxRecordTPS = 10000.0
+
 // ModelUsageRecord stores persistent telemetry and usage stats for an Ollama model.
 type ModelUsageRecord struct {
 	LastUsedAt           *time.Time `json:"last_used_at,omitempty"`
@@ -589,7 +597,7 @@ func (s *modelUsageStore) Record(name string, evalCount int, evalDurationNs int6
 		if tps < minRecordTPS {
 			tps = minRecordTPS
 		}
-		if tps > rec.RecordTokensPerSec {
+		if tps <= maxRecordTPS && tps > rec.RecordTokensPerSec {
 			rec.RecordTokensPerSec = tps
 			rec.RecordTokensPerSecAt = &usedAt
 		}
@@ -613,7 +621,7 @@ func (s *modelUsageStore) RecordTPS(name string, tps float64, usedAt time.Time) 
 	rec := models[name]
 	rec.LastUsedAt = &usedAt
 	rec.TotalCalls++
-	if tps > rec.RecordTokensPerSec {
+	if tps > 0 && tps <= maxRecordTPS && tps > rec.RecordTokensPerSec {
 		rec.RecordTokensPerSec = tps
 		rec.RecordTokensPerSecAt = &usedAt
 	}

@@ -1161,6 +1161,74 @@ button { font-family: inherit; }
   color: var(--muted);
 }
 
+.concepts-toolbar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 18px 0 6px;
+}
+.concepts-search-input { flex: 1; min-width: 0; font-size: 1rem; }
+.concepts-count {
+  margin: 12px 0 10px;
+  font-size: 0.85rem;
+  color: var(--muted);
+  font-weight: 650;
+}
+.concepts-jump {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 18px;
+}
+.concept-jump-chip {
+  min-width: 34px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.concept-jump-chip:hover { border-color: var(--accent); color: var(--accent); }
+.concepts-group { margin-bottom: 8px; }
+.concepts-group-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 26px 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.concepts-group-letter {
+  font-size: 1.35rem;
+  font-weight: 780;
+  letter-spacing: -0.02em;
+  color: var(--accent);
+}
+.concepts-group-count {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.concepts-empty {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  padding: 26px 20px;
+  text-align: center;
+  color: var(--muted);
+}
+.concepts-empty p { margin: 0 0 14px; }
+.concept-card { transition: border-color 0.15s ease; }
+.concept-card:hover { border-color: var(--border-strong); }
+.concept-title { letter-spacing: -0.015em; }
+
 .print-all-container { display: none; }
 .print-chapter { margin-bottom: 28px; padding-bottom: 24px; }
 
@@ -1220,7 +1288,7 @@ button { font-family: inherit; }
     --code-bg: #f6f6f3;
     --shadow: none;
   }
-  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .code-head, .read-progress, .cite-popover, .hero-actions, .filter-tabs, .concept-export-bar, .toc-box, .toc-rail, .breadcrumbs, .kpi-grid, .mini-bar, .backlink-btn, .ref-backlinks, .h-anchor { display: none !important; }
+  .sidebar, .sidebar-backdrop, .desktop-bar, .topbar-mobile, .pager, .copy-btn, .code-head, .read-progress, .cite-popover, .hero-actions, .filter-tabs, .concept-export-bar, .toc-box, .toc-rail, .breadcrumbs, .kpi-grid, .mini-bar, .backlink-btn, .ref-backlinks, .h-anchor, .concepts-toolbar, .concepts-jump, .concepts-count { display: none !important; }
   .app-shell { display: block !important; }
   .main-content { max-width: 100%; padding: 0; }
   html, body { background: #fff !important; color: #111 !important; }
@@ -1373,6 +1441,7 @@ button { font-family: inherit; }
     if (savedView.scrollY > 0) pendingRestoreScrollY = Number(savedView.scrollY) || 0;
   }
   let searchQuery = "";
+  let conceptsLocalQuery = "";
   let sourceFilter = "all";
   let tocObserver = null;
 
@@ -1742,7 +1811,7 @@ button { font-family: inherit; }
     const fetchedCount = sources.filter((s) => s.fetched).length;
     document.getElementById("portal-stats").innerHTML =
       '<span class="stat-pill">' + articles.length + " chapters</span>" +
-      '<span class="stat-pill">' + fetchedCount + "/" + sources.length + " verified</span>" +
+      '<span class="stat-pill">' + sources.length + " consulted · " + fetchedCount + " downloaded</span>" +
       (concepts.length > 0 ? '<span class="stat-pill">' + concepts.length + " concepts</span>" : "");
 
     const filtered = filteredArticles();
@@ -1866,8 +1935,8 @@ button { font-family: inherit; }
 
     const coverageItems = [];
     if (isCompleted) {
-      coverageItems.push(["Pages reviewed", fetchedCount + " full pages fetched"]);
-      coverageItems.push(["Sources cited", String(sources.length)]);
+      coverageItems.push(["Sources consulted", String(sources.length)]);
+      coverageItems.push(["Pages downloaded in full", String(fetchedCount)]);
       coverageItems.push(["Domains", String(domainSet.size)]);
       if (concepts.length > 0) coverageItems.push(["Concepts verified", String(concepts.length)]);
       coverageItems.push(["Words", fmtInt(totalWords)]);
@@ -1893,7 +1962,7 @@ button { font-family: inherit; }
       "</section>" +
       '<div class="kpi-grid">' +
         '<div class="kpi-card"><div class="kpi-label">Chapters</div><div class="kpi-val">' + articles.length + '</div><div class="kpi-sub">' + totalSections + " structured sections</div></div>" +
-        '<div class="kpi-card"><div class="kpi-label">Verified Sources</div><div class="kpi-val">' + fetchedCount + '<span style="font-size:0.95rem;color:var(--muted);"> / ' + sources.length + '</span></div><div class="kpi-sub">' + (concepts.length > 0 ? concepts.length + " verified concepts · Full-page evidence fetched" : "Full-page evidence fetched") + "</div></div>" +
+        '<div class="kpi-card"><div class="kpi-label">Sources Consulted</div><div class="kpi-val">' + sources.length + '</div><div class="kpi-sub">' + fetchedCount + " downloaded in full" + (concepts.length > 0 ? " · " + concepts.length + " verified concepts" : "") + "</div></div>" +
         '<div class="kpi-card"><div class="kpi-label">Reading Volume</div><div class="kpi-val">' + totalWords + '</div><div class="kpi-sub">~' + readMins(totalWords) + " min total read time</div></div>" +
         '<div class="kpi-card"><div class="kpi-label">' + (concepts.length > 0 ? "Verified Concepts" : "Source Domains") + '</div><div class="kpi-val">' + (concepts.length > 0 ? concepts.length : domainSet.size) + '</div><div class="kpi-sub">' + (concepts.length > 0 ? "ground-truth glossary terms" : "unique domains cited") + "</div></div>" +
       "</div>" +
@@ -1994,6 +2063,15 @@ button { font-family: inherit; }
         renderMain();
       });
     });
+    main.querySelectorAll("[data-concepts-search]").forEach((input) => {
+      input.addEventListener("input", () => {
+        conceptsLocalQuery = input.value || "";
+        const zone = main.querySelector("[data-concepts-results]");
+        if (zone) zone.innerHTML = renderConceptsResults();
+        bindConceptsZone(main);
+      });
+    });
+    bindConceptsZone(main);
     main.querySelectorAll("[data-cite]").forEach((a) => {
       a.addEventListener("mouseenter", () => showCitePopover(a));
       a.addEventListener("focus", () => showCitePopover(a));
@@ -2017,6 +2095,91 @@ button { font-family: inherit; }
           target.classList.add("highlight");
           if (target.scrollIntoView) target.scrollIntoView({ behavior: "smooth", block: "center" });
         }
+      });
+    });
+  }
+
+  function conceptHaystack(c) {
+    return [
+      c.term || "",
+      c.category || "",
+      c.definition || "",
+      c.corrected_prior || "",
+      ...(Array.isArray(c.aliases) ? c.aliases : []),
+      ...(Array.isArray(c.facts) ? c.facts : []),
+      ...(Array.isArray(c.distinctions) ? c.distinctions : []),
+    ].join(" ").toLowerCase();
+  }
+
+  function filteredConcepts() {
+    const gq = searchQuery.trim().toLowerCase();
+    const lq = conceptsLocalQuery.trim().toLowerCase();
+    return concepts.filter((c) => {
+      if (!gq && !lq) return true;
+      const hay = conceptHaystack(c);
+      return (!gq || hay.includes(gq)) && (!lq || hay.includes(lq));
+    });
+  }
+
+  function sortedConcepts(list) {
+    return list.slice().sort((a, b) => {
+      const x = String(a.term || "").toLowerCase();
+      const y = String(b.term || "").toLowerCase();
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
+  }
+
+  function conceptGroupKey(c) {
+    const ch = String(c.term || "").trim().charAt(0).toUpperCase();
+    return ch >= "A" && ch <= "Z" ? ch : "#";
+  }
+
+  function renderConceptsResults() {
+    const list = sortedConcepts(filteredConcepts());
+    const countHtml = '<p class="concepts-count">Showing ' + list.length + " of " + concepts.length + " concepts</p>";
+    if (!list.length) {
+      const q = conceptsLocalQuery.trim() || searchQuery.trim();
+      return countHtml + '<div class="concepts-empty"><p>No concepts match' + (q ? ' "' + esc(q) + '"' : "") + '.</p><button type="button" class="cta-btn cta-btn--ghost" data-clear-concepts>Clear search</button></div>';
+    }
+    const groups = [];
+    const byKey = {};
+    for (const c of list) {
+      const k = conceptGroupKey(c);
+      if (!byKey[k]) { byKey[k] = []; groups.push(k); }
+      byKey[k].push(c);
+    }
+    const jumpHtml = '<div class="concepts-jump">' + groups.map((k) => '<button type="button" class="concept-jump-chip" data-concept-jump="' + k + '">' + k + "</button>").join("") + "</div>";
+    const groupsHtml = groups.map((k) =>
+      '<section class="concepts-group" data-concept-group="' + k + '">' +
+        '<h2 class="concepts-group-heading"><span class="concepts-group-letter">' + k + '</span><span class="concepts-group-count">' + byKey[k].length + "</span></h2>" +
+        byKey[k].map(renderConceptCard).join("") +
+      "</section>"
+    ).join("");
+    return countHtml + jumpHtml + groupsHtml;
+  }
+
+  function bindConceptsZone(main) {
+    main.querySelectorAll("[data-clear-concepts]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        conceptsLocalQuery = "";
+        searchQuery = "";
+        const local = main.querySelector("[data-concepts-search]");
+        if (local) local.value = "";
+        const global = document.getElementById("search-input");
+        if (global) global.value = "";
+        const zone = main.querySelector("[data-concepts-results]");
+        if (zone) zone.innerHTML = renderConceptsResults();
+        bindConceptsZone(main);
+      });
+    });
+    main.querySelectorAll("[data-concept-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.getAttribute("data-concept-jump");
+        let target = null;
+        main.querySelectorAll("[data-concept-group]").forEach((el) => {
+          if (!target && el.getAttribute("data-concept-group") === key) target = el;
+        });
+        if (target && target.scrollIntoView) target.scrollIntoView({ behavior: "smooth", block: "start" });
       });
     });
   }
@@ -2081,20 +2244,6 @@ button { font-family: inherit; }
 
     if (activeView.type === "concepts") {
       if (crumb) crumb.textContent = "Appendix / Verified Concepts";
-      const q = searchQuery.trim().toLowerCase();
-      const list = concepts.filter((c) => {
-        if (!q) return true;
-        const hay = [
-          c.term || "",
-          c.category || "",
-          c.definition || "",
-          c.corrected_prior || "",
-          ...(Array.isArray(c.aliases) ? c.aliases : []),
-          ...(Array.isArray(c.facts) ? c.facts : []),
-          ...(Array.isArray(c.distinctions) ? c.distinctions : []),
-        ].join(" ").toLowerCase();
-        return hay.includes(q);
-      });
       let artifactTs = "";
       try {
         const p = String((window.location && window.location.pathname) || "");
@@ -2112,7 +2261,11 @@ button { font-family: inherit; }
         '<header class="article-header"><h1 class="article-title">Verified Concept Glossary (' + concepts.length + ')</h1>' +
         '<p class="brand-sub">Ground-truth concepts distilled strictly from fetched primary sources during research.</p></header>' +
         exportBarHtml +
-        (list.length ? list.map(renderConceptCard).join("") : '<p class="brand-sub">No matching concepts found.</p>');
+        '<div class="concepts-toolbar">' +
+          '<input type="search" class="search-input concepts-search-input" data-concepts-search aria-label="Search concepts" placeholder="Search concepts by term, alias or definition..." value="' + esc(conceptsLocalQuery) + '">' +
+          '<button type="button" class="cta-btn cta-btn--ghost" data-clear-concepts>Clear</button>' +
+        "</div>" +
+        '<div data-concepts-results>' + renderConceptsResults() + "</div>";
       bindMainInteractive(main);
       const exportBtn = document.getElementById("export-rag-btn");
       const exportStatus = document.getElementById("export-rag-status");
@@ -2355,7 +2508,7 @@ button { font-family: inherit; }
       "</article>";
     });
     if (concepts.length) {
-      html += '<section class="print-chapter print-appendix" id="print-glossary"><div class="print-chapter-kicker">Appendix</div><h1>Verified Concept Glossary (' + concepts.length + ")</h1>" + concepts.map(renderConceptCard).join("") + "</section>";
+      html += '<section class="print-chapter print-appendix" id="print-glossary"><div class="print-chapter-kicker">Appendix</div><h1>Verified Concept Glossary (' + concepts.length + ")</h1>" + sortedConcepts(concepts).map(renderConceptCard).join("") + "</section>";
     }
     if (sources.length) {
       html += '<section class="print-chapter print-appendix" id="print-references"><div class="print-chapter-kicker">Appendix</div><h1>References</h1>' + sources.map((s) => renderSourceItem(s, null)).join("") + "</section>";

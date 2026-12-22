@@ -336,13 +336,16 @@ test("multi-article portal opens Executive Overview, renders KPI & chapter cards
   assert.ok(main.innerHTML.includes("Report Chapters"));
   assert.ok(main.innerHTML.includes("CHAPTER 01"));
   assert.ok(main.innerHTML.includes("CHAPTER 02"));
-  assert.ok(main.innerHTML.includes("1<span style=\"font-size:0.95rem;color:var(--muted);\"> / 2</span>"));
+  // Sources KPI: total consulted up front, downloaded-in-full as the subtext
+  // (sampleState registers 2 sources, only 1 of them fetched in full).
+  assert.ok(main.innerHTML.includes("Sources Consulted"));
+  assert.ok(main.innerHTML.includes("1 downloaded in full"));
   // Plan progress is gone; the 4th KPI is content-based and the completed
   // report closes with a coverage strip (no token stat without token data).
   assert.ok(!main.innerHTML.includes("Plan Progress"));
   assert.ok(main.innerHTML.includes("Source Domains"));
   assert.ok(main.innerHTML.includes("Report Coverage"));
-  assert.ok(main.innerHTML.includes("Pages reviewed"));
+  assert.ok(main.innerHTML.includes("Pages downloaded in full"));
   assert.ok(!main.innerHTML.includes("Tokens invested"));
 
   // Navigate to Chapter 1 from sidebar
@@ -564,4 +567,46 @@ test("reading position persists across reloads and restores view and scroll", ()
   const third = runPortal(sampleState, { storage: scrolled });
   assert.ok(third.main.innerHTML.includes("Chapter 01 of 02"));
   assert.ok(third.scrollCalls.some((args) => args[0] && args[0].top === 420));
+});
+
+test("concepts glossary has local search, A-Z groups and alphabetical order", () => {
+  const state = {
+    ...sampleState,
+    concepts: [
+      { id: "zeta", term: "Zeta Engine", aliases: ["ZE"], category: "Inference", definition: "Final letter concept [1].", source_ids: [1], verified_by: "web_fetch" },
+      { id: "alpha", term: "alpha waves", category: "Signals", definition: "First letter concept [1].", source_ids: [1], verified_by: "web_fetch" },
+      { id: "flux-2", term: "Flux.2", aliases: ["FLUX.2 [dev]"], category: "Architecture", definition: "Flow-matching generator [1].", source_ids: [1], verified_by: "web_fetch" },
+    ],
+  };
+  const { main, nav } = runPortal(state);
+  nav.querySelector('[data-nav-view="concepts"]').dispatch("click");
+
+  // Dedicated local search plus live count, A-Z group headings, sorted order.
+  assert.ok(main.innerHTML.includes("data-concepts-search"));
+  assert.ok(main.innerHTML.includes("Showing 3 of 3 concepts"));
+  assert.ok(main.innerHTML.includes('data-concept-group="A"'));
+  assert.ok(main.innerHTML.includes('data-concept-group="F"'));
+  assert.ok(main.innerHTML.includes('data-concept-group="Z"'));
+  const iAlpha = main.innerHTML.indexOf("alpha waves");
+  const iFlux = main.innerHTML.indexOf("Flux.2");
+  const iZeta = main.innerHTML.indexOf("Zeta Engine");
+  assert.ok(iAlpha > -1 && iAlpha < iFlux && iFlux < iZeta, "concepts render in alphabetical order");
+
+  // Typing in the local search filters the results zone in place.
+  const input = main.querySelector("[data-concepts-search]");
+  assert.ok(input);
+  input.value = "flux";
+  input.dispatch("input", { target: input });
+  let zone = main.querySelector("[data-concepts-results]");
+  assert.ok(zone.innerHTML.includes("Flux.2"));
+  assert.ok(!zone.innerHTML.includes("Zeta Engine"));
+  assert.ok(zone.innerHTML.includes("Showing 1 of 3 concepts"));
+
+  // Clear restores the full grouped glossary.
+  const clear = main.querySelector("[data-clear-concepts]");
+  assert.ok(clear);
+  clear.dispatch("click");
+  zone = main.querySelector("[data-concepts-results]");
+  assert.ok(zone.innerHTML.includes("Zeta Engine"));
+  assert.ok(zone.innerHTML.includes("Showing 3 of 3 concepts"));
 });

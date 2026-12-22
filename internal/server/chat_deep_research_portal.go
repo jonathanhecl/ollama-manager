@@ -1170,6 +1170,7 @@ button { font-family: inherit; }
   font-size: 0.88rem;
 }
 .step-row:last-child { border-bottom: none; }
+.step-phase { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); margin: 14px 0 6px; }
 .exp-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .exp-chip {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -2655,15 +2656,23 @@ button { font-family: inherit; }
           const steps = Array.isArray(g.steps) ? g.steps : [];
           const done = steps.filter((s) => s.status === "done").length;
           const pct = steps.length ? Math.round((done / steps.length) * 100) : 0;
-          const stepsHtml = steps.map((st) => {
+          let stepsHtml = "";
+          let lastPhase = "";
+          for (const st of steps) {
+            const phaseMatch = String(st.title || "").match(/^(outline|explore|draft|review|assemble)\s*:/i);
+            const phase = phaseMatch ? phaseMatch[1].toLowerCase() : "";
+            if (phase && phase !== lastPhase) {
+              stepsHtml += '<div class="step-phase">' + esc(phase) + "</div>";
+              lastPhase = phase;
+            }
             const ic = st.status === "done" ? "✓" : st.status === "blocked" ? "!" : st.status === "in_progress" ? "◌" : "○";
             const cls = st.status === "done" ? "badge-good" : st.status === "blocked" ? "badge-warn" : "badge-muted";
-            return '<div class="step-row"><span class="badge ' + cls + '">' + ic + " " + esc(st.status) + "</span>" +
+            stepsHtml += '<div class="step-row"><span class="badge ' + cls + '">' + ic + " " + esc(st.status) + "</span>" +
               '<div style="min-width:0;flex:1;"><div><strong>' + esc(st.title) + "</strong>" +
                 (st.kind ? ' <span class="badge badge-muted">' + esc(st.kind) + "</span>" : "") +
                 (st.elapsed_ms ? ' <span class="badge badge-muted">' + esc(fmtElapsed(st.elapsed_ms)) + "</span>" : "") +
               "</div>" + (st.notes ? '<div class="ref-meta">' + esc(st.notes) + "</div>" : "") + "</div></div>";
-          }).join("");
+          }
           const exps = (g.experiments || []).length
             ? '<div class="exp-list"><span class="brand-sub" style="align-self:center;font-weight:600;">Executed:</span>' + g.experiments.map((ex) => '<span class="exp-chip">' + esc(ex) + "</span>").join("") + "</div>"
             : "";

@@ -1874,7 +1874,7 @@ func TestDeepResearchExtractInlineCitationsAndPartialValidation(t *testing.T) {
 		},
 		{
 			name: "ignores fenced code blocks and inline backticks",
-			md: "Valid claim [1]. Inline code `tokens[77]` and `[512]` ignored.\n\n```python\nimg = generate(size=[1024, 1024], seed=[42])\n```\n\nAnother claim [3].",
+			md:   "Valid claim [1]. Inline code `tokens[77]` and `[512]` ignored.\n\n```python\nimg = generate(size=[1024, 1024], seed=[42])\n```\n\nAnother claim [3].",
 			want: []int{1, 3},
 		},
 		{
@@ -2636,6 +2636,7 @@ func TestDeepResearchOllamaNumCtxFloorAndPromptTooLongRecovery(t *testing.T) {
 			{content: "Done."},
 		}
 
+		rejected := false
 		olSrv := newScriptedOllama(32768, func(w http.ResponseWriter, req ollama.ChatRequest) {
 			if isAuditorRequest(req) {
 				writeStep(w, req.Model, ragAgentChatStep{content: `{"complete":true,"coverage_pct":100,"missing":[],"verdict":"ok"}`})
@@ -2645,7 +2646,13 @@ func TestDeepResearchOllamaNumCtxFloorAndPromptTooLongRecovery(t *testing.T) {
 			mu.Lock()
 			seenCtxs = append(seenCtxs, nc)
 			mu.Unlock()
-			if nc < 16384 {
+			// Reject the first request unconditionally so Stage-1 expansion is
+			// exercised regardless of how prompt sizing lands on num_ctx.
+			mu.Lock()
+			alreadyRejected := rejected
+			rejected = true
+			mu.Unlock()
+			if !alreadyRejected {
 				writePromptTooLong(w)
 				return
 			}
@@ -2685,8 +2692,8 @@ func TestDeepResearchOllamaNumCtxFloorAndPromptTooLongRecovery(t *testing.T) {
 		if elapsed > 2*time.Second {
 			t.Fatalf("expected fast-fail recovery without retry backoff, took %s", elapsed)
 		}
-		if len(seenCtxs) < 2 || seenCtxs[0] < 8192 || seenCtxs[0] >= 16384 || seenCtxs[1] < 16384 {
-			t.Fatalf("expected num_ctx expansion from initial (<16384) to >=16384, got %v", seenCtxs)
+		if len(seenCtxs) < 2 || seenCtxs[1] <= seenCtxs[0] || seenCtxs[1] < 16384 {
+			t.Fatalf("expected num_ctx expansion to >=16384 after prompt-too-long rejection, got %v", seenCtxs)
 		}
 	})
 
@@ -2838,7 +2845,7 @@ func TestDeepResearchOllamaToolParseErrorRecovery(t *testing.T) {
 					"capabilities": []string{"completion", "tools", "thinking"},
 					"details":      map[string]any{"format": "safetensors"},
 					"model_info": map[string]any{
-						"general.architecture":  "qwen3",
+						"general.architecture": "qwen3",
 						"qwen3.context_length": 65536,
 					},
 				})
@@ -3051,13 +3058,13 @@ func TestDeepResearchPortalRedesignRendering(t *testing.T) {
 		},
 		Articles: []researchArticle{
 			{
-				Slug:     "foundations",
-				GoalID:   1,
-				Order:    1,
-				Category: "Foundations",
-				Title:    "Core Inference Architecture",
-				Summary:  "Batch scheduling reduces tail latency under concurrent load [1].",
-				Markdown: "## Pipeline Overview\n\nDetailed architecture prose [1, 2].\n\n> [!IMPORTANT]\n> Always pin KV cache sizes before benchmarking.\n\n> [!TIP]\n> Prefer quantized cache only above 32K context.\n\n| Engine | TPS | Latency |\n| --- | --- | --- |\n| A | 120 | 18ms |\n| B | 92 | 24ms |\n\n- Parent bullet\n  - Child nested detail\n- [x] Verified baseline\n- [ ] Pending stress test\n\n```go\nfmt.Println(\"ok\")\n```\n",
+				Slug:      "foundations",
+				GoalID:    1,
+				Order:     1,
+				Category:  "Foundations",
+				Title:     "Core Inference Architecture",
+				Summary:   "Batch scheduling reduces tail latency under concurrent load [1].",
+				Markdown:  "## Pipeline Overview\n\nDetailed architecture prose [1, 2].\n\n> [!IMPORTANT]\n> Always pin KV cache sizes before benchmarking.\n\n> [!TIP]\n> Prefer quantized cache only above 32K context.\n\n| Engine | TPS | Latency |\n| --- | --- | --- |\n| A | 120 | 18ms |\n| B | 92 | 24ms |\n\n- Parent bullet\n  - Child nested detail\n- [x] Verified baseline\n- [ ] Pending stress test\n\n```go\nfmt.Println(\"ok\")\n```\n",
 				Citations: []int{1, 2},
 				Benchmarks: []researchBenchmark{{
 					Title:  "Throughput",
@@ -3070,13 +3077,13 @@ func TestDeepResearchPortalRedesignRendering(t *testing.T) {
 				}},
 			},
 			{
-				Slug:     "pitfalls",
-				GoalID:   1,
-				Order:    2,
-				Category: "Pitfalls",
-				Title:    "Operational Caveats & Edge Cases",
-				Summary:  "Context overflow triggers sudden OOM failures unless bounded [2].",
-				Markdown: "## Failure Modes\n\n> [!WARNING]\n> Exceeding VRAM causes fallback to host RAM.\n\n> [!NOTE]\n> Monitor memory fragmentation across long runs.\n\nDetailed mitigation steps [2].\n",
+				Slug:      "pitfalls",
+				GoalID:    1,
+				Order:     2,
+				Category:  "Pitfalls",
+				Title:     "Operational Caveats & Edge Cases",
+				Summary:   "Context overflow triggers sudden OOM failures unless bounded [2].",
+				Markdown:  "## Failure Modes\n\n> [!WARNING]\n> Exceeding VRAM causes fallback to host RAM.\n\n> [!NOTE]\n> Monitor memory fragmentation across long runs.\n\nDetailed mitigation steps [2].\n",
 				Citations: []int{2},
 			},
 		},

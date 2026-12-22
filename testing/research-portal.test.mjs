@@ -684,3 +684,28 @@ test("article timeline renders dated events in screen and print", () => {
   assert.ok(printAll.innerHTML.includes("Timeline"));
   assert.ok(printAll.innerHTML.includes("Lockdown begins"));
 });
+
+test("plan view groups steps by phase prefix", () => {
+  const state = JSON.parse(JSON.stringify(sampleState));
+  state.goals[0].steps = [
+    { id: "o1", title: "Outline: report skeleton", kind: "write", status: "done" },
+    { id: "e1", title: "Explore: engine internals", kind: "research", status: "in_progress" },
+    { id: "e2", title: "Explore: caching behaviour", kind: "research", status: "pending" },
+    { id: "r1", title: "Review: gaps and final structure", kind: "verify", status: "pending" },
+  ];
+  const { main, nav } = runPortal(state);
+  nav.querySelector('[data-nav-view="plan"]').dispatch("click");
+
+  // One phase heading per consecutive phase run; titles stay intact.
+  assert.ok(main.innerHTML.includes('step-phase">outline'));
+  assert.ok(main.innerHTML.includes('step-phase">explore'));
+  assert.ok(main.innerHTML.includes('step-phase">review'));
+  assert.ok(main.innerHTML.includes("Outline: report skeleton"));
+  assert.ok(main.innerHTML.includes("Review: gaps and final structure"));
+  const oi = main.innerHTML.indexOf('step-phase">outline');
+  const ei = main.innerHTML.indexOf('step-phase">explore');
+  const ri = main.innerHTML.indexOf('step-phase">review');
+  assert.ok(oi >= 0 && ei > oi && ri > ei, "phase headings keep plan order");
+  // Consecutive same-phase steps share a single heading.
+  assert.equal(main.innerHTML.split('step-phase">explore').length - 1, 1);
+});

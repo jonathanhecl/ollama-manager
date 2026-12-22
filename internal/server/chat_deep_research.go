@@ -979,7 +979,7 @@ func deepResearchToolDefinitions() []any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "research_plan",
-				"description": "Create or update the checklist of sub-goals/steps for the active research goal, and optionally set the portal title/subtitle.",
+				"description": "Create or update the checklist of sub-goals/steps for the active research goal, and optionally set the portal title/subtitle. Plan in ordered phases (Outline -> Explore -> Draft -> Review -> Assemble) with matching title prefixes; the Review phase is mandatory before finishing.",
 				"parameters": map[string]any{
 					"type":     "object",
 					"required": []string{"steps"},
@@ -1008,7 +1008,7 @@ func deepResearchToolDefinitions() []any {
 						},
 						"steps": map[string]any{
 							"type":        "array",
-							"description": "Sub-goals/tasks required to fulfill 100% of the user goal. Start with initial reconnaissance steps when concepts are unfamiliar, and update/replace (replace=true) once real concepts are discovered from fetched sources.",
+							"description": "Sub-goals/tasks required to fulfill 100% of the user goal. Order steps by phase using prefixes Outline:/Explore:/Draft:/Review:/Assemble: — outline the full skeleton first (chapters/points/evidence needed), explore topic by topic (resource volume scales with depth), draft as you explore, review all drafts + concepts and fix the final structure, then assemble. Start with scout reconnaissance steps when concepts are unfamiliar, and update/replace (replace=true) once real concepts are discovered from fetched sources.",
 							"items": map[string]any{
 								"type":     "object",
 								"required": []string{"title", "status"},
@@ -1271,7 +1271,7 @@ func compactDeepResearchToolDefinitions() []any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "research_plan",
-				"description": "Create or update Goal steps.",
+				"description": "Create or update Goal steps (ordered phases: Outline/Explore/Draft/Review/Assemble).",
 				"parameters": map[string]any{
 					"type":     "object",
 					"required": []string{"steps"},
@@ -1432,6 +1432,7 @@ RULES:
 - EPISTEMIC PRIORITY #1: Primary evidence overrides pretraining memory. NEVER conceive, define, or assume unfamiliar/user-named concepts without investigating them FIRST via 'web_search' + 'web_fetch' (or 'exec').
 - Use native structured tool calls ONLY (never write tool calls as prose, code blocks, or raw XML/reasoning tags).
 - Scout key concepts with 'web_search' + 'web_fetch', store verified definitions via 'research_save_concept' (requires fetched source_ids), and consult 'research_lookup' / 'research_read_source' before drafting or refining plans. Cite ONLY valid Source Ledger [N] IDs.
+- PHASED PLANNING (mandatory order): 1) OUTLINE first ('research_plan' + 'brief' skeleton of chapters/points/evidence needed, prefix 'Outline:'); 2) EXPLORE topic by topic ('Explore:' — resources visited scale with DEPTH); 3) DRAFT living chapters as you explore ('Draft:'); 4) REVIEW all drafts + concepts ('Review:' — mandatory: gaps/duplicates/thin sections/order, decide the final structure); 5) ASSEMBLE fixes + consolidation, then finish ('Assemble:'). Never mark later-phase steps done before earlier phases complete.
 - Publish or update ONE article at a time: create a 400-600 word foundation with 'research_publish_article' (reuse exact slug to update existing), then expand/edit with 'research_append_section' / 'research_edit_section' (use ##/### sections, fully developed sections (multiple paragraphs of analysis per ## section, with evidence, examples and [N] citations — never a few lead-in lines per section), Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING]/[!CAUTION] callouts; avoid redundancy across chapters; match the Research Goal language).
 - Handle pending user directives ('user-*') strictly ONE BY ONE in order using existing sources/articles first without unnecessary extra web searches, and mark each completed directive 'done' in 'research_plan'.
 - Run 'finish_research' before giving your final chat summary.`,
@@ -1612,8 +1613,14 @@ MANDATORY RESEARCH PROTOCOL:
    - Before drafting/expanding sections, query 'research_lookup' (Concept RAG) or 'research_read_source'. Fetched primary evidence ALWAYS WINS over pretraining.
    - Use native structured tool calls only—never emit tool calls inside Markdown, code blocks, or XML/thinking tags.
 
-1. **Plan & Refine ('research_plan')**:
-   - Start with reconnaissance steps for unfamiliar terms, or verifiable sub-goals (kind: research | experiment | verify | write); update or 'replace: true' as fetched facts reshape scope.
+1. **Phased Planning & Refine ('research_plan') — MANDATORY ORDER**:
+   - Plan in 5 ordered phases, keeping steps grouped by phase with title prefixes 'Outline:', 'Explore:', 'Draft:', 'Review:', 'Assemble:' (ids like o1/e1/d1/r1/a1). Phases run strictly in order: never start a later phase before the previous one is complete, and never mark a step 'done' before its phase actually happened.
+   - **Phase 1 — OUTLINE (draft skeleton first)**: before deep exploration, sketch the full structure in 'research_plan' + 'brief': the chapters/points the final report will need, what question each must answer, what evidence each requires, and out-of-scope topics. Run the scout recon (protocol 0) first only when terms are unfamiliar. The outline is a working draft you will revise — but write it BEFORE exploring topic by topic.
+   - **Phase 2 — EXPLORE**: execute the outline topic by topic ('web_search'/'web_fetch', experiments, 'research_save_concept'). How many resources you visit scales with the depth profile: sufficiency is judged per outline point, not by hoarding random sources.
+   - **Phase 3 — DRAFT**: grow the living draft chapter by chapter as each topic gets explored (protocol 4 cadence); do NOT wait for all exploration to finish before writing.
+   - **Phase 4 — REVIEW (mandatory, never skip)**: once every outline chapter exists as a draft, STOP exploring and re-read ALL articles plus the saved concepts ('research_get_article' / 'research_lookup'). Audit coverage against the outline and the goal: missing points, duplicates, thin sections, wrong ordering, stale claims. Decide the FINAL structure now that concepts and evidence are known (merge/split/rename/reorder chapters) and record the fixes as plan steps; update or 'replace: true' as fetched facts reshape scope (sub-goal kinds: research | experiment | verify | write).
+   - **Phase 5 — ASSEMBLE**: apply the review fixes plus the consolidation pass, then call 'finish_research'.
+   - If mid-exploration evidence reshapes the scope (new subtopics or dead ends), run a mini re-outline first — update 'brief' and the phase steps via 'research_plan' — before exploring further.
    - **ORDERED USER DIRECTIVES RULE (HIGHEST PRIORITY)**: When pending 'user-dN' steps exist, pause older unrelated steps and execute them **STRICTLY ONE BY ONE IN ORDER** (start with the single 'in_progress' 'user-dN'). Check 'research_lookup'/'research_read_source'/'research_get_article' first instead of extra web searches; edit pages in place and mark that exact 'user-dN' step 'done' before advancing.
 
 2. **Investigate & Cross-Check (Web Research & Concept Store)**:

@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -13,15 +15,166 @@ import (
 	"github.com/gense/ollama-manager/internal/ollama"
 )
 
+type gatewayVersionCacheEntry struct {
+	version   string
+	expiresAt time.Time
+}
+
 // ---------- Gateway: Ollama-native endpoints ----------
 
 // gatewayOllamaRoutes registers the Ollama-compatible mux behind the Bearer
 // middleware. Called from gatewayRoutes so both protocols share one listener.
 func (s *Server) gatewayOllamaRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /{$}", s.requireGatewayKey(http.HandlerFunc(s.handleGatewayRoot)))
+	mux.Handle("GET /api/version", s.requireGatewayKey(http.HandlerFunc(s.handleGatewayVersion)))
+	mux.Handle("GET /api/ps", s.requireGatewayKey(http.HandlerFunc(s.handleGatewayPS)))
 	mux.Handle("GET /api/tags", s.requireGatewayKey(http.HandlerFunc(s.handleGatewayTags)))
 	mux.Handle("POST /api/chat", s.requireGatewayKey(http.HandlerFunc(s.handleGatewayOllamaChat)))
 	mux.Handle("POST /api/generate", s.requireGatewayKey(http.HandlerFunc(s.handleGatewayOllamaGenerate)))
 	mux.Handle("POST /api/show", s.requireGatewayKey(http.HandlerFunc(s.handleGatewayShow)))
+}
+
+func (s *Server) handleGatewayRoot(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("Ollama is running"))
+}
+
+func (s *Server) cachedExternalVersion(ctx context.Context, rawURL, apiKey string) string {
+	base := externalBaseURL(rawURL)
+	if base == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(base + "\x00" + apiKey))
+	key := hex.EncodeToString(sum[:])
+
+	now := time.Now()
+	s.gwVerMu.Lock()
+	if s.gwVerCache != nil {
+		if entry, ok := s.gwVerCache[key]; ok && now.Before(entry.expiresAt) {
+			s.gwVerMu.Unlock()
+			return entry.version
+		}
+	}
+	s.gwVerMu.Unlock()
+
+	ver := probeExternalVersion(ctx, rawURL, apiKey)
+	ttl := 30 * time.Second
+	if ver != "" {
+		ttl = 5 * time.Minute
+	}
+	s.gwVerMu.Lock()
+	if s.gwVerCache == nil {
+		s.gwVerCache = make(map[string]gatewayVersionCacheEntry)
+	}
+	s.gwVerCache[key] = gatewayVersionCacheEntry{
+		version:   ver,
+		expiresAt: time.Now().Add(ttl),
+	}
+	s.gwVerMu.Unlock()
+	return ver
+}
+
+func (s *Server) handleGatewayVersion(w http.ResponseWriter, r *http.Request) {
+	verCtx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+	ollamaVer, err := s.ollama.Version(verCtx)
+	cancel()
+	if err != nil {
+		ollamaVer = ""
+	}
+
+	entries, _ := s.gatewayExposedEntries(r.Context(), nil)
+	type backendKey struct {
+		provider string
+		baseURL  string
+	}
+	seen := make(map[backendKey]bool)
+	var backends []map[string]any
+	firstExtVer := ""
+	for _, e := range entries {
+		if e.External == nil {
+			continue
+		}
+		prov := strings.TrimSpace(e.External.Provider)
+		if prov == "" {
+			prov = "external"
+		}
+		base := externalBaseURL(e.External.URL)
+		bk := backendKey{provider: prov, baseURL: base}
+		if seen[bk] {
+			continue
+		}
+		seen[bk] = true
+		extVer := s.cachedExternalVersion(r.Context(), e.External.URL, e.External.APIKey)
+		if extVer != "" && firstExtVer == "" {
+			firstExtVer = extVer
+		}
+		b := map[string]any{"provider": prov}
+		if extVer != "" {
+			b["version"] = extVer
+		}
+		backends = append(backends, b)
+	}
+
+	gatewaySemver := "0.0.0-dev"
+	if fields := strings.Fields(s.versionInfo); len(fields) > 0 && fields[0] != "dev" {
+		gatewaySemver = fields[0]
+	}
+
+	primaryVersion := gatewaySemver
+	if ollamaVer != "" {
+		primaryVersion = ollamaVer
+	} else if firstExtVer != "" {
+		primaryVersion = firstExtVer
+	}
+
+	resp := map[string]any{
+		"version": primaryVersion,
+		"gateway": "ollama-manager",
+	}
+	if s.versionInfo != "" {
+		resp["gateway_version"] = s.versionInfo
+	}
+	if ollamaVer != "" {
+		resp["ollama_version"] = ollamaVer
+	}
+	if len(backends) > 0 {
+		resp["backends"] = backends
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *Server) handleGatewayPS(w http.ResponseWriter, r *http.Request) {
+	entries, err := s.gatewayExposedEntries(r.Context(), nil)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{"models": []ollama.RunningModel{}})
+		return
+	}
+	exposed := make([]string, 0, len(entries))
+	for _, e := range entries {
+		exposed = append(exposed, e.Name)
+	}
+	running, err := s.ollama.PS(r.Context())
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{"models": []ollama.RunningModel{}})
+		return
+	}
+	filtered := make([]ollama.RunningModel, 0, len(running))
+	for _, rm := range running {
+		if gatewayResolveModel(rm.Name, exposed) != "" {
+			filtered = append(filtered, rm)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{"models": filtered})
 }
 
 // writeGatewayOllamaError uses Ollama's {"error": "msg"} shape.
@@ -181,6 +334,15 @@ func (s *Server) handleGatewayShow(w http.ResponseWriter, r *http.Request) {
 	if len(caps) == 0 {
 		caps = []string{"completion"}
 	}
+	modelInfo := map[string]any{
+		"general.architecture": "external",
+	}
+	if entry.External.ContextLength > 0 {
+		modelInfo["external.context_length"] = entry.External.ContextLength
+	}
+	if prov := strings.TrimSpace(entry.External.Provider); prov != "" {
+		modelInfo["external.provider"] = prov
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -196,7 +358,7 @@ func (s *Server) handleGatewayShow(w http.ResponseWriter, r *http.Request) {
 			"parameter_size":     "",
 			"quantization_level": "",
 		},
-		"model_info":   map[string]any{},
+		"model_info":   modelInfo,
 		"capabilities": caps,
 	})
 }
@@ -339,6 +501,12 @@ func (s *Server) handleGatewayOllamaChat(w http.ResponseWriter, r *http.Request)
 	stream := true
 	if raw.Stream != nil {
 		stream = *raw.Stream
+	}
+	if raw.Think != nil {
+		if lvl, ok := normalizeGatewayThinkLevel(string(*raw.Think)); ok {
+			t := lvl
+			raw.Think = &t
+		}
 	}
 	body := ollama.ChatRequest{
 		Model:    raw.Model,
@@ -519,6 +687,12 @@ func (s *Server) handleGatewayOllamaGenerate(w http.ResponseWriter, r *http.Requ
 		msgs = append(msgs, ollama.ChatMessage{Role: "system", Content: body.System})
 	}
 	msgs = append(msgs, ollama.ChatMessage{Role: "user", Content: body.Prompt, Images: body.Images})
+	if body.Think != nil {
+		if lvl, ok := normalizeGatewayThinkLevel(string(*body.Think)); ok {
+			t := lvl
+			body.Think = &t
+		}
+	}
 	req := ollama.ChatRequest{Model: resolved, Messages: msgs, Stream: true, Think: body.Think}
 	if len(body.Options) > 0 {
 		req.Options = body.Options

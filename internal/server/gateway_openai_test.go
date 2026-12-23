@@ -442,3 +442,271 @@ func TestGatewayExposedWithTestsStore(t *testing.T) {
 		t.Fatalf("status = %d", rr.Code)
 	}
 }
+
+func TestGatewayModelsEnrichedMetadata(t *testing.T) {
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"models": []any{
+					map[string]any{
+						"name":    "local-rich:latest",
+						"model":   "local-rich:latest",
+						"digest":  "dig-rich",
+						"details": map[string]any{"format": "safetensors", "family": "qwen3"},
+					},
+					map[string]any{
+						"name":    "local-plain:latest",
+						"model":   "local-plain:latest",
+						"digest":  "dig-plain",
+						"details": map[string]any{"format": "gguf", "family": "llama"},
+					},
+				},
+			})
+		case "/api/show":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["name"] == "local-rich:latest" {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"details":      map[string]any{"format": "safetensors", "family": "qwen3"},
+					"model_info":   map[string]any{"general.architecture": "qwen3vl", "qwen3vl.context_length": 65536},
+					"capabilities": []string{"completion", "tools", "thinking", "vision"},
+				})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"details":      map[string]any{"format": "gguf", "family": "llama"},
+				"model_info":   map[string]any{"general.architecture": "llama"},
+				"capabilities": []string{"completion"},
+			})
+		default:
+			http.Error(w, "nope", http.StatusNotFound)
+		}
+	}))
+	defer ollamaSrv.Close()
+
+	srv := newTestServer(t, ollamaSrv.URL)
+	rec, err := srv.externalModels.Upsert("", "qwen4-35b-a3b", "http://omlx.local:8000/v1", "secret", []string{"completion", "tools", "thinking", "vision"}, false, "oMLX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.externalModels.SetContextLength(rec.ID, 131072)
+	srv.externalModels.SetReasoningConfig(rec.ID, []string{"off", "low", "medium", "high"}, "medium")
+
+	if _, err := srv.externalModels.Upsert("", "plain-ext", "http://plain.local:8000/v1", "", []string{"completion"}, false, "vLLM"); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := gatewayDo(t, srv, http.MethodGet, "/v1/models", "", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]map[string]any{}
+	for _, m := range out.Data {
+		byID[m["id"].(string)] = m
+	}
+
+	// External rich oMLX model.
+	ext := byID["qwen4-35b-a3b"]
+	if ext == nil {
+		t.Fatalf("missing qwen4-35b-a3b in %v", byID)
+	}
+	if ext["owned_by"] != "ollama-manager" {
+		t.Fatalf("owned_by = %v, want ollama-manager", ext["owned_by"])
+	}
+	if ext["provider"] != "oMLX" {
+		t.Fatalf("provider = %v, want oMLX", ext["provider"])
+	}
+	if ext["vision"] != true || ext["thinking"] != true || ext["reasoning"] != true || ext["tools"] != true {
+		t.Fatalf("capability booleans mismatch: %v", ext)
+	}
+	if ext["context_length"] != float64(131072) || ext["max_model_len"] != float64(131072) {
+		t.Fatalf("context mismatch: %v", ext)
+	}
+	arch := ext["architecture"].(map[string]any)
+	if arch["modality"] != "text+image->text" {
+		t.Fatalf("modality = %v", arch)
+	}
+	if ext["reasoning_default"] != "medium" {
+		t.Fatalf("reasoning_default = %v", ext["reasoning_default"])
+	}
+	opts := ext["reasoning_options"].([]any)[0].(map[string]any)
+	if opts["type"] != "effort" || opts["default"] != "medium" {
+		t.Fatalf("reasoning_options = %v", opts)
+	}
+	if vals := opts["values"].([]any); len(vals) != 4 || vals[0] != "off" || vals[3] != "high" {
+		t.Fatalf("reasoning_options.values = %v", vals)
+	}
+
+	// External plain model omits reasoning & context fields.
+	plainExt := byID["plain-ext"]
+	if plainExt == nil {
+		t.Fatalf("missing plain-ext")
+	}
+	if plainExt["vision"] != false || plainExt["thinking"] != false || plainExt["tools"] != false {
+		t.Fatalf("plain-ext flags = %v", plainExt)
+	}
+	for _, omitted := range []string{"context_length", "max_model_len", "reasoning_efforts", "reasoning_options", "reasoning_default"} {
+		if _, exists := plainExt[omitted]; exists {
+			t.Fatalf("plain-ext should omit %q, got %v", omitted, plainExt[omitted])
+		}
+	}
+
+	// Local rich Ollama model.
+	localRich := byID["local-rich:latest"]
+	if localRich == nil {
+		t.Fatalf("missing local-rich:latest")
+	}
+	if localRich["provider"] != "ollama" || localRich["vision"] != true || localRich["thinking"] != true || localRich["tools"] != true {
+		t.Fatalf("local-rich = %v", localRich)
+	}
+	if localRich["context_length"] != float64(65536) {
+		t.Fatalf("local-rich context_length = %v", localRich["context_length"])
+	}
+	lArch := localRich["architecture"].(map[string]any)
+	if lArch["family"] != "qwen3vl" || lArch["modality"] != "text+image->text" {
+		t.Fatalf("local-rich architecture = %v", lArch)
+	}
+	if effs := localRich["reasoning_efforts"].([]any); len(effs) != 4 || effs[0] != "none" || effs[3] != "high" {
+		t.Fatalf("local-rich default reasoning_efforts = %v", effs)
+	}
+
+	// Local plain Ollama model.
+	localPlain := byID["local-plain:latest"]
+	if localPlain == nil {
+		t.Fatalf("missing local-plain:latest")
+	}
+	if localPlain["thinking"] != false || localPlain["vision"] != false {
+		t.Fatalf("local-plain = %v", localPlain)
+	}
+	if _, exists := localPlain["reasoning_options"]; exists {
+		t.Fatalf("local-plain should omit reasoning_options")
+	}
+	if _, exists := localPlain["context_length"]; exists {
+		t.Fatalf("local-plain should omit zero context_length")
+	}
+}
+
+func TestGatewayModelByID(t *testing.T) {
+	ollamaSrv := fakeOllamaChat(t, []string{"local-a:latest"}, nil)
+	defer ollamaSrv.Close()
+	srv := newTestServer(t, ollamaSrv.URL)
+	if _, err := srv.externalModels.Upsert("", "hf.co/org/model", "http://omlx.local:8000/v1", "", []string{"completion", "vision"}, false, "oMLX"); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		path     string
+		wantCode int
+		wantID   string
+	}{
+		{name: "exact local", path: "/v1/models/local-a:latest", wantCode: http.StatusOK, wantID: "local-a:latest"},
+		{name: "local without latest suffix", path: "/v1/models/local-a", wantCode: http.StatusOK, wantID: "local-a:latest"},
+		{name: "external id with slashes", path: "/v1/models/hf.co/org/model", wantCode: http.StatusOK, wantID: "hf.co/org/model"},
+		{name: "unknown model", path: "/v1/models/does-not-exist", wantCode: http.StatusNotFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := gatewayDo(t, srv, http.MethodGet, tc.path, "", "")
+			if rr.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d (body=%s)", rr.Code, tc.wantCode, rr.Body.String())
+			}
+			var out map[string]any
+			if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantCode == http.StatusNotFound {
+				errObj, _ := out["error"].(map[string]any)
+				if errObj["code"] != "model_not_found" {
+					t.Fatalf("error = %v, want model_not_found", out)
+				}
+				return
+			}
+			if out["id"] != tc.wantID || out["owned_by"] != "ollama-manager" {
+				t.Fatalf("model = %v, want id=%q", out, tc.wantID)
+			}
+		})
+	}
+}
+
+func TestGatewayInboundThinkingLevels(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+	thinkPtr := func(v ollama.ThinkLevel) *ollama.ThinkLevel { return &v }
+
+	cases := []struct {
+		name string
+		in   gatewayChatRequest
+		want string
+	}{
+		{name: "reasoning_effort none", in: gatewayChatRequest{ReasoningEffort: "none"}, want: "off"},
+		{name: "reasoning_effort off", in: gatewayChatRequest{ReasoningEffort: "off"}, want: "off"},
+		{name: "reasoning_effort minimal", in: gatewayChatRequest{ReasoningEffort: "minimal"}, want: "low"},
+		{name: "reasoning_effort low", in: gatewayChatRequest{ReasoningEffort: "low"}, want: "low"},
+		{name: "reasoning_effort medium", in: gatewayChatRequest{ReasoningEffort: "medium"}, want: "medium"},
+		{name: "reasoning_effort high", in: gatewayChatRequest{ReasoningEffort: "high"}, want: "high"},
+		{name: "reasoning_effort xhigh", in: gatewayChatRequest{ReasoningEffort: "xhigh"}, want: "max"},
+		{name: "reasoning_effort max", in: gatewayChatRequest{ReasoningEffort: "max"}, want: "max"},
+		{name: "reasoning_effort auto", in: gatewayChatRequest{ReasoningEffort: "auto"}, want: "auto"},
+		{name: "reasoning object effort", in: gatewayChatRequest{Reasoning: map[string]any{"effort": "high"}}, want: "high"},
+		{name: "reasoning object enabled false", in: gatewayChatRequest{Reasoning: map[string]any{"enabled": false}}, want: "off"},
+		{name: "reasoning object exclude true", in: gatewayChatRequest{Reasoning: map[string]any{"exclude": true}}, want: "off"},
+		{name: "enable_thinking false", in: gatewayChatRequest{EnableThinking: boolPtr(false)}, want: "off"},
+		{name: "enable_thinking true", in: gatewayChatRequest{EnableThinking: boolPtr(true)}, want: "auto"},
+		{name: "chat_template_kwargs effort", in: gatewayChatRequest{ChatTemplateKwargs: map[string]any{"reasoning_effort": "medium"}}, want: "medium"},
+		{name: "chat_template_kwargs enable_thinking false", in: gatewayChatRequest{ChatTemplateKwargs: map[string]any{"enable_thinking": false}}, want: "off"},
+		{name: "thinking disabled", in: gatewayChatRequest{Thinking: map[string]any{"type": "disabled"}}, want: "off"},
+		{name: "thinking budget 0 auto", in: gatewayChatRequest{Thinking: map[string]any{"type": "enabled", "budget_tokens": float64(0)}}, want: "auto"},
+		{name: "thinking budget low", in: gatewayChatRequest{Thinking: map[string]any{"type": "enabled", "budget_tokens": float64(2048)}}, want: "low"},
+		{name: "thinking budget medium", in: gatewayChatRequest{Thinking: map[string]any{"type": "enabled", "budget_tokens": float64(8192)}}, want: "medium"},
+		{name: "thinking budget high", in: gatewayChatRequest{Thinking: map[string]any{"type": "enabled", "budget_tokens": float64(24576)}}, want: "high"},
+		{name: "thinking budget max", in: gatewayChatRequest{Thinking: map[string]any{"type": "enabled", "budget_tokens": float64(65536)}}, want: "max"},
+		{name: "ollama think alias xhigh", in: gatewayChatRequest{Think: thinkPtr("xhigh")}, want: "max"},
+		{
+			name: "precedence reasoning_effort wins",
+			in: gatewayChatRequest{
+				ReasoningEffort:    "low",
+				Reasoning:          map[string]any{"effort": "high"},
+				Think:              thinkPtr("max"),
+				Thinking:           map[string]any{"type": "disabled"},
+				ChatTemplateKwargs: map[string]any{"enable_thinking": false},
+				EnableThinking:     boolPtr(false),
+			},
+			want: "low",
+		},
+		{
+			name: "precedence reasoning beats think",
+			in: gatewayChatRequest{
+				Reasoning: map[string]any{"effort": "medium"},
+				Think:     thinkPtr("off"),
+			},
+			want: "medium",
+		},
+		{name: "absent returns nil", in: gatewayChatRequest{}, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.in.Model = "m"
+			tc.in.Messages = []gatewayInboundMessage{{Role: "user", Content: "hi"}}
+			req, err := gatewayToChatRequest(tc.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if req.Think != nil {
+					t.Fatalf("Think = %q, want nil", *req.Think)
+				}
+				return
+			}
+			if req.Think == nil || string(*req.Think) != tc.want {
+				t.Fatalf("Think = %v, want %q", req.Think, tc.want)
+			}
+		})
+	}
+}

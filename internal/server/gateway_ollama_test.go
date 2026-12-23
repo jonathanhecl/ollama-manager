@@ -340,3 +340,236 @@ func TestGatewayGenerate(t *testing.T) {
 		t.Fatalf("unknown model status = %d, want 404", rr.Code)
 	}
 }
+
+func TestGatewayVersion(t *testing.T) {
+	omlxVerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": "0.9.3"})
+		default:
+			http.Error(w, "nope", http.StatusNotFound)
+		}
+	}))
+	defer omlxVerSrv.Close()
+
+	silentExtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "nope", http.StatusNotFound)
+	}))
+	defer silentExtSrv.Close()
+
+	cases := []struct {
+		name           string
+		ollamaVersion  string
+		ollamaDown     bool
+		extURL         string
+		extKey         string
+		extProvider    string
+		srvVersionInfo string
+		requireAuth    bool
+		wantCode       int
+		wantVersion    string
+		wantOllamaVer  string
+		wantExtVer     string
+	}{
+		{
+			name:           "local ollama up and external omlx",
+			ollamaVersion:  "0.12.5",
+			extURL:         omlxVerSrv.URL + "/v1",
+			extKey:         "super-secret-token",
+			extProvider:    "oMLX",
+			srvVersionInfo: "1.4.0 (built from abc)",
+			wantCode:       http.StatusOK,
+			wantVersion:    "0.12.5",
+			wantOllamaVer:  "0.12.5",
+			wantExtVer:     "0.9.3",
+		},
+		{
+			name:           "ollama down uses external omlx version",
+			ollamaDown:     true,
+			extURL:         omlxVerSrv.URL + "/v1",
+			extKey:         "super-secret-token",
+			extProvider:    "oMLX",
+			srvVersionInfo: "1.4.0",
+			wantCode:       http.StatusOK,
+			wantVersion:    "0.9.3",
+			wantExtVer:     "0.9.3",
+		},
+		{
+			name:           "ollama down and silent external falls back to gateway semver",
+			ollamaDown:     true,
+			extURL:         silentExtSrv.URL + "/v1",
+			extProvider:    "oMLX",
+			srvVersionInfo: "2.1.0 (built at today)",
+			wantCode:       http.StatusOK,
+			wantVersion:    "2.1.0",
+		},
+		{
+			name:        "require auth returns 401",
+			requireAuth: true,
+			wantCode:    http.StatusUnauthorized,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var ollamaURL string
+			if tc.ollamaDown {
+				closed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+				ollamaURL = closed.URL
+				closed.Close()
+			} else {
+				oSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/api/version":
+						writeJSON(w, http.StatusOK, map[string]any{"version": tc.ollamaVersion})
+					case "/api/tags":
+						writeJSON(w, http.StatusOK, map[string]any{"models": []any{}})
+					default:
+						http.Error(w, "nope", http.StatusNotFound)
+					}
+				}))
+				defer oSrv.Close()
+				ollamaURL = oSrv.URL
+			}
+
+			srv := newTestServer(t, ollamaURL)
+			srv.SetVersionInfo(tc.srvVersionInfo)
+			srv.cfg.Gateway.RequireAuth = tc.requireAuth
+			if tc.extURL != "" {
+				if _, err := srv.externalModels.Upsert("", "qwen4", tc.extURL, tc.extKey, []string{"completion"}, false, tc.extProvider); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			rr := gatewayOllamaDo(t, srv, http.MethodGet, "/api/version", "", "")
+			if rr.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d (body=%s)", rr.Code, tc.wantCode, rr.Body.String())
+			}
+			if tc.wantCode != http.StatusOK {
+				return
+			}
+			raw := rr.Body.String()
+			if tc.extURL != "" && strings.Contains(raw, tc.extURL) {
+				t.Fatalf("response leaked external URL: %s", raw)
+			}
+			if tc.extKey != "" && strings.Contains(raw, tc.extKey) {
+				t.Fatalf("response leaked external API key: %s", raw)
+			}
+			var out map[string]any
+			if err := json.Unmarshal([]byte(raw), &out); err != nil {
+				t.Fatal(err)
+			}
+			if out["version"] != tc.wantVersion {
+				t.Fatalf("version = %v, want %q", out["version"], tc.wantVersion)
+			}
+			if out["gateway"] != "ollama-manager" {
+				t.Fatalf("gateway = %v, want ollama-manager", out["gateway"])
+			}
+			if tc.wantOllamaVer != "" && out["ollama_version"] != tc.wantOllamaVer {
+				t.Fatalf("ollama_version = %v, want %q", out["ollama_version"], tc.wantOllamaVer)
+			}
+			if tc.wantExtVer != "" {
+				backends, _ := out["backends"].([]any)
+				if len(backends) != 1 {
+					t.Fatalf("backends = %v", out["backends"])
+				}
+				b := backends[0].(map[string]any)
+				if b["provider"] != tc.extProvider || b["version"] != tc.wantExtVer {
+					t.Fatalf("backend = %v", b)
+				}
+			}
+		})
+	}
+}
+
+func TestGatewayRootAndPS(t *testing.T) {
+	oSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"models": []any{
+					map[string]any{"name": "exposed:latest", "model": "exposed:latest"},
+					map[string]any{"name": "hidden:latest", "model": "hidden:latest"},
+				},
+			})
+		case "/api/ps":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"models": []any{
+					map[string]any{"name": "exposed:latest", "model": "exposed:latest", "size": 100},
+					map[string]any{"name": "hidden:latest", "model": "hidden:latest", "size": 200},
+				},
+			})
+		default:
+			http.Error(w, "nope", http.StatusNotFound)
+		}
+	}))
+	defer oSrv.Close()
+
+	srv := newTestServer(t, oSrv.URL)
+	srv.cfg.Gateway.Models = []string{"exposed:latest"}
+
+	rr := gatewayOllamaDo(t, srv, http.MethodGet, "/", "", "")
+	if rr.Code != http.StatusOK || rr.Body.String() != "Ollama is running" {
+		t.Fatalf("GET / = %d %q", rr.Code, rr.Body.String())
+	}
+
+	rr = gatewayOllamaDo(t, srv, http.MethodGet, "/api/ps", "", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/ps status = %d", rr.Code)
+	}
+	var out struct {
+		Models []map[string]any `json:"models"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Models) != 1 || out.Models[0]["name"] != "exposed:latest" {
+		t.Fatalf("ps models = %v, want only exposed:latest", out.Models)
+	}
+
+	// When Ollama is down, /api/ps returns an empty list instead of failing.
+	closed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedURL := closed.URL
+	closed.Close()
+	srvDown := newTestServer(t, closedURL)
+	rr = gatewayOllamaDo(t, srvDown, http.MethodGet, "/api/ps", "", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/ps when down status = %d, want 200", rr.Code)
+	}
+	out.Models = nil
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Models) != 0 {
+		t.Fatalf("ps models when down = %v, want empty", out.Models)
+	}
+}
+
+func TestGatewayShowExternalModelInfo(t *testing.T) {
+	f := newFakeOllamaGateway(t, nil, nil)
+	srv := newTestServer(t, f.srv.URL)
+	rec, err := srv.externalModels.Upsert("", "qwen4-35b-a3b", "http://omlx.local:8000/v1", "", []string{"completion", "tools", "thinking", "vision"}, false, "oMLX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.externalModels.SetContextLength(rec.ID, 131072)
+
+	rr := gatewayOllamaDo(t, srv, http.MethodPost, "/api/show", `{"model":"qwen4-35b-a3b"}`, "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d", rr.Code)
+	}
+	var ext map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &ext); err != nil {
+		t.Fatal(err)
+	}
+	mi, _ := ext["model_info"].(map[string]any)
+	if mi["general.architecture"] != "external" {
+		t.Fatalf("general.architecture = %v", mi)
+	}
+	if mi["external.context_length"] != float64(131072) {
+		t.Fatalf("external.context_length = %v", mi)
+	}
+	if mi["external.provider"] != "oMLX" {
+		t.Fatalf("external.provider = %v", mi)
+	}
+}

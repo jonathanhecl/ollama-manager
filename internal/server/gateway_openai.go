@@ -24,6 +24,7 @@ import (
 func (s *Server) gatewayRoutes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /v1/models", s.requireGatewayKey(http.HandlerFunc(s.handleGatewayModels)))
+	mux.Handle("GET /v1/models/{id...}", s.requireGatewayKey(http.HandlerFunc(s.handleGatewayModelByID)))
 	mux.Handle("POST /v1/chat/completions", s.requireGatewayKey(http.HandlerFunc(s.handleGatewayChatCompletions)))
 	s.gatewayOllamaRoutes(mux)
 	return mux
@@ -156,21 +157,134 @@ func gatewayResolveModel(requested string, exposed []string) string {
 	return ""
 }
 
+func gatewayModelObject(entry gatewayExposedEntry, meta *modelMetaCache, now int64) map[string]any {
+	created := now
+	provider := ""
+	var caps []string
+	var contextLength int64
+	var archFamily string
+	var efforts []string
+	var reasoningDefault string
+
+	if entry.External != nil {
+		if !entry.External.CreatedAt.IsZero() {
+			created = entry.External.CreatedAt.Unix()
+		}
+		provider = strings.TrimSpace(entry.External.Provider)
+		caps = append([]string(nil), entry.External.Capabilities...)
+		contextLength = entry.External.ContextLength
+		efforts = append([]string(nil), entry.External.ReasoningEfforts...)
+		reasoningDefault = strings.TrimSpace(entry.External.ReasoningDefault)
+	} else if entry.Local != nil {
+		if !entry.Local.ModifiedAt.IsZero() {
+			created = entry.Local.ModifiedAt.Unix()
+		}
+		provider = "ollama"
+		if meta != nil {
+			caps = append([]string(nil), meta.Capabilities...)
+			contextLength = meta.ContextLength
+			archFamily = strings.TrimSpace(meta.Architecture)
+		}
+		if archFamily == "" {
+			archFamily = strings.TrimSpace(entry.Local.Details.Family)
+		}
+	}
+	if len(caps) == 0 {
+		caps = []string{"completion"}
+	}
+
+	hasVision := hasCapability(caps, "vision")
+	hasAudio := hasCapability(caps, "audio")
+	hasThinking := hasCapability(caps, "thinking") || hasCapability(caps, "reasoning")
+	hasTools := hasCapability(caps, "tools")
+	hasImageOut := hasCapability(caps, "image")
+
+	inputModalities := []string{"text"}
+	if hasVision {
+		inputModalities = append(inputModalities, "image")
+	}
+	if hasAudio {
+		inputModalities = append(inputModalities, "audio")
+	}
+	outputModalities := []string{"text"}
+	if hasImageOut {
+		outputModalities = append(outputModalities, "image")
+	}
+	arch := map[string]any{
+		"modality":          strings.Join(inputModalities, "+") + "->" + strings.Join(outputModalities, "+"),
+		"input_modalities":  inputModalities,
+		"output_modalities": outputModalities,
+	}
+	if archFamily != "" {
+		arch["family"] = archFamily
+	}
+
+	obj := map[string]any{
+		"id":                entry.Name,
+		"object":            "model",
+		"created":           created,
+		"owned_by":          "ollama-manager",
+		"capabilities":      caps,
+		"vision":            hasVision,
+		"thinking":          hasThinking,
+		"reasoning":         hasThinking,
+		"tools":             hasTools,
+		"input_modalities":  inputModalities,
+		"output_modalities": outputModalities,
+		"architecture":      arch,
+	}
+	if provider != "" {
+		obj["provider"] = provider
+	}
+	if contextLength > 0 {
+		obj["context_length"] = contextLength
+		obj["max_model_len"] = contextLength
+	}
+	if hasThinking {
+		if len(efforts) == 0 {
+			efforts = []string{"none", "low", "medium", "high"}
+		}
+		obj["reasoning_efforts"] = efforts
+		reasoningOpt := map[string]any{
+			"type":   "effort",
+			"values": efforts,
+		}
+		if reasoningDefault != "" {
+			obj["reasoning_default"] = reasoningDefault
+			reasoningOpt["default"] = reasoningDefault
+		}
+		obj["reasoning_options"] = []any{reasoningOpt}
+	}
+	return obj
+}
+
 func (s *Server) handleGatewayModels(w http.ResponseWriter, r *http.Request) {
-	models, err := s.gatewayExposedModels(r.Context())
+	entries, err := s.gatewayExposedEntries(r.Context(), nil)
 	if err != nil {
 		writeGatewayError(w, http.StatusBadGateway, err.Error(), "server_error", "upstream_unavailable")
 		return
 	}
+	var locals []ollama.Model
+	for _, e := range entries {
+		if e.Local != nil && e.Local.Digest != "" {
+			locals = append(locals, *e.Local)
+		}
+	}
+	var metaByDigest map[string]modelMetaCache
+	if len(locals) > 0 {
+		metaByDigest = s.fetchModelMeta(r.Context(), locals)
+	}
 	now := time.Now().Unix()
-	data := make([]any, 0, len(models))
-	for _, name := range models {
-		data = append(data, map[string]any{
-			"id":       name,
-			"object":   "model",
-			"created":  now,
-			"owned_by": "ollama-manager",
-		})
+	data := make([]any, 0, len(entries))
+	for _, e := range entries {
+		var meta *modelMetaCache
+		if e.Local != nil && e.Local.Digest != "" {
+			if m, ok := metaByDigest[e.Local.Digest]; ok {
+				mc := m
+				meta = &mc
+			}
+		}
+		data = append(data, gatewayModelObject(e, meta, now))
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -178,6 +292,42 @@ func (s *Server) handleGatewayModels(w http.ResponseWriter, r *http.Request) {
 		"object": "list",
 		"data":   data,
 	})
+}
+
+func (s *Server) handleGatewayModelByID(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		s.handleGatewayModels(w, r)
+		return
+	}
+	entries, err := s.gatewayExposedEntries(r.Context(), nil)
+	if err != nil {
+		writeGatewayError(w, http.StatusBadGateway, err.Error(), "server_error", "upstream_unavailable")
+		return
+	}
+	names := make([]string, 0, len(entries))
+	byName := make(map[string]gatewayExposedEntry, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name)
+		byName[e.Name] = e
+	}
+	resolved := gatewayResolveModel(id, names)
+	if resolved == "" {
+		writeGatewayError(w, http.StatusNotFound, fmt.Sprintf("Model %q is not exposed by this gateway", id), "invalid_request_error", "model_not_found")
+		return
+	}
+	entry := byName[resolved]
+	var meta *modelMetaCache
+	if entry.Local != nil && entry.Local.Digest != "" {
+		metaMap := s.fetchModelMeta(r.Context(), []ollama.Model{*entry.Local})
+		if m, ok := metaMap[entry.Local.Digest]; ok {
+			mc := m
+			meta = &mc
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(gatewayModelObject(entry, meta, time.Now().Unix()))
 }
 
 // ---------- Inbound translation: OpenAI -> ollama.ChatRequest ----------
@@ -213,7 +363,133 @@ type gatewayChatRequest struct {
 	PresencePenalty     *float64                `json:"presence_penalty"`
 	FrequencyPenalty    *float64                `json:"frequency_penalty"`
 	ReasoningEffort     string                  `json:"reasoning_effort"`
+	Reasoning           any                     `json:"reasoning"`
+	EnableThinking      *bool                   `json:"enable_thinking"`
+	ChatTemplateKwargs  map[string]any          `json:"chat_template_kwargs"`
+	Thinking            any                     `json:"thinking"`
+	Think               *ollama.ThinkLevel      `json:"think"`
 	Tools               any                     `json:"tools"`
+}
+
+func normalizeGatewayThinkLevel(raw string) (ollama.ThinkLevel, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "off", "none", "disabled", "false", "0":
+		return "off", true
+	case "minimal", "low":
+		return "low", true
+	case "medium":
+		return "medium", true
+	case "high":
+		return "high", true
+	case "xhigh", "max":
+		return "max", true
+	case "auto", "on", "true":
+		return "auto", true
+	default:
+		return "", false
+	}
+}
+
+func parseGatewayThinkLevel(in gatewayChatRequest) *ollama.ThinkLevel {
+	ptr := func(lvl ollama.ThinkLevel) *ollama.ThinkLevel {
+		return &lvl
+	}
+	// 1. reasoning_effort
+	if lvl, ok := normalizeGatewayThinkLevel(in.ReasoningEffort); ok {
+		return ptr(lvl)
+	}
+	// 2. reasoning (Responses/OpenRouter style object, bool, or string)
+	if in.Reasoning != nil {
+		switch v := in.Reasoning.(type) {
+		case string:
+			if lvl, ok := normalizeGatewayThinkLevel(v); ok {
+				return ptr(lvl)
+			}
+		case bool:
+			if v {
+				return ptr("auto")
+			}
+			return ptr("off")
+		case map[string]any:
+			if eff, ok := v["effort"].(string); ok {
+				if lvl, ok := normalizeGatewayThinkLevel(eff); ok {
+					return ptr(lvl)
+				}
+			}
+			if excl, ok := looseBool(v["exclude"]); ok && excl {
+				return ptr("off")
+			}
+			if en, ok := looseBool(v["enabled"]); ok {
+				if en {
+					return ptr("auto")
+				}
+				return ptr("off")
+			}
+		}
+	}
+	// 3. think (Ollama style)
+	if in.Think != nil {
+		if lvl, ok := normalizeGatewayThinkLevel(string(*in.Think)); ok {
+			return ptr(lvl)
+		}
+	}
+	// 4. thinking (Anthropic style object, bool, or string)
+	if in.Thinking != nil {
+		switch v := in.Thinking.(type) {
+		case string:
+			if lvl, ok := normalizeGatewayThinkLevel(v); ok {
+				return ptr(lvl)
+			}
+		case bool:
+			if v {
+				return ptr("auto")
+			}
+			return ptr("off")
+		case map[string]any:
+			if typ, ok := v["type"].(string); ok {
+				switch strings.ToLower(strings.TrimSpace(typ)) {
+				case "disabled", "off", "none":
+					return ptr("off")
+				case "enabled":
+					budget := int64FromAny(v["budget_tokens"])
+					switch {
+					case budget <= 0:
+						return ptr("auto")
+					case budget <= 3072:
+						return ptr("low")
+					case budget <= 12288:
+						return ptr("medium")
+					case budget <= 32768:
+						return ptr("high")
+					default:
+						return ptr("max")
+					}
+				}
+			}
+		}
+	}
+	// 5. chat_template_kwargs (vLLM / oMLX / MLX style)
+	if in.ChatTemplateKwargs != nil {
+		if eff, ok := in.ChatTemplateKwargs["reasoning_effort"].(string); ok {
+			if lvl, ok := normalizeGatewayThinkLevel(eff); ok {
+				return ptr(lvl)
+			}
+		}
+		if en, ok := looseBool(in.ChatTemplateKwargs["enable_thinking"]); ok {
+			if en {
+				return ptr("auto")
+			}
+			return ptr("off")
+		}
+	}
+	// 6. enable_thinking
+	if in.EnableThinking != nil {
+		if *in.EnableThinking {
+			return ptr("auto")
+		}
+		return ptr("off")
+	}
+	return nil
 }
 
 // gatewayMessageContent splits inbound content (string | parts) into plain
@@ -364,9 +640,8 @@ func gatewayToChatRequest(in gatewayChatRequest) (ollama.ChatRequest, error) {
 	if in.Tools != nil {
 		req.Tools = in.Tools
 	}
-	if lvl := strings.ToLower(strings.TrimSpace(in.ReasoningEffort)); lvl != "" {
-		think := ollama.ThinkLevel(lvl)
-		req.Think = &think
+	if think := parseGatewayThinkLevel(in); think != nil {
+		req.Think = think
 	}
 	return req, nil
 }

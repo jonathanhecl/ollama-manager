@@ -24,15 +24,17 @@ import (
 // ExternalModelRecord stores metadata and configuration for a remote/external
 // model served via an OpenAI-compatible API (e.g., oMLX, vLLM, LM Studio).
 type ExternalModelRecord struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	URL           string    `json:"url"`
-	APIKey        string    `json:"api_key,omitempty"`
-	Capabilities  []string  `json:"capabilities,omitempty"`
-	Provider      string    `json:"provider,omitempty"`
-	ContextLength int64     `json:"context_length,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	Disabled      bool      `json:"disabled,omitempty"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	URL              string    `json:"url"`
+	APIKey           string    `json:"api_key,omitempty"`
+	Capabilities     []string  `json:"capabilities,omitempty"`
+	Provider         string    `json:"provider,omitempty"`
+	ContextLength    int64     `json:"context_length,omitempty"`
+	ReasoningEfforts []string  `json:"reasoning_efforts,omitempty"`
+	ReasoningDefault string    `json:"reasoning_default,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+	Disabled         bool      `json:"disabled,omitempty"`
 }
 
 type externalModelsFile struct {
@@ -289,8 +291,10 @@ func (s *externalModelsStore) Upsert(id, name, targetURL, apiKey string, capabil
 	if fieldsChanged {
 		rec.Provider = provider
 		// A new name/URL/api key targets a possibly different model: drop the
-		// cached context window so RefreshProviders re-probes it.
+		// cached context window and reasoning config so RefreshProviders re-probes it.
 		rec.ContextLength = 0
+		rec.ReasoningEfforts = nil
+		rec.ReasoningDefault = ""
 		delete(s.providerChecked, key)
 	} else if provider != "" {
 		rec.Provider = provider
@@ -328,6 +332,51 @@ func (s *externalModelsStore) SetContextLength(id string, n int64) {
 	s.models[key] = rec
 	s.mu.Unlock()
 	_ = s.save()
+}
+
+// SetReasoningConfig records the advertised reasoning efforts and default for
+// an existing model. Empty inputs are ignored so a failed probe never clears
+// previously discovered values.
+func (s *externalModelsStore) SetReasoningConfig(id string, efforts []string, def string) {
+	def = strings.TrimSpace(def)
+	if s == nil || (len(efforts) == 0 && def == "") {
+		return
+	}
+	s.mu.Lock()
+	key, ok := s.resolveKeyLocked(id)
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	rec := s.models[key]
+	changed := false
+	if len(efforts) > 0 && !equalStringSlices(rec.ReasoningEfforts, efforts) {
+		rec.ReasoningEfforts = append([]string(nil), efforts...)
+		changed = true
+	}
+	if def != "" && rec.ReasoningDefault != def {
+		rec.ReasoningDefault = def
+		changed = true
+	}
+	if !changed {
+		s.mu.Unlock()
+		return
+	}
+	s.models[key] = rec
+	s.mu.Unlock()
+	_ = s.save()
+}
+
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *externalModelsStore) ToggleDisabled(name string) (bool, error) {
@@ -639,11 +688,13 @@ func externalModelsEndpoint(normalizedEndpoint string) string {
 // discovered from a GET /v1/models listing. Nil capability pointers mean the
 // server did not advertise that capability.
 type externalListingInfo struct {
-	Provider   string
-	MaxContext int64
-	Vision     *bool
-	Thinking   *bool
-	Tools      *bool
+	Provider         string
+	MaxContext       int64
+	Vision           *bool
+	Thinking         *bool
+	Tools            *bool
+	ReasoningEfforts []string
+	ReasoningDefault string
 }
 
 func (i externalListingInfo) hasCapabilityMetadata() bool {
@@ -796,6 +847,35 @@ func listingModelModalities(m externalListingModel) ([]string, bool) {
 		}
 	}
 	return nil, false
+}
+
+func listingReasoningConfig(m externalListingModel) (efforts []string, def string) {
+	var rawEfforts []any
+	if len(m.ReasoningEfforts) > 0 {
+		rawEfforts = m.ReasoningEfforts
+	} else if m.Meta != nil {
+		if list, ok := m.Meta["reasoning_efforts"].([]any); ok {
+			rawEfforts = list
+		}
+	}
+	for _, raw := range rawEfforts {
+		s, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			efforts = append(efforts, trimmed)
+		}
+	}
+
+	if s, ok := m.ReasoningDefault.(string); ok {
+		def = strings.TrimSpace(s)
+	} else if m.Meta != nil {
+		if s, ok := m.Meta["reasoning_default"].(string); ok {
+			def = strings.TrimSpace(s)
+		}
+	}
+	return efforts, def
 }
 
 func listingModelCapabilityFlags(m externalListingModel) (vision, thinking, tools *bool) {
@@ -981,12 +1061,15 @@ func fetchExternalListing(ctx context.Context, normalizedEndpoint, apiKey, model
 			continue
 		}
 		vision, thinking, tools := listingModelCapabilityFlags(m)
+		efforts, reasoningDefault := listingReasoningConfig(m)
 		return externalListingInfo{
-			Provider:   canonicalProviderLabel(m.OwnedBy),
-			MaxContext: listingContextLength(m),
-			Vision:     vision,
-			Thinking:   thinking,
-			Tools:      tools,
+			Provider:         canonicalProviderLabel(m.OwnedBy),
+			MaxContext:       listingContextLength(m),
+			Vision:           vision,
+			Thinking:         thinking,
+			Tools:            tools,
+			ReasoningEfforts: efforts,
+			ReasoningDefault: reasoningDefault,
 		}, nil
 	}
 	return externalListingInfo{}, nil
@@ -1047,7 +1130,7 @@ func (s *externalModelsStore) RefreshProviders(ctx context.Context) {
 				return
 			}
 			info := fetchExternalListingInfo(ctx, normalizeOpenAIEndpoint(tgt.rec.URL), tgt.rec.APIKey, tgt.rec.Name)
-			if info.Provider == "" && info.MaxContext <= 0 {
+			if info.Provider == "" && info.MaxContext <= 0 && len(info.ReasoningEfforts) == 0 && info.ReasoningDefault == "" {
 				return
 			}
 			s.mu.Lock()
@@ -1060,6 +1143,14 @@ func (s *externalModelsStore) RefreshProviders(ctx context.Context) {
 				}
 				if cur.ContextLength <= 0 && info.MaxContext > 0 {
 					cur.ContextLength = info.MaxContext
+					dirty = true
+				}
+				if len(cur.ReasoningEfforts) == 0 && len(info.ReasoningEfforts) > 0 {
+					cur.ReasoningEfforts = append([]string(nil), info.ReasoningEfforts...)
+					dirty = true
+				}
+				if cur.ReasoningDefault == "" && info.ReasoningDefault != "" {
+					cur.ReasoningDefault = info.ReasoningDefault
 					dirty = true
 				}
 				if dirty {
@@ -1179,9 +1270,9 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 	}
 
 	if req.Think != nil {
-		lvl := string(*req.Think)
+		lvl := strings.ToLower(strings.TrimSpace(string(*req.Think)))
 		switch lvl {
-		case "off":
+		case "off", "none", "disabled", "false", "0":
 			disabled := false
 			payload.EnableThinking = &disabled
 			payload.ReasoningEffort = "none"
@@ -1193,7 +1284,7 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 				"type":          "disabled",
 				"budget_tokens": 0,
 			}
-		case "low":
+		case "minimal", "low":
 			enabled := true
 			payload.EnableThinking = &enabled
 			payload.ReasoningEffort = "low"
@@ -1229,7 +1320,7 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 				"type":          "enabled",
 				"budget_tokens": 24576,
 			}
-		case "max":
+		case "xhigh", "max":
 			enabled := true
 			payload.EnableThinking = &enabled
 			payload.ReasoningEffort = "high"
@@ -1323,12 +1414,25 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 		}
 	}
 	// Some OpenAI-compatible servers (oMLX, LM Studio, older vLLM) reject
-	// extended thinking/reasoning params with 400. Retry once with a minimal
-	// payload so bench works against strict servers.
-	if resp.StatusCode >= 400 && (payload.EnableThinking != nil || payload.ReasoningEffort != "" || payload.Thinking != nil || payload.ChatTemplateKwargs != nil || payload.TopK != nil || payload.StreamOptions != nil) {
-		_, _ = io.ReadAll(resp.Body)
-		resp.Body.Close()
-		minimal := openAIChatRequest{
+	// extended thinking/reasoning params with 400. Retry in stages so thinking
+	// levels survive when only specific vendor fields are unsupported.
+	hasExtended := payload.EnableThinking != nil || payload.ReasoningEffort != "" || payload.Thinking != nil || payload.ChatTemplateKwargs != nil || payload.TopK != nil || payload.StreamOptions != nil
+	if resp.StatusCode >= 400 && hasExtended {
+		retryWith := func(candidate openAIChatRequest) {
+			if resp.StatusCode < 400 {
+				return
+			}
+			candBytes, mErr := json.Marshal(candidate)
+			if mErr != nil {
+				return
+			}
+			_, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp2, err2 := doPost(endpoint, candBytes); err2 == nil {
+				resp = resp2
+			}
+		}
+		core := openAIChatRequest{
 			Model:       payload.Model,
 			Messages:    payload.Messages,
 			Stream:      true,
@@ -1338,11 +1442,21 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 			Stop:        payload.Stop,
 			Tools:       payload.Tools,
 		}
-		if minBytes, mErr := json.Marshal(minimal); mErr == nil {
-			if resp2, err2 := doPost(endpoint, minBytes); err2 == nil {
-				resp = resp2
-			}
+		// Stage 2: keep reasoning_effort and chat_template_kwargs (drop thinking, enable_thinking, top_k, stream_options).
+		if payload.ReasoningEffort != "" || payload.ChatTemplateKwargs != nil {
+			stage2 := core
+			stage2.ReasoningEffort = payload.ReasoningEffort
+			stage2.ChatTemplateKwargs = payload.ChatTemplateKwargs
+			retryWith(stage2)
 		}
+		// Stage 3: keep reasoning_effort only.
+		if payload.ReasoningEffort != "" && payload.ChatTemplateKwargs != nil {
+			stage3 := core
+			stage3.ReasoningEffort = payload.ReasoningEffort
+			retryWith(stage3)
+		}
+		// Stage 4: minimal core fields only.
+		retryWith(core)
 	}
 	if resp.StatusCode >= 400 {
 		errBytes, _ := io.ReadAll(resp.Body)
@@ -1555,6 +1669,73 @@ func (s *Server) chatWithModel(ctx context.Context, req ollama.ChatRequest, onCh
 		return s.chatExternal(ctx, rec, req, onChunk)
 	}
 	return s.ollama.Chat(ctx, req, onChunk)
+}
+
+// externalBaseURL strips API path suffixes to obtain the server root URL.
+func externalBaseURL(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	u = strings.TrimRight(u, "/")
+	for _, suffix := range []string{"/v1/chat/completions", "/chat/completions", "/v1"} {
+		if strings.HasSuffix(u, suffix) {
+			u = strings.TrimRight(strings.TrimSuffix(u, suffix), "/")
+			break
+		}
+	}
+	return u
+}
+
+// probeExternalVersion probes common version/health endpoints on an external
+// upstream server and returns the first non-empty version string discovered.
+func probeExternalVersion(ctx context.Context, rawURL, apiKey string) string {
+	base := externalBaseURL(rawURL)
+	if base == "" {
+		return ""
+	}
+	client := &http.Client{
+		Timeout: 1500 * time.Millisecond,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	paths := []string{"/version", "/health", "/api/version"}
+	for _, p := range paths {
+		probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, base+p, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		if apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		resp.Body.Close()
+		cancel()
+
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 && readErr == nil {
+			var obj map[string]any
+			if json.Unmarshal(body, &obj) == nil {
+				for _, key := range []string{"version", "omlx_version", "server_version"} {
+					if s, ok := obj[key].(string); ok {
+						if v := strings.TrimSpace(s); v != "" {
+							return v
+						}
+					}
+				}
+			}
+		}
+		for _, hdr := range []string{"X-OMLX-Version", "X-Server-Version"} {
+			if v := strings.TrimSpace(resp.Header.Get(hdr)); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
 }
 
 // cleanURLDisplay removes credentials/secrets for safe UI display.

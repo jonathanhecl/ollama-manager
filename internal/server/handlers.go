@@ -4242,6 +4242,7 @@ func (s *Server) handleCreateExternalModel(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.externalModels.SetContextLength(rec.ID, info.MaxContext)
+	s.externalModels.SetReasoningConfig(rec.ID, info.ReasoningEfforts, info.ReasoningDefault)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "id": rec.ID, "name": rec.Name, "disabled": rec.Disabled})
 }
 

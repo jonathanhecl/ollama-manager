@@ -64,6 +64,10 @@ type Server struct {
 	gwAddr      string
 	gwListening bool
 
+	// Cached upstream version probe results for GET /api/version on the gateway.
+	gwVerMu    sync.Mutex
+	gwVerCache map[string]gatewayVersionCacheEntry
+
 	// Serializes read-modify-write cycles against the opencode config file.
 	opencodeMu sync.Mutex
 

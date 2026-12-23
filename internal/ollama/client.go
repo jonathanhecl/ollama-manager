@@ -1,6 +1,7 @@
 // Package ollama is a thin client for the local Ollama HTTP API.
 //
 // Only the endpoints needed by ollama-manager are implemented:
+//   - GET  /api/version
 //   - GET  /api/tags
 //   - GET  /api/ps
 //   - POST /api/show
@@ -236,6 +237,17 @@ type ChatChunk struct {
 	PromptEvalDuration int64       `json:"prompt_eval_duration,omitempty"`
 	EvalDuration       int64       `json:"eval_duration,omitempty"`
 	TotalDuration      int64       `json:"total_duration,omitempty"`
+}
+
+// Version calls GET /api/version and returns the Ollama server version string.
+func (c *Client) Version(ctx context.Context) (string, error) {
+	var out struct {
+		Version string `json:"version"`
+	}
+	if err := c.getJSON(ctx, "/api/version", &out); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out.Version), nil
 }
 
 // List calls GET /api/tags.

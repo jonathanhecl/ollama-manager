@@ -645,6 +645,106 @@ func TestCreateExternalModelDerivesCapabilitiesFromListing(t *testing.T) {
 	if rec.ContextLength != 1048576 {
 		t.Errorf("ContextLength = %d, want 1048576", rec.ContextLength)
 	}
+	wantEfforts := []string{"off", "low", "medium", "high"}
+	if !equalStringSlices(rec.ReasoningEfforts, wantEfforts) {
+		t.Errorf("ReasoningEfforts = %v, want %v", rec.ReasoningEfforts, wantEfforts)
+	}
+	if rec.ReasoningDefault != "low" {
+		t.Errorf("ReasoningDefault = %q, want %q", rec.ReasoningDefault, "low")
+	}
+}
+
+func TestChatExternalStagedThinkingFallback(t *testing.T) {
+	cases := []struct {
+		name           string
+		reject         func(body map[string]any) bool
+		wantAttempts   int
+		wantLastEffort string
+		wantHasKwargs  bool
+	}{
+		{
+			name: "stage 2 keeps reasoning_effort and chat_template_kwargs",
+			reject: func(body map[string]any) bool {
+				_, hasThinking := body["thinking"]
+				return hasThinking
+			},
+			wantAttempts:   2,
+			wantLastEffort: "high",
+			wantHasKwargs:  true,
+		},
+		{
+			name: "stage 3 keeps reasoning_effort only",
+			reject: func(body map[string]any) bool {
+				_, hasThinking := body["thinking"]
+				_, hasKwargs := body["chat_template_kwargs"]
+				return hasThinking || hasKwargs
+			},
+			wantAttempts:   3,
+			wantLastEffort: "high",
+			wantHasKwargs:  false,
+		},
+		{
+			name: "stage 4 falls back to minimal core payload",
+			reject: func(body map[string]any) bool {
+				_, hasThinking := body["thinking"]
+				_, hasKwargs := body["chat_template_kwargs"]
+				_, hasEffort := body["reasoning_effort"]
+				return hasThinking || hasKwargs || hasEffort
+			},
+			wantAttempts:   4,
+			wantLastEffort: "",
+			wantHasKwargs:  false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts []map[string]any
+			var mu sync.Mutex
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				mu.Lock()
+				attempts = append(attempts, body)
+				mu.Unlock()
+				if tc.reject(body) {
+					http.Error(w, `{"error":{"message":"unsupported parameter"}}`, http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n")
+			}))
+			defer ts.Close()
+
+			srv := &Server{externalModels: newExternalModelsStore("")}
+			_ = srv.externalModels.Register("ext-model", ts.URL, "", []string{"completion", "thinking"}, false)
+
+			lvl := ollama.ThinkLevel("high")
+			err := srv.chatWithModel(context.Background(), ollama.ChatRequest{
+				Model:    "ext-model",
+				Think:    &lvl,
+				Messages: []ollama.ChatMessage{{Role: "user", Content: "Hi"}},
+			}, func(c ollama.ChatChunk) error { return nil })
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(attempts) != tc.wantAttempts {
+				t.Fatalf("attempts = %d, want %d", len(attempts), tc.wantAttempts)
+			}
+			last := attempts[len(attempts)-1]
+			gotEffort, _ := last["reasoning_effort"].(string)
+			if gotEffort != tc.wantLastEffort {
+				t.Fatalf("last reasoning_effort = %q, want %q", gotEffort, tc.wantLastEffort)
+			}
+			_, hasKwargs := last["chat_template_kwargs"]
+			if hasKwargs != tc.wantHasKwargs {
+				t.Fatalf("last has chat_template_kwargs = %v, want %v", hasKwargs, tc.wantHasKwargs)
+			}
+		})
+	}
 }
 
 func TestDetectExternalProvider(t *testing.T) {

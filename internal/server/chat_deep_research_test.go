@@ -4089,6 +4089,93 @@ func TestResearchPlanAcceptsOptionalBrief(t *testing.T) {
 	}
 }
 
+func TestResearchPlanKeepsPortalTitleStableOnFollowUps(t *testing.T) {
+	srv := &Server{}
+	dir := t.TempDir()
+	artDir := filepath.Join(dir, "artifacts", "m", "2026-12-23_02-00-00")
+	if err := os.MkdirAll(artDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := &researchState{
+		PortalTitle:    "IA 2026: Recorrido mensual de noticias",
+		PortalSubtitle: "Cobertura de los doce meses del año",
+		Goals: []researchGoal{{
+			ID:     1,
+			Depth:  "standard",
+			Prompt: "Investigá la IA durante 2026 mes a mes",
+			Status: "active",
+		}},
+	}
+	goal := &state.Goals[0]
+	artifactLoaded := false
+	plan := func(title, subtitle string) string {
+		argsJSON, _ := json.Marshal(map[string]any{
+			"portal_title":    title,
+			"portal_subtitle": subtitle,
+			"steps": []map[string]any{
+				{"id": "s1", "title": "Outline: months", "kind": "research", "status": "in_progress"},
+			},
+		})
+		out, _, _, _, err := srv.runDeepResearchTool(
+			context.Background(), nopSink{}, chatRequestBody{}, artDir, "m/2026-12-23_02-00-00",
+			state, goal, deepResearchProfileFor("standard"), &artifactLoaded, "research_plan", argsJSON, nil,
+		)
+		if err != nil {
+			t.Fatalf("research_plan failed: %v", err)
+		}
+		return out
+	}
+
+	// Before any directive the initial title can still be refined.
+	plan("IA 2026: Recorrido mensual de noticias", "Cobertura de los doce meses del año")
+
+	// A live follow-up directive about December must not rename the report.
+	goal.Directives = append(goal.Directives, researchDirective{
+		ID: "d1", Text: "Para diciembre agregá deslinde octubre-diciembre y los tres elementos del mes", Source: "live",
+	})
+	out := plan(
+		"IA 2026: Recorrido mensual de noticias — deslinde octubre–diciembre y cobertura de los doce meses",
+		"Continuar el portal mensual con deslinde por mes y verificación primaria de diciembre",
+	)
+	if state.PortalTitle != "IA 2026: Recorrido mensual de noticias" {
+		t.Fatalf("follow-up directive renamed portal title to %q", state.PortalTitle)
+	}
+	if state.PortalSubtitle != "Cobertura de los doce meses del año" {
+		t.Fatalf("follow-up directive rewrote portal subtitle to %q", state.PortalSubtitle)
+	}
+	if !strings.Contains(out, "Portal title/subtitle are stable across follow-up directives") {
+		t.Fatalf("expected preservation note in research_plan output, got:\n%s", out)
+	}
+
+	// A revision goal on the same artifact also keeps the stable title.
+	state.Goals = append(state.Goals, researchGoal{ID: 2, Prompt: "Cambiá el enfoque para diciembre", Status: "active"})
+	revGoal := &state.Goals[1]
+	argsJSON, _ := json.Marshal(map[string]any{
+		"portal_title": "IA 2026: Edición diciembre",
+		"steps": []map[string]any{
+			{"id": "r1", "title": "Explore: December", "kind": "research", "status": "in_progress"},
+		},
+	})
+	if _, _, _, _, err := srv.runDeepResearchTool(
+		context.Background(), nopSink{}, chatRequestBody{}, artDir, "m/2026-12-23_02-00-00",
+		state, revGoal, deepResearchProfileFor("standard"), &artifactLoaded, "research_plan", argsJSON, nil,
+	); err != nil {
+		t.Fatalf("revision research_plan failed: %v", err)
+	}
+	if state.PortalTitle != "IA 2026: Recorrido mensual de noticias" {
+		t.Fatalf("revision goal renamed portal title to %q", state.PortalTitle)
+	}
+
+	// An explicit user request to rename the portal is still honored.
+	goal.Directives = append(goal.Directives, researchDirective{
+		ID: "d2", Text: "Renombrá el portal a IA 2026: Informe anual", Source: "live",
+	})
+	plan("IA 2026: Informe anual", "Cobertura anual")
+	if state.PortalTitle != "IA 2026: Informe anual" {
+		t.Fatalf("explicit rename directive was ignored, title=%q", state.PortalTitle)
+	}
+}
+
 func TestDetectDegenerateThinkingLoop(t *testing.T) {
 	normal := strings.Repeat("Inspecting architecture documentation for model quantization and memory layout details. ", 5)
 	if reason, looped := detectDegenerateThinkingLoop(normal, ""); looped {

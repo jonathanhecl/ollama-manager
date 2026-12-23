@@ -221,6 +221,7 @@ func buildLiveSteeringUserMessage(steeringText string, goal *researchGoal, state
 			idList, idList)
 	}
 	sb.WriteString("- Absorb this instruction immediately into the current investigation/articles—do NOT ignore it or finish without applying it.\n")
+	sb.WriteString("- Keep the existing portal title/subtitle unchanged: this follow-up refines scope/content, not the overarching report name.\n")
 	sb.WriteString("- This message is scope direction only, NOT content or evidence: research and write neutral factual prose about the subjects themselves. Do NOT quote this message in portal articles or titles, do NOT mention the user or write labels like \"target del usuario\"/\"verbatim\", and cite only Source Ledger [N] sources (never the user).\n")
 	if state != nil && len(state.Articles) > 0 {
 		sb.WriteString("- Existing portal articles (edit IN PLACE by reusing exact 'slug' unless the user explicitly asked for a brand-new chapter):\n")
@@ -452,6 +453,49 @@ func addGoalDirective(goal *researchGoal, text, source string) bool {
 	return true
 }
 
+func isDefaultPortalIdentityTitle(title string) bool {
+	t := strings.TrimSpace(strings.ToLower(title))
+	return t == "" || t == "deep research report"
+}
+
+func latestResearchInstructionText(state *researchState, goal *researchGoal) string {
+	if goal != nil && len(goal.Directives) > 0 {
+		return goal.Directives[len(goal.Directives)-1].Text
+	}
+	if state != nil && len(state.Goals) > 1 && goal != nil {
+		return goal.Prompt
+	}
+	return ""
+}
+
+func instructionRequestsPortalRename(text string) bool {
+	t := strings.ToLower(strings.TrimSpace(text))
+	if t == "" {
+		return false
+	}
+	subject := strings.Contains(t, "portal") || strings.Contains(t, "investigaci") ||
+		strings.Contains(t, "informe") || strings.Contains(t, "reporte") ||
+		strings.Contains(t, "research") || strings.Contains(t, "report")
+	action := strings.Contains(t, "renombr") || strings.Contains(t, "rename") ||
+		strings.Contains(t, "titulo") || strings.Contains(t, "título") ||
+		strings.Contains(t, "title") || strings.Contains(t, "nombre") || strings.Contains(t, "name")
+	return subject && action
+}
+
+// portalIdentityLocked keeps the portal title/subtitle chosen for the original
+// research goal stable when follow-up directives or revision goals arrive.
+// Only an explicit user request to rename the portal unlocks it.
+func portalIdentityLocked(state *researchState, goal *researchGoal) bool {
+	if state == nil || isDefaultPortalIdentityTitle(state.PortalTitle) {
+		return false
+	}
+	hasFollowUp := (goal != nil && len(goal.Directives) > 0) || (state != nil && len(state.Goals) > 1)
+	if !hasFollowUp {
+		return false
+	}
+	return !instructionRequestsPortalRename(latestResearchInstructionText(state, goal))
+}
+
 func formatResearchGoalSpecification(goal *researchGoal, includeVerbatimBackup bool) string {
 	if goal == nil {
 		return ""
@@ -581,7 +625,7 @@ func (s *Server) synthesizeResearchGoalBrief(ctx context.Context, body chatReque
 	synthOpts["temperature"] = 0.1
 
 	synthSystemPrompt := `You are a precise Research Goal Brief Synthesizer.
-Evolve the research objective by coherently integrating the original prompt, any prior brief/directives, and the NEWEST USER INSTRUCTION into a single conflict-free research specification.
+Evolve the research objective by coherently integrating the original prompt, any prior brief/directives, and the NEWEST USER INSTRUCTION into a single conflict-free research specification. The newest instruction refines the existing overarching research; it does not replace the main topic or turn the report name/subject into only the latest sub-topic, month, or date range.
 
 Reply ONLY with valid JSON matching this schema:
 {"objective":"1-2 cohesive paragraphs developing the active research objective","focus_areas":["concrete subtopic or question"],"constraints":["active requirement, format, depth, or language rule"],"out_of_scope":["items explicitly excluded, discarded, or replaced by newer instructions"],"revision_note":"1 concise sentence summarizing what changed"}
@@ -991,11 +1035,11 @@ func deepResearchToolDefinitions() []any {
 					"properties": map[string]any{
 						"portal_title": map[string]any{
 							"type":        "string",
-							"description": "Overall title for the generated web portal",
+							"description": "Overall title for the generated web portal. Set once for the overarching research topic; keep the existing title on follow-up directives/revisions unless the user explicitly asks to rename the portal.",
 						},
 						"portal_subtitle": map[string]any{
 							"type":        "string",
-							"description": "Short subtitle describing the research scope",
+							"description": "Short subtitle describing the overarching research scope. Keep the existing subtitle on follow-up directives/revisions unless the user explicitly asks to rename the portal.",
 						},
 						"replace": map[string]any{
 							"type":        "boolean",
@@ -1281,7 +1325,7 @@ func compactDeepResearchToolDefinitions() []any {
 					"type":     "object",
 					"required": []string{"steps"},
 					"properties": map[string]any{
-						"portal_title": map[string]any{"type": "string"},
+						"portal_title": map[string]any{"type": "string", "description": "Overall portal title; set once for the overarching research topic and never rename it for follow-up directives unless explicitly asked."},
 						"steps": map[string]any{
 							"type": "array",
 							"items": map[string]any{
@@ -1441,6 +1485,7 @@ RULES:
 - Publish or update ONE article at a time: create a 400-600 word foundation with 'research_publish_article' (reuse exact slug to update existing), then expand/edit with 'research_append_section' / 'research_edit_section' (use ##/### sections, fully developed sections (multiple paragraphs of analysis per ## section, with evidence, examples and [N] citations — never a few lead-in lines per section), Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING]/[!CAUTION] callouts; avoid redundancy across chapters; match the Research Goal language).
 - Handle pending user directives ('user-*') strictly ONE BY ONE in order using existing sources/articles first without unnecessary extra web searches, and mark each completed directive 'done' in 'research_plan'.
 - USER INSTRUCTIONS ARE SCOPE, NOT CONTENT: directives tell you WHAT to investigate/edit; never quote them in portal articles/titles/summaries, never mention the user or write meta labels like "target del usuario"/"verbatim", and never cite the user as a source—write neutral factual prose cited only to Source Ledger [N] IDs.
+- PORTAL IDENTITY IS STABLE: the portal title/subtitle describe the overarching research goal. Follow-up directives and revision goals change scope/content, NOT the report name—never rewrite the portal title/subtitle around the latest sub-topic, date range, or month unless the user explicitly asks to rename the portal.
 - Run 'finish_research' before giving your final chat summary.`,
 		goalID, goalSpec, strings.ToUpper(profile.Level),
 		minSteps, minArticles, profile.MinWordsPerArticle, profile.MinHeadingsPerArticle, minEvidence, revBlock.String())
@@ -1572,6 +1617,7 @@ func buildDeepResearchSystemPrompt(artifactDir string, state *researchState, act
 		}
 		if isRevision {
 			priorSummary.WriteString("- IN-PLACE REVISION MODE: Update existing articles IN PLACE instead of creating duplicate or separate new chapters unless the user explicitly asked for a new chapter or unrelated topic.\n")
+			priorSummary.WriteString("- Keep the existing portal title/subtitle: a revision follow-up changes content, not the report name.\n")
 			priorSummary.WriteString("- Use 'research_get_article' to inspect exact content and '##' headings, then 'research_edit_section' to fix/rewrite existing sections, 'research_append_section' to add missing subsections, 'research_publish_article' with the EXACT existing 'slug' for a full rewrite, or 'research_delete_article' to remove redundant duplicates after merging.\n")
 			priorSummary.WriteString("- Reuse existing verified sources via 'research_read_source' / 'research_lookup'; only run 'web_search'/'web_fetch' if new external facts are genuinely missing.\n")
 		} else {
@@ -1644,6 +1690,7 @@ MANDATORY RESEARCH PROTOCOL:
    - **EDIT EXISTING PORTAL PAGES DIRECTLY**: Inspect with 'research_get_article', rewrite sections via 'research_edit_section', rewrite a chapter via 'research_publish_article' (reusing exact 'slug'), or delete redundant duplicates via 'research_delete_article' after merging.
    - **ANTI-REDUNDANCY & EDITORIAL UPGRADE RULE**: Never duplicate explanations, tables, or examples across chapters; consolidate and edit existing articles in place so the portal reads like one crisp, non-repetitive reference.
    - **EDITORIAL NEUTRALITY — USER INSTRUCTIONS ARE SCOPE, NOT CONTENT OR EVIDENCE**: User follow-ups and directives only tell you WHAT to research or update. In portal articles, titles, headings, summaries, and tool arguments write factual prose about the research subjects themselves. NEVER quote, echo, or paraphrase the user's instruction as a heading or sentence; NEVER write meta labels such as "target del usuario", "user target", "verbatim", "per the user", or "user request"; NEVER attribute facts to the user; and NEVER cite the user as a source. Quotation marks are only for direct quotations from cited sources, never to wrap topic names or the user's wording. Citations must always be Source Ledger [N] IDs from fetched sources.
+   - **STABLE PORTAL IDENTITY**: The portal title/subtitle describe the overarching original research goal. Follow-up directives change scope, coverage, or content, NOT the report name—keep the existing portal title/subtitle and never rename it around the latest sub-topic, month, or date range unless the user explicitly asks to rename the portal.
    - **LIVING DRAFT CADENCE (mandatory)**: the web portal is a live draft the user watches grow — never hoard everything for one massive publish at the end. Publish the first substantive chapter as soon as its first 3–6 fetched sources are in (a real early foundation with citations, not a bare outline), then keep the draft expanding in small increments: 'research_append_section'/'research_edit_section' continuously as new evidence arrives, check plan steps off as they complete, refine earlier chapters when better sources land, and run a consolidation pass (fill thin sections, merge duplicates) BEFORE 'finish_research'. Every plan/publish/append/edit instantly refreshes the visible web; treat every chapter as a working draft until the completion gate passes.
    - Never publish bare outlines—write deep technical prose, reasoning, worked examples, tables, pitfalls, and [N] citations.
    - **CRITICAL ONE-TOOL-PER-PUBLISHING-TURN RULE**: Publish ONE article at a time (never parallel 'research_publish_article' calls or 2,000-word dumps):
@@ -3415,11 +3462,22 @@ func (s *Server) runDeepResearchTool(
 		if activeGoal == nil {
 			return "Error: no active research goal", false, false, false, nil
 		}
-		if pt, _ := m["portal_title"].(string); strings.TrimSpace(pt) != "" {
-			state.PortalTitle = strings.TrimSpace(pt)
-		}
-		if ps, _ := m["portal_subtitle"].(string); strings.TrimSpace(ps) != "" {
-			state.PortalSubtitle = strings.TrimSpace(ps)
+		portalIdentityNotice := ""
+		pt, _ := m["portal_title"].(string)
+		pt = strings.TrimSpace(pt)
+		ps, _ := m["portal_subtitle"].(string)
+		ps = strings.TrimSpace(ps)
+		if portalIdentityLocked(state, activeGoal) {
+			if (pt != "" && pt != state.PortalTitle) || (ps != "" && ps != state.PortalSubtitle) {
+				portalIdentityNotice = fmt.Sprintf("Portal title/subtitle are stable across follow-up directives and revisions; kept title %q. Only rename the portal if the user explicitly asks to.", state.PortalTitle)
+			}
+		} else {
+			if pt != "" {
+				state.PortalTitle = pt
+			}
+			if ps != "" {
+				state.PortalSubtitle = ps
+			}
 		}
 		if rawBrief, ok := m["brief"].(map[string]any); ok && (activeGoal.Brief == nil || len(activeGoal.Directives) == 0) {
 			if bBytes, err := json.Marshal(rawBrief); err == nil {
@@ -3582,6 +3640,9 @@ func (s *Server) runDeepResearchTool(
 		checklist := formatResearchChecklist(activeGoal, state)
 		if len(downgradedPending) > 0 {
 			checklist += fmt.Sprintf("\n\nNOTE: step(s) submitted as done whose notes describe pending work were kept pending (finish the work, update the notes, then mark done): %s", strings.Join(downgradedPending, "; "))
+		}
+		if portalIdentityNotice != "" {
+			checklist += "\n\nNOTE: " + portalIdentityNotice
 		}
 		return checklist, false, true, false, nil
 

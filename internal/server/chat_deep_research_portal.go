@@ -15,7 +15,9 @@ func renderResearchPortalHTML(state *researchState) string {
 		title = "Deep Research Report"
 	}
 
-	rawJSON, err := json.Marshal(state)
+	stateCopy := *state
+	stateCopy.Concepts = dedupeResearchConcepts(state.Concepts)
+	rawJSON, err := json.Marshal(&stateCopy)
 	if err != nil {
 		rawJSON = []byte(`{"portal_title":"Deep Research Report","goals":[],"articles":[],"sources":[],"concepts":[]}`)
 	}
@@ -2358,31 +2360,126 @@ button { font-family: inherit; }
     return countHtml + jumpHtml + groupsHtml;
   }
 
+  function conceptMapNormalize(s) {
+    let str = String(s || "");
+    if (str.normalize) {
+      try { str = str.normalize("NFD").replace(/[\u0300-\u036f]/g, ""); } catch (e) {}
+    }
+    return str.toLowerCase().replace(/\s+/g, " ").trim();
+  }
+
+  function conceptMapCanonicalName(s) {
+    const norm = conceptMapNormalize(s);
+    if (!norm) return "";
+    let out = "";
+    let lastSpace = true;
+    for (let i = 0; i < norm.length; i++) {
+      const ch = norm.charAt(i);
+      if (/[a-z0-9]/.test(ch)) { out += ch; lastSpace = false; }
+      else if (!lastSpace) { out += " "; lastSpace = true; }
+    }
+    return out.trim();
+  }
+
+  function conceptMapContainsName(haystack, name) {
+    if (!haystack || !name) return false;
+    const needle = conceptMapNormalize(name);
+    if (needle.length < 2) return false;
+    let idx = haystack.indexOf(needle);
+    while (idx !== -1) {
+      const beforeOk = idx === 0 || !/[a-z0-9]/.test(haystack.charAt(idx - 1));
+      const end = idx + needle.length;
+      const afterOk = end >= haystack.length || !/[a-z0-9]/.test(haystack.charAt(end));
+      if (beforeOk && afterOk) return true;
+      idx = haystack.indexOf(needle, idx + 1);
+    }
+    return false;
+  }
+
+  function conceptMapNames(c) {
+    const raw = [c.term || ""].concat(Array.isArray(c.aliases) ? c.aliases : []);
+    const seen = {};
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const key = conceptMapCanonicalName(raw[i]);
+      if (!key || key.length < 2 || seen[key]) continue;
+      seen[key] = true;
+      out.push(String(raw[i]));
+    }
+    return out;
+  }
+
   function conceptMapEdges(list) {
+    const n = list.length;
     const edges = [];
-    const textOf = (c) => ((c.definition || "") + " " + (Array.isArray(c.facts) ? c.facts.join(" ") : "") + " " + (Array.isArray(c.distinctions) ? c.distinctions.join(" ") : "") + " " + (c.corrected_prior || "")).toLowerCase();
-    const namesOf = (c) => [c.term || ""].concat(Array.isArray(c.aliases) ? c.aliases : []).filter(Boolean);
-    for (let i = 0; i < list.length; i++) {
-      for (let j = i + 1; j < list.length; j++) {
+    const textNorm = list.map((c) => conceptMapNormalize(
+      [c.definition || "", c.corrected_prior || ""]
+        .concat(Array.isArray(c.facts) ? c.facts : [])
+        .concat(Array.isArray(c.distinctions) ? c.distinctions : [])
+        .join(" ")
+    ));
+    const names = list.map(conceptMapNames);
+    const catKeys = list.map((c) => conceptMapCanonicalName(c.category || ""));
+    const srcCounts = {};
+    const catCounts = {};
+    for (let i = 0; i < n; i++) {
+      const sids = Array.isArray(list[i].source_ids) ? list[i].source_ids.map(Number) : [];
+      const seen = {};
+      for (let k = 0; k < sids.length; k++) {
+        const sid = sids[k];
+        if (!(sid > 0) || seen[sid]) continue;
+        seen[sid] = true;
+        srcCounts[sid] = (srcCounts[sid] || 0) + 1;
+      }
+      if (catKeys[i]) catCounts[catKeys[i]] = (catCounts[catKeys[i]] || 0) + 1;
+    }
+    const weak = [];
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
         const a = list[i];
         const b = list[j];
-        let kind = "";
-        const bText = textOf(b);
-        const aText = textOf(a);
-        const mentions = namesOf(a).some((n) => n && bText.indexOf(String(n).toLowerCase()) !== -1) || namesOf(b).some((n) => n && aText.indexOf(String(n).toLowerCase()) !== -1);
+        let mentions = false;
+        for (let x = 0; x < names[i].length && !mentions; x++) {
+          if (conceptMapContainsName(textNorm[j], names[i][x])) mentions = true;
+        }
+        for (let y = 0; y < names[j].length && !mentions; y++) {
+          if (conceptMapContainsName(textNorm[i], names[j][y])) mentions = true;
+        }
         if (mentions) {
-          kind = "mention";
-        } else {
-          const aSrc = Array.isArray(a.source_ids) ? a.source_ids.map(Number) : [];
-          const bSrc = Array.isArray(b.source_ids) ? b.source_ids.map(Number) : [];
-          if (aSrc.some((n) => bSrc.indexOf(n) !== -1)) {
-            kind = "shared";
-          } else if (a.category && b.category && String(a.category).trim().toLowerCase() === String(b.category).trim().toLowerCase()) {
-            kind = "category";
+          edges.push({ i: i, j: j, kind: "mention" });
+          continue;
+        }
+        const aSrc = Array.isArray(a.source_ids) ? a.source_ids.map(Number) : [];
+        const bSrc = Array.isArray(b.source_ids) ? b.source_ids.map(Number) : [];
+        let sharedSpecific = false;
+        for (let sa = 0; sa < aSrc.length && !sharedSpecific; sa++) {
+          const sid = aSrc[sa];
+          if (!(sid > 0) || bSrc.indexOf(sid) === -1) continue;
+          const cnt = srcCounts[sid] || 0;
+          // Sources cited by a majority of cards are background, not a relationship.
+          if (cnt < 3 || cnt * 2 <= n) sharedSpecific = true;
+        }
+        if (sharedSpecific) {
+          weak.push({ i: i, j: j, kind: "shared", weight: 2 });
+          continue;
+        }
+        if (catKeys[i] && catKeys[i] === catKeys[j]) {
+          const cnt = catCounts[catKeys[i]] || 0;
+          // Broad categories put every card in one clique; only keep narrow ones.
+          if (cnt >= 2 && cnt <= 4 && cnt * 2 <= n) {
+            weak.push({ i: i, j: j, kind: "category", weight: 1 });
           }
         }
-        if (kind) edges.push({ i: i, j: j, kind: kind });
       }
+    }
+    weak.sort((a, b) => (b.weight - a.weight) || (a.i - b.i) || (a.j - b.j));
+    const weakDegree = new Array(n).fill(0);
+    for (let w = 0; w < weak.length; w++) {
+      const e = weak[w];
+      if (weakDegree[e.i] >= 2 || weakDegree[e.j] >= 2) continue;
+      weakDegree[e.i]++;
+      weakDegree[e.j]++;
+      edges.push({ i: e.i, j: e.j, kind: e.kind });
     }
     return edges;
   }
@@ -2393,19 +2490,24 @@ button { font-family: inherit; }
     const edges = conceptMapEdges(sorted);
     const degree = sorted.map(() => 0);
     edges.forEach((e) => { degree[e.i]++; degree[e.j]++; });
-    let hub = 0;
-    for (let i = 1; i < sorted.length; i++) if (degree[i] > degree[hub]) hub = i;
-    const W = 720;
-    const H = 460;
-    const CX = 360;
-    const CY = 224;
-    const R = 158;
+    let hub = -1;
+    if (edges.length) {
+      const ranked = degree.map((d, i) => i).sort((a, b) => degree[b] - degree[a]);
+      const best = ranked[0];
+      const second = ranked.length > 1 ? degree[ranked[1]] : 0;
+      if (degree[best] >= 3 && degree[best] >= second * 2) hub = best;
+    }
+    const others = hub >= 0 ? sorted.length - 1 : sorted.length;
+    const W = 760;
+    const H = 500;
+    const CX = 380;
+    const CY = 250;
+    const R = Math.max(158, Math.min(202, Math.round((others * 70) / (2 * Math.PI))));
     const pos = sorted.map((c, i) => {
-      if (i === hub) return { x: CX, y: CY };
-      const others = sorted.length - 1;
-      const k = i > hub ? i - 1 : i;
+      if (i === hub) return { x: CX, y: CY, k: -1 };
+      const k = hub >= 0 && i > hub ? i - 1 : i;
       const ang = (2 * Math.PI * k) / Math.max(others, 1) - Math.PI / 2;
-      return { x: Math.round(CX + R * Math.cos(ang)), y: Math.round(CY + R * Math.sin(ang) * 0.92) };
+      return { x: Math.round(CX + R * Math.cos(ang)), y: Math.round(CY + R * Math.sin(ang) * 0.92), k: k };
     });
     const edgeHtml = edges.map((e) => {
       const p = pos[e.i];
@@ -2415,11 +2517,16 @@ button { font-family: inherit; }
     const nodeHtml = sorted.map((c, i) => {
       const p = pos[i];
       const isHub = i === hub;
-      const r = isHub ? 36 : 25;
+      const r = isHub ? 34 : 24;
       const termStr = String(c.term || "");
-      const label = termStr.length > 18 ? termStr.slice(0, 17) + "…" : termStr;
-      const ty = isHub ? p.y + 4 : (p.y < CY ? p.y - r - 9 : p.y + r + 16);
+      const label = termStr.length > 16 ? termStr.slice(0, 15) + "…" : termStr;
+      let ty = p.y + 4;
+      if (!isHub) {
+        const above = p.k % 2 === 0;
+        ty = above ? p.y - r - 9 : p.y + r + 16;
+      }
       return '<g class="concept-map-node' + (isHub ? " concept-map-node--hub" : "") + '" data-concept-node="' + esc(termStr) + '" tabindex="0" role="button" aria-label="Jump to ' + esc(termStr) + '">' +
+        '<title>' + esc(termStr) + '</title>' +
         '<circle cx="' + p.x + '" cy="' + p.y + '" r="' + r + '"/>' +
         '<text x="' + p.x + '" y="' + ty + '" text-anchor="middle">' + esc(label) + "</text></g>";
     }).join("");
@@ -2429,7 +2536,7 @@ button { font-family: inherit; }
       '<span><span class="legend-line legend-line-category"></span>Same category</span>' +
       "</div>";
     return '<section class="concept-map-card"><h2 class="concept-map-title">Concept Map</h2>' +
-      '<p class="concept-map-sub">Connections inferred from mentions, shared sources and categories. Click a node to jump to its card.</p>' +
+      '<p class="concept-map-sub">Connections inferred from specific mentions, shared verified sources and narrow categories. Click a node to jump to its card.</p>' +
       '<svg class="concept-map-svg" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Graph of concept connections">' + edgeHtml + nodeHtml + "</svg>" +
       legendHtml + "</section>";
   }

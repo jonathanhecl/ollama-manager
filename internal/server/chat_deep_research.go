@@ -902,6 +902,7 @@ func loadResearchState(artifactDir string) *researchState {
 	if loaded.Concepts == nil {
 		loaded.Concepts = []researchConcept{}
 	}
+	loaded.Concepts = dedupeResearchConcepts(loaded.Concepts)
 	return &loaded
 }
 
@@ -1155,7 +1156,7 @@ func deepResearchToolDefinitions() []any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "research_save_concept",
-				"description": "Distill a verified Concept Card into the in-research Concept RAG AFTER fetching primary sources. REJECTED unless supported by at least one fetched Source Ledger ID (or verified 'exec' run in non-web code research). Never save assumed or pretraining-derived definitions.",
+				"description": "Distill a verified Concept Card into the in-research Concept RAG AFTER fetching primary sources. REJECTED unless supported by at least one fetched Source Ledger ID (or verified 'exec' run in non-web code research). Never save assumed or pretraining-derived definitions. Reuse/update an existing card (via 'research_lookup') for the same entity/version instead of creating near-duplicate terms; add alternate names as aliases.",
 				"parameters": map[string]any{
 					"type":     "object",
 					"required": []string{"term", "definition", "source_ids"},
@@ -1354,7 +1355,7 @@ func compactDeepResearchToolDefinitions() []any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "research_save_concept",
-				"description": "Save verified Concept Card grounded in fetched source_ids.",
+				"description": "Save verified Concept Card grounded in fetched source_ids. Reuse/update existing cards instead of near-duplicate terms; use aliases for alternate names.",
 				"parameters": map[string]any{
 					"type":     "object",
 					"required": []string{"term", "definition", "source_ids"},
@@ -1435,7 +1436,7 @@ DEPTH=%s: >= %d plan steps, >= %d articles created/updated, >= %d words and >= %
 RULES:
 - EPISTEMIC PRIORITY #1: Primary evidence overrides pretraining memory. NEVER conceive, define, or assume unfamiliar/user-named concepts without investigating them FIRST via 'web_search' + 'web_fetch' (or 'exec').
 - Use native structured tool calls ONLY (never write tool calls as prose, code blocks, or raw XML/reasoning tags).
-- Scout key concepts with 'web_search' + 'web_fetch', store verified definitions via 'research_save_concept' (requires fetched source_ids), and consult 'research_lookup' / 'research_read_source' before drafting or refining plans. Cite ONLY valid Source Ledger [N] IDs.
+- Scout key concepts with 'web_search' + 'web_fetch', store verified definitions via 'research_save_concept' (requires fetched source_ids), and consult 'research_lookup' / 'research_read_source' before drafting or refining plans. Keep ONE canonical card per entity/version: reuse/update existing terms and record alternate spellings as aliases instead of saving near-duplicates. Cite ONLY valid Source Ledger [N] IDs.
 - PHASED PLANNING (mandatory order): 1) OUTLINE first ('research_plan' + 'brief' skeleton of chapters/points/evidence needed, prefix 'Outline:'); 2) EXPLORE topic by topic ('Explore:' — resources visited scale with DEPTH); 3) DRAFT living chapters as you explore ('Draft:'); 4) REVIEW all drafts + concepts ('Review:' — mandatory: gaps/duplicates/thin sections/order, decide the final structure); 5) ASSEMBLE fixes + consolidation, then finish ('Assemble:'). Never mark later-phase steps done before earlier phases complete, and never mark a step done while its notes say pending (the server downgrades it). After an auditor rejection the server opens an 'Audit fix' step scoped to the listed defects — fix only those and re-call finish_research promptly. Work arising after every step is closed is server-declared as audit-fix/polish steps with round budgets — to keep working beyond them, declare your own step via 'research_plan' instead of silently editing. Tick each Explore step 'done' immediately after finishing its recon block, before drafting that block's chapters — the plan must never lag behind published chapters.
 - Publish or update ONE article at a time: create a 400-600 word foundation with 'research_publish_article' (reuse exact slug to update existing), then expand/edit with 'research_append_section' / 'research_edit_section' (use ##/### sections, fully developed sections (multiple paragraphs of analysis per ## section, with evidence, examples and [N] citations — never a few lead-in lines per section), Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING]/[!CAUTION] callouts; avoid redundancy across chapters; match the Research Goal language).
 - Handle pending user directives ('user-*') strictly ONE BY ONE in order using existing sources/articles first without unnecessary extra web searches, and mark each completed directive 'done' in 'research_plan'.
@@ -1614,7 +1615,7 @@ MANDATORY RESEARCH PROTOCOL:
 0. **EPISTEMIC PRIORITY #1 — INVESTIGATION OVER PRETRAINING (ZERO ASSUMPTIONS)**:
    - Treat pretraining memory as UNTRUSTED or outdated—especially product/model names, parameters, protocols, tools, versions, and domain terms.
    - NEVER define, classify, or assume unfamiliar concepts BEFORE investigating via 'web_search'+'web_fetch' (or 'exec').
-   - **Scout First -> Save Verified Concepts -> Author From Evidence**: Run initial reconnaissance searches/fetches on core concepts, save key concepts via 'research_save_concept' (grounded in fetched source IDs; record 'corrected_prior' if evidence disproves expectations), then refine/replace 'research_plan'.
+   - **Scout First -> Save Verified Concepts -> Author From Evidence**: Run initial reconnaissance searches/fetches on core concepts, save key concepts via 'research_save_concept' (grounded in fetched source IDs; record 'corrected_prior' if evidence disproves expectations), then refine/replace 'research_plan'. Keep ONE canonical card per entity/version: check 'research_lookup' first, update the existing card and list alternate spellings as aliases instead of creating near-duplicate terms.
    - Before drafting/expanding sections, query 'research_lookup' (Concept RAG) or 'research_read_source'. Fetched primary evidence ALWAYS WINS over pretraining.
    - Use native structured tool calls only—never emit tool calls inside Markdown, code blocks, or XML/thinking tags.
 

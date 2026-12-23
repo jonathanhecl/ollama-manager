@@ -90,6 +90,139 @@ func normalizeConceptText(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
+// compactConceptKey folds case/accent and collapses every punctuation/space
+// run into a single space, so "Flux.2" and "Flux 2" share one canonical key.
+func compactConceptKey(s string) string {
+	norm := normalizeConceptText(s)
+	if norm == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(norm))
+	lastSpace := true
+	for _, r := range norm {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			lastSpace = false
+			continue
+		}
+		if !lastSpace {
+			b.WriteByte(' ')
+			lastSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// conceptBaseKey strips parenthetical/bracketed/slash/pipe qualifiers so
+// "Claude / claude.ai" and "Claude (escandalo)" can both match a plain "Claude".
+func conceptBaseKey(s string) string {
+	norm := normalizeConceptText(s)
+	if norm == "" {
+		return ""
+	}
+	cut := len(norm)
+	for _, sep := range []string{"(", "[", "{", "/", "|", " - "} {
+		if idx := strings.Index(norm, sep); idx > 0 && idx < cut {
+			cut = idx
+		}
+	}
+	return compactConceptKey(norm[:cut])
+}
+
+func conceptNamesLikelySame(a, b string) bool {
+	ka := compactConceptKey(a)
+	kb := compactConceptKey(b)
+	if ka == "" || kb == "" {
+		return false
+	}
+	if ka == kb {
+		return true
+	}
+	ba := conceptBaseKey(a)
+	bb := conceptBaseKey(b)
+	return (ba != "" && ka == bb) || (bb != "" && kb == ba)
+}
+
+func conceptMatchesTermOrAliases(c *researchConcept, key string) bool {
+	if c == nil || key == "" {
+		return false
+	}
+	if conceptNamesLikelySame(c.Term, key) {
+		return true
+	}
+	for _, al := range c.Aliases {
+		if conceptNamesLikelySame(al, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// dedupeResearchConcepts merges legacy near-duplicate Concept Cards that share
+// a canonical key (case/accent/punctuation-insensitive) or whose term is a
+// qualified variant of an existing plain term.
+func dedupeResearchConcepts(concepts []researchConcept) []researchConcept {
+	if len(concepts) < 2 {
+		return concepts
+	}
+	out := make([]researchConcept, 0, len(concepts))
+	for _, c := range concepts {
+		matched := -1
+		for i := range out {
+			if conceptMatchesTermOrAliases(&out[i], c.Term) {
+				matched = i
+				break
+			}
+			for _, al := range c.Aliases {
+				if conceptMatchesTermOrAliases(&out[i], al) {
+					matched = i
+					break
+				}
+			}
+			if matched >= 0 {
+				break
+			}
+		}
+		if matched < 0 {
+			out = append(out, c)
+			continue
+		}
+		dst := &out[matched]
+		variants := append([]string{c.Term}, c.Aliases...)
+		filtered := make([]string, 0, len(variants))
+		for _, v := range variants {
+			if compactConceptKey(v) == compactConceptKey(dst.Term) {
+				continue
+			}
+			filtered = append(filtered, v)
+		}
+		dst.Aliases = appendConceptBoundedStrings(dst.Aliases, filtered, 20, 64)
+		if dst.Category == "" {
+			dst.Category = c.Category
+		}
+		if strings.TrimSpace(dst.Definition) == "" {
+			dst.Definition = c.Definition
+		}
+		dst.Facts = appendConceptBoundedStrings(dst.Facts, c.Facts, 20, 400)
+		dst.Distinctions = appendConceptBoundedStrings(dst.Distinctions, c.Distinctions, 12, 400)
+		if dst.CorrectedPrior == "" {
+			dst.CorrectedPrior = c.CorrectedPrior
+		}
+		dst.SourceIDs = mergeResearchCitations(dst.SourceIDs, c.SourceIDs)
+		if c.GoalID > 0 {
+			dst.GoalID = c.GoalID
+		}
+		if dst.VerifiedBy == "" {
+			dst.VerifiedBy = c.VerifiedBy
+		}
+		if c.UpdatedAt > dst.UpdatedAt {
+			dst.UpdatedAt = c.UpdatedAt
+		}
+	}
+	return out
+}
+
 func isConceptTechJoiner(r rune) bool {
 	switch r {
 	case '.', ':', '-', '+', '_', '/':
@@ -340,17 +473,8 @@ func upsertResearchConcept(state *researchState, goal *researchGoal, webOn bool,
 	matchIdx := -1
 	for i := range state.Concepts {
 		c := &state.Concepts[i]
-		if c.ID == slug || normalizeConceptText(c.Term) == normTerm {
+		if c.ID == slug || conceptMatchesTermOrAliases(c, term) {
 			matchIdx = i
-			break
-		}
-		for _, al := range c.Aliases {
-			if normalizeConceptText(al) == normTerm {
-				matchIdx = i
-				break
-			}
-		}
-		if matchIdx >= 0 {
 			break
 		}
 	}

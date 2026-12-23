@@ -167,6 +167,75 @@ func TestResearchSaveConceptRequiresFetchedSource(t *testing.T) {
 	}
 }
 
+func TestResearchSaveConceptMergesNearDuplicates(t *testing.T) {
+	state := &researchState{
+		Sources: []researchSource{{ID: 1, URL: "https://example.com/a", Title: "Source A", Domain: "example.com", Fetched: true}},
+	}
+	goal := &researchGoal{ID: 1}
+	save := func(term string, aliases []string) (*researchConcept, bool, string) {
+		args := map[string]any{
+			"term":       term,
+			"definition": "Verified definition for " + term + ".",
+			"source_ids": []int{1},
+		}
+		if len(aliases) > 0 {
+			args["aliases"] = aliases
+		}
+		return upsertResearchConcept(state, goal, true, args)
+	}
+
+	if _, updated, errMsg := save("Flux.2", nil); errMsg != "" || updated {
+		t.Fatalf("expected first save to create, updated=%v err=%q", updated, errMsg)
+	}
+	if _, updated, errMsg := save("Flux 2", nil); errMsg != "" || !updated {
+		t.Fatalf("expected punctuation variant to update existing card, updated=%v err=%q", updated, errMsg)
+	}
+	if len(state.Concepts) != 1 {
+		t.Fatalf("expected 1 Flux concept after punctuation merge, got %+v", state.Concepts)
+	}
+
+	if _, _, errMsg := save("Claude", nil); errMsg != "" {
+		t.Fatalf("unexpected error saving Claude: %s", errMsg)
+	}
+	if _, updated, errMsg := save("Claude / claude.ai", nil); errMsg != "" || !updated {
+		t.Fatalf("expected qualified variant to merge into plain Claude, updated=%v err=%q", updated, errMsg)
+	}
+	if _, updated, errMsg := save("Claude (escándalo de Anthropic)", nil); errMsg != "" || !updated {
+		t.Fatalf("expected accent/parenthetical variant to merge into Claude, updated=%v err=%q", updated, errMsg)
+	}
+	if len(state.Concepts) != 2 {
+		t.Fatalf("expected Claude variants to share one card, got %+v", state.Concepts)
+	}
+	foundAlias := false
+	for _, al := range state.Concepts[1].Aliases {
+		if strings.Contains(al, "escándalo") {
+			foundAlias = true
+		}
+	}
+	if !foundAlias {
+		t.Fatalf("expected merged variant to be kept as alias, got %+v", state.Concepts[1].Aliases)
+	}
+
+	if _, _, errMsg := save("Muse Glimmer", nil); errMsg != "" {
+		t.Fatalf("unexpected error saving Muse Glimmer: %s", errMsg)
+	}
+	if _, updated, errMsg := save("Muse Glimmer 1.5", nil); errMsg != "" || updated {
+		t.Fatalf("expected versioned model not to merge with base model, updated=%v err=%q", updated, errMsg)
+	}
+	if len(state.Concepts) != 4 {
+		t.Fatalf("expected 4 concepts after version check, got %d: %+v", len(state.Concepts), state.Concepts)
+	}
+
+	legacy := []researchConcept{
+		{ID: "a", Term: "Muse Glimmer", Definition: "first", SourceIDs: []int{1}},
+		{ID: "b", Term: "muse-glimmer", Definition: "second", Facts: []string{"kept fact"}, SourceIDs: []int{1}},
+	}
+	deduped := dedupeResearchConcepts(legacy)
+	if len(deduped) != 1 || len(deduped[0].Facts) != 1 {
+		t.Fatalf("expected legacy punctuation duplicate to merge, got %+v", deduped)
+	}
+}
+
 func TestResearchLookupSearchesConceptsAndAllSourcesAndWarnsOnMiss(t *testing.T) {
 	srv := &Server{}
 	dir := t.TempDir()

@@ -656,6 +656,43 @@ test("concept map renders nodes and mention edges and jumps to cards", () => {
   assert.ok(!betaCard.classList.contains("concept-card--highlight"));
 });
 
+test("concept map ignores substring and ubiquitous source/category noise", () => {
+  const state = {
+    ...sampleState,
+    concepts: [
+      { id: "go", term: "Go", aliases: ["Go"], category: "AI", definition: "Go is a compiled language [1].", source_ids: [1], verified_by: "web_fetch" },
+      { id: "agent", term: "Agent Loop", category: "AI", definition: "Google results and algorithms explained [1].", source_ids: [1], verified_by: "web_fetch" },
+      { id: "other", term: "Other Topic", category: "AI", definition: "Unrelated analysis [1].", source_ids: [1], verified_by: "web_fetch" },
+      { id: "fourth", term: "Fourth Topic", category: "AI", definition: "Another unrelated note [1].", source_ids: [1], verified_by: "web_fetch" },
+    ],
+  };
+  const { main, nav } = runPortal(state);
+  nav.querySelector('[data-nav-view="concepts"]').dispatch("click");
+
+  // "Go" inside "Google"/"algorithms" is not a mention; all cards share one
+  // ubiquitous source and the same broad category, so no weak edges are drawn.
+  assert.ok(main.innerHTML.includes("Concept Map"));
+  assert.ok(!main.innerHTML.includes("concept-map-edge-mention"));
+  assert.ok(!main.innerHTML.includes("concept-map-edge-shared"));
+  assert.ok(!main.innerHTML.includes("concept-map-edge-category"));
+  assert.ok(!main.innerHTML.includes("concept-map-node--hub"));
+});
+
+test("concept map matches mentions with word boundaries and folded accents", () => {
+  const state = {
+    ...sampleState,
+    concepts: [
+      { id: "scandal", term: "Escándalo de Anthropic", aliases: ["escándalo"],
+        category: "News", definition: "A controversy [2].", source_ids: [2], verified_by: "web_fetch" },
+      { id: "coverage", term: "Coverage",
+        category: "News", definition: "Covers the escandalo narrative [2].", source_ids: [2], verified_by: "web_fetch" },
+    ],
+  };
+  const { main, nav } = runPortal(state);
+  nav.querySelector('[data-nav-view="concepts"]').dispatch("click");
+  assert.ok(main.innerHTML.includes("concept-map-edge-mention"));
+});
+
 test("article timeline renders dated events in screen and print", () => {
   const state = JSON.parse(JSON.stringify(sampleState));
   state.articles[0].timeline = [

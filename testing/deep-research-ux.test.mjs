@@ -163,6 +163,7 @@ function buildSessionsHarness() {
     extractFunction(sessionsSrc, "sessionLiveMessage"),
     extractFunction(sessionsSrc, "ensureSessionLiveMessage"),
     extractFunction(sessionsSrc, "adoptBarrierAssistant"),
+    extractFunction(sessionsSrc, "mergeSessionSummary"),
     extractFunction(sessionsSrc, "syncSessionRunWithStatus"),
     extractFunction(sessionsSrc, "settleSessionRun"),
     extractFunction(sessionsSrc, "handleChatSessionStreamEvent"),
@@ -198,14 +199,45 @@ test("handleChatSessionStreamEvent consumes queued messages on queue_consumed", 
   assert.equal(sb.renderQueueCalls, 1);
 });
 
-test("syncSessionRunWithStatus settles cancelled even when chatSessionRunPending is true", () => {
-  const sb = buildSessionsHarness();
-  sb.chatSessionRunPending = true;
+test("syncSessionRunWithStatus ignores stale terminal summaries while a send is pending", () => {
+  for (const status of ["idle", "error", "cancelled"]) {
+    const sb = buildSessionsHarness();
+    sb.chatSessionRunPending = true;
+    sb.chatMessages[1].streamStartedAt = Date.now();
 
-  sb.syncSessionRunWithStatus({ id: "s1", status: "cancelled", model: "m1" });
+    sb.syncSessionRunWithStatus({ id: "s1", status, model: "m1" });
+
+    assert.equal(sb.chatSessionRunPending, true, `status ${status} must not settle the pending send`);
+    assert.equal(sb.chatStreamLock, true);
+    assert.notEqual(sb.chatSessionRun, null);
+    assert.equal(sb.chatMessages.length, 2, `status ${status} must not open a second assistant bubble`);
+    assert.equal(sb.chatMessages[1].streaming, true);
+    assert.equal(sb.chatMessages[1].elapsedMs, undefined);
+  }
+});
+
+test("resuming after an error keeps the optimistic assistant bubble when the turn starts", () => {
+  const sb = buildSessionsHarness();
+  sb.chatSessions.set("s1", { id: "s1", model: "m1", status: "error" });
+  sb.chatSessionRunPending = true;
+  // Fresh optimistic reply: empty, streaming, just started.
+  const optimistic = { id: "a-live", role: "assistant", model: "m1", content: "", streaming: true, elapsedMs: 0, streamStartedAt: Date.now(), toolLog: [], timeline: [] };
+  sb.chatMessages = [{ id: "u1", role: "user", content: "Continua, revisa bien diciembre" }, optimistic];
+  sb.chatSessionRun = { raw: "", turnStartedAt: optimistic.streamStartedAt, modelName: "m1" };
+  sb.chatStreamLock = true;
+  sb.activeStreamMessage = optimistic;
+
+  // 1. enqueueUser broadcasts the previous turn's error status before beginTurn.
+  sb.mergeSessionSummary({ id: "s1", status: "error", model: "m1" });
+  // 2. beginTurn then announces the session is running.
+  sb.mergeSessionSummary({ id: "s1", status: "running", model: "m1" });
+
   assert.equal(sb.chatSessionRunPending, false);
-  assert.equal(sb.chatStreamLock, false);
-  assert.equal(sb.chatSessionRun, null);
+  assert.equal(sb.chatMessages.length, 2, "stale error status must not leave a ghost bubble behind");
+  assert.equal(sb.chatMessages[1], optimistic);
+  assert.equal(sb.chatMessages[1].streaming, true);
+  assert.equal(sb.chatMessages[1].elapsedMs, 0);
+  assert.equal(sb.chatMessages[1].isError, undefined);
 });
 
 test("Escape handler closes panels progressively and does not abort active Deep Research", () => {

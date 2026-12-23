@@ -247,7 +247,13 @@ function syncSessionRunWithStatus(sum) {
     }
     return;
   }
-  if (chatSessionRunPending && sum.status === "idle") return;
+  // While a send is pending the server still broadcasts summaries carrying the
+  // previous turn's terminal status (error/cancelled/idle): enqueueUser fires
+  // before beginTurn flips the session to running. Settling the optimistic
+  // bubble on those stale updates left an empty reply frozen at its start time
+  // followed by the real live bubble. A genuine stop is settled by its stream
+  // event ("cancelled"), which arrives right after the summary.
+  if (chatSessionRunPending) return;
   if (chatSessionRun) settleSessionRun();
 }
 

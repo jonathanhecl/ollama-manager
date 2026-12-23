@@ -318,7 +318,8 @@ func TestDeepResearchEvidenceFirstGatesPromptsCheckpointAndAudit(t *testing.T) {
 	fake.mu.Lock()
 	fake.stepFn = func(req ollama.ChatRequest) ragAgentChatStep {
 		if isBriefSynthesisRequest(req) {
-			if strings.Contains(req.Messages[0].Content, "ANTI-ASSUMPTION / EVIDENCE-FIRST RULE") {
+			if strings.Contains(req.Messages[0].Content, "ANTI-ASSUMPTION / EVIDENCE-FIRST RULE") &&
+				strings.Contains(req.Messages[0].Content, "USER INSTRUCTION IS DIRECTION, NOT CONTENT") {
 				sawBriefPrompt = true
 			}
 			return ragAgentChatStep{content: `{"objective":"Investigate Krea2 HyperPreset strictly from primary docs.","focus_areas":["What is HyperPreset?"],"constraints":[],"out_of_scope":[],"revision_note":"Framed interrogatively"}`}
@@ -330,7 +331,7 @@ func TestDeepResearchEvidenceFirstGatesPromptsCheckpointAndAudit(t *testing.T) {
 		t.Fatalf("synthesizeResearchGoalBrief failed: err=%v brief=%+v", bErr, brief)
 	}
 	if !sawBriefPrompt {
-		t.Fatalf("expected brief synthesizer system prompt to contain ANTI-ASSUMPTION / EVIDENCE-FIRST RULE")
+		t.Fatalf("expected brief synthesizer system prompt to contain ANTI-ASSUMPTION / EVIDENCE-FIRST RULE and USER INSTRUCTION IS DIRECTION, NOT CONTENT")
 	}
 
 	// (e) End-to-end Deep Research turn with web_fetch -> research_save_concept -> research_lookup -> publish -> finish_research.
@@ -1049,5 +1050,67 @@ func TestDeepResearchAntiRedundancyDeleteAndSequentialDirectiveReminders(t *test
 		if !strings.Contains(sys, want) {
 			t.Fatalf("system prompt missing %q", want)
 		}
+	}
+}
+
+func TestDeepResearchUserInstructionsAreScopeGuidanceNotContent(t *testing.T) {
+	state := &researchState{PortalTitle: "News", Articles: []researchArticle{{Slug: "news", Title: "News", Order: 1}}}
+	goal := &researchGoal{
+		ID:     1,
+		Prompt: "Monthly AI news review",
+		Brief: &researchGoalBrief{
+			Version:      2,
+			Objective:    "Verify December AI news from primary sources.",
+			FocusAreas:   []string{"Anthropic impersonation domains"},
+			Constraints:  []string{"Spanish"},
+			OutOfScope:   []string{"November rumors"},
+			RevisionNote: "Added December coverage",
+		},
+		Directives: []researchDirective{
+			{ID: "d1", Text: "Continua, revisa bien diciembre, el escandalo de anthropic (#declaude), el muse glimmer", Source: "resume"},
+		},
+		Steps: []researchStep{
+			{ID: "user-d1", Title: "User instruction: check December", Kind: "write", Status: "in_progress"},
+		},
+		Status: "active",
+	}
+	profile := deepResearchProfileFor("standard")
+
+	fullSys := buildDeepResearchSystemPrompt(t.TempDir(), state, goal, profile, false)
+	if !strings.Contains(fullSys, "EDITORIAL NEUTRALITY — USER INSTRUCTIONS ARE SCOPE, NOT CONTENT OR EVIDENCE") ||
+		!strings.Contains(fullSys, `never to wrap topic names or the user's wording`) {
+		t.Fatalf("full system prompt missing editorial neutrality rule")
+	}
+	compactSys := buildCompactDeepResearchSystemPrompt(state, goal, profile)
+	if !strings.Contains(compactSys, "USER INSTRUCTIONS ARE SCOPE, NOT CONTENT") {
+		t.Fatalf("compact system prompt missing editorial neutrality rule")
+	}
+	spec := formatResearchGoalSpecification(goal, true)
+	for _, want := range []string{
+		"LATEST USER INSTRUCTIONS (SCOPE GUIDANCE ONLY — NOT CONTENT OR EVIDENCE",
+		"Never quote them in articles, titles, or summaries",
+		"target del usuario",
+	} {
+		if !strings.Contains(spec, want) {
+			t.Fatalf("goal spec missing %q:\n%s", want, spec)
+		}
+	}
+	if strings.Contains(spec, "LATEST USER DIRECTIVES (VERBATIM") {
+		t.Fatalf("goal spec must not label directives VERBATIM:\n%s", spec)
+	}
+	fallbackGoal := *goal
+	fallbackGoal.Brief = nil
+	fallbackSpec := formatResearchGoalSpecification(&fallbackGoal, false)
+	if !strings.Contains(fallbackSpec, "SCOPE GUIDANCE ONLY — NOT CONTENT OR EVIDENCE") ||
+		!strings.Contains(fallbackSpec, "Never quote them in articles, titles, or summaries") {
+		t.Fatalf("fallback goal spec missing scope-guidance hygiene note:\n%s", fallbackSpec)
+	}
+	steer := buildLiveSteeringUserMessage(goal.Directives[0].Text, goal, state, []string{"user-d1"})
+	if !strings.Contains(steer, "scope direction only, NOT content or evidence") {
+		t.Fatalf("live steering message missing scope-guidance rule")
+	}
+	msgs := buildDeepResearchCheckpointMessages(fullSys, "goal", t.TempDir(), state, goal, profile, 1, "resume", "")
+	if len(msgs) < 3 || !strings.Contains(msgs[2].Content, "EDITORIAL RULE: The user instruction above is scope guidance only") {
+		t.Fatalf("checkpoint message missing editorial user-instruction rule")
 	}
 }

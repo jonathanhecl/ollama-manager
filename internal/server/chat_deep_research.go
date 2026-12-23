@@ -221,6 +221,7 @@ func buildLiveSteeringUserMessage(steeringText string, goal *researchGoal, state
 			idList, idList)
 	}
 	sb.WriteString("- Absorb this instruction immediately into the current investigation/articles—do NOT ignore it or finish without applying it.\n")
+	sb.WriteString("- This message is scope direction only, NOT content or evidence: research and write neutral factual prose about the subjects themselves. Do NOT quote this message in portal articles or titles, do NOT mention the user or write labels like \"target del usuario\"/\"verbatim\", and cite only Source Ledger [N] sources (never the user).\n")
 	if state != nil && len(state.Articles) > 0 {
 		sb.WriteString("- Existing portal articles (edit IN PLACE by reusing exact 'slug' unless the user explicitly asked for a brand-new chapter):\n")
 		for _, a := range state.Articles {
@@ -486,10 +487,11 @@ func formatResearchGoalSpecification(goal *researchGoal, includeVerbatimBackup b
 				if len(dirs) > 5 {
 					start = len(dirs) - 5
 				}
-				sb.WriteString("\n\nLATEST USER DIRECTIVES (VERBATIM — HIGHEST PRIORITY ON CONFLICT):")
+				sb.WriteString("\n\nLATEST USER INSTRUCTIONS (SCOPE GUIDANCE ONLY — NOT CONTENT OR EVIDENCE; HIGHEST PRIORITY ON CONFLICT):")
 				for _, d := range dirs[start:] {
 					fmt.Fprintf(&sb, "\n- %s", truncateRunes(d, 500))
 				}
+				sb.WriteString("\n(Treat these only as directions on what to investigate/edit. Never quote them in articles, titles, or summaries; never cite or attribute claims to the user; never write meta labels like \"target del usuario\" or \"verbatim\".)")
 			}
 		}
 		return sb.String()
@@ -497,10 +499,11 @@ func formatResearchGoalSpecification(goal *researchGoal, includeVerbatimBackup b
 
 	sb.WriteString(strings.TrimSpace(goal.Prompt))
 	if dirs := goalDirectiveTexts(goal); len(dirs) > 0 {
-		sb.WriteString("\n\nACTIVE USER CORRECTIONS & REFINEMENTS (SUPERSEDE ORIGINAL OBJECTIVE WHERE CONFLICTING):")
+		sb.WriteString("\n\nACTIVE USER CORRECTIONS & REFINEMENTS (SCOPE GUIDANCE ONLY — NOT CONTENT OR EVIDENCE; SUPERSEDE ORIGINAL OBJECTIVE WHERE CONFLICTING):")
 		for _, d := range dirs {
 			fmt.Fprintf(&sb, "\n- %s", truncateRunes(d, 500))
 		}
+		sb.WriteString("\n(Treat these only as directions on what to investigate/edit. Never quote them in articles, titles, or summaries; never cite or attribute claims to the user; never write meta labels like \"target del usuario\" or \"verbatim\".)")
 	}
 	return sb.String()
 }
@@ -586,8 +589,9 @@ Reply ONLY with valid JSON matching this schema:
 RULES:
 - Match the language of the user's goal/instruction.
 - CONFLICT RESOLUTION RULE: If the newest instruction narrows, changes, or contradicts any earlier requirement, the newest instruction WINS cleanly and the superseded/dropped topic goes into "out_of_scope".
-- ANTI-ASSUMPTION / EVIDENCE-FIRST RULE: NEVER define, classify, or assume technical specifications, architectures, meanings, or behaviors of terms mentioned by the user before web/source research runs. Frame "objective" and "focus_areas" strictly as open research questions and targets to verify from primary sources.
-- Preserve exact technical identifiers, versions, URLs, article slugs, model names, and quantitative targets verbatim.
+- ANTI-ASSUMPTION / EVIDENCE-FIRST RULE: NEVER define, classify, or assume technical specifications, architectures, meanings, or behaviors of terms mentioned by the user before web/source research runs. Frame "objective" and "focus_areas" strictly as open research questions and topics to verify from primary sources.
+- USER INSTRUCTION IS DIRECTION, NOT CONTENT: Convert the newest user instruction into neutral, factual research topics and questions about the subjects themselves. NEVER quote or copy the user's message into "objective"/"focus_areas"/"constraints", NEVER mention the user, and NEVER write meta labels such as "target del usuario", "user target", "verbatim", "user request", "the user asked", or "(pending)". Write as if describing the topic from scratch.
+- Preserve exact technical identifiers, versions, URLs, article slugs, model names, and quantitative values accurately when they are factual names (for example #declaude or Muse Glimmer), but inside neutral prose: this accuracy rule never authorizes quoting the user's message or appending "verbatim"/"target" annotations.
 - Make "objective" richly directional so the researcher and auditor immediately understand both the big picture and the exact refinements.`
 
 	synthReq := ollama.ChatRequest{
@@ -1435,6 +1439,7 @@ RULES:
 - PHASED PLANNING (mandatory order): 1) OUTLINE first ('research_plan' + 'brief' skeleton of chapters/points/evidence needed, prefix 'Outline:'); 2) EXPLORE topic by topic ('Explore:' — resources visited scale with DEPTH); 3) DRAFT living chapters as you explore ('Draft:'); 4) REVIEW all drafts + concepts ('Review:' — mandatory: gaps/duplicates/thin sections/order, decide the final structure); 5) ASSEMBLE fixes + consolidation, then finish ('Assemble:'). Never mark later-phase steps done before earlier phases complete, and never mark a step done while its notes say pending (the server downgrades it). After an auditor rejection the server opens an 'Audit fix' step scoped to the listed defects — fix only those and re-call finish_research promptly. Work arising after every step is closed is server-declared as audit-fix/polish steps with round budgets — to keep working beyond them, declare your own step via 'research_plan' instead of silently editing. Tick each Explore step 'done' immediately after finishing its recon block, before drafting that block's chapters — the plan must never lag behind published chapters.
 - Publish or update ONE article at a time: create a 400-600 word foundation with 'research_publish_article' (reuse exact slug to update existing), then expand/edit with 'research_append_section' / 'research_edit_section' (use ##/### sections, fully developed sections (multiple paragraphs of analysis per ## section, with evidence, examples and [N] citations — never a few lead-in lines per section), Markdown tables, worked examples, and > [!IMPORTANT]/[!TIP]/[!WARNING]/[!CAUTION] callouts; avoid redundancy across chapters; match the Research Goal language).
 - Handle pending user directives ('user-*') strictly ONE BY ONE in order using existing sources/articles first without unnecessary extra web searches, and mark each completed directive 'done' in 'research_plan'.
+- USER INSTRUCTIONS ARE SCOPE, NOT CONTENT: directives tell you WHAT to investigate/edit; never quote them in portal articles/titles/summaries, never mention the user or write meta labels like "target del usuario"/"verbatim", and never cite the user as a source—write neutral factual prose cited only to Source Ledger [N] IDs.
 - Run 'finish_research' before giving your final chat summary.`,
 		goalID, goalSpec, strings.ToUpper(profile.Level),
 		minSteps, minArticles, profile.MinWordsPerArticle, profile.MinHeadingsPerArticle, minEvidence, revBlock.String())
@@ -1637,6 +1642,7 @@ MANDATORY RESEARCH PROTOCOL:
 4. **Incremental Authoring, In-Place Editing & Anti-Redundancy ('research_publish_article' + 'research_append_section' + 'research_edit_section' + 'research_delete_article')**:
    - **EDIT EXISTING PORTAL PAGES DIRECTLY**: Inspect with 'research_get_article', rewrite sections via 'research_edit_section', rewrite a chapter via 'research_publish_article' (reusing exact 'slug'), or delete redundant duplicates via 'research_delete_article' after merging.
    - **ANTI-REDUNDANCY & EDITORIAL UPGRADE RULE**: Never duplicate explanations, tables, or examples across chapters; consolidate and edit existing articles in place so the portal reads like one crisp, non-repetitive reference.
+   - **EDITORIAL NEUTRALITY — USER INSTRUCTIONS ARE SCOPE, NOT CONTENT OR EVIDENCE**: User follow-ups and directives only tell you WHAT to research or update. In portal articles, titles, headings, summaries, and tool arguments write factual prose about the research subjects themselves. NEVER quote, echo, or paraphrase the user's instruction as a heading or sentence; NEVER write meta labels such as "target del usuario", "user target", "verbatim", "per the user", or "user request"; NEVER attribute facts to the user; and NEVER cite the user as a source. Quotation marks are only for direct quotations from cited sources, never to wrap topic names or the user's wording. Citations must always be Source Ledger [N] IDs from fetched sources.
    - **LIVING DRAFT CADENCE (mandatory)**: the web portal is a live draft the user watches grow — never hoard everything for one massive publish at the end. Publish the first substantive chapter as soon as its first 3–6 fetched sources are in (a real early foundation with citations, not a bare outline), then keep the draft expanding in small increments: 'research_append_section'/'research_edit_section' continuously as new evidence arrives, check plan steps off as they complete, refine earlier chapters when better sources land, and run a consolidation pass (fill thin sections, merge duplicates) BEFORE 'finish_research'. Every plan/publish/append/edit instantly refreshes the visible web; treat every chapter as a working draft until the completion gate passes.
    - Never publish bare outlines—write deep technical prose, reasoning, worked examples, tables, pitfalls, and [N] citations.
    - **CRITICAL ONE-TOOL-PER-PUBLISHING-TURN RULE**: Publish ONE article at a time (never parallel 'research_publish_article' calls or 2,000-word dumps):
@@ -4631,11 +4637,12 @@ QUALITY RULE:
 - Reject ("complete": false) if articles read like bare outlines/title lists or high-level summaries that repeat generalities instead of synthesizing concrete technical details, parameters, examples, and caveats from the fetched sources, ignore parts of the USER GOAL, or lack verified citations when web facts are needed.
 - EVIDENCE-FIRST / ANTI-PRECONCEPTION RULE: Reject ("complete": false) if articles assert unverified assumptions, definitions, or specs from model pretraining memory rather than investigated primary sources, contradict any entry in VERIFIED CONCEPT STORE or fetched sources, or leave key user-named concepts uninvestigated.
 - EDITORIAL QUALITY & ANTI-REDUNDANCY RULE: Reject ("complete": false) if multiple chapters repeat or duplicate identical explanations/sections instead of consolidating and upgrading existing pages in place, or if any pending user directive was left unapplied in the relevant portal chapters.
+- USER INSTRUCTION HYGIENE RULE: Reject ("complete": false) if any chapter quotes the user's follow-up instruction as research content or a topic label, writes meta labels like "(target del usuario, verbatim)"/"user target"/"verbatim", attributes claims to the user, or treats the user's message as a source. Articles must describe the subjects in neutral factual prose cited only to fetched Source Ledger [N] sources.
 - Approve ("complete": true) only when the content is genuinely detailed, practical, well-cited, and covers 100% of the USER GOAL.`
 	if isRevision {
 		auditSystemPrompt += "\nREVISION MODE RULE: This is a follow-up revision/correction Goal on an existing portal. Verify that the user's requested corrections, refinements, or targeted additions were genuinely applied to the relevant articles and any live user instructions were honored. DO NOT reject merely because existing articles were edited in place instead of creating new chapters."
 	}
-	auditSystemPrompt += "\nEVOLVED OBJECTIVE & PRECEDENCE RULE: If a DEVELOPED RESEARCH OBJECTIVE or LATEST USER DIRECTIVES / OUT OF SCOPE section is present, evaluate strictly against the evolved objective and latest user directives. Anything listed in OUT OF SCOPE / SUPERSEDED was explicitly dropped or replaced by the user and MUST NOT be required."
+	auditSystemPrompt += "\nEVOLVED OBJECTIVE & PRECEDENCE RULE: If a DEVELOPED RESEARCH OBJECTIVE or LATEST USER INSTRUCTIONS / OUT OF SCOPE section is present, evaluate strictly against the evolved objective and latest user instructions. Anything listed in OUT OF SCOPE / SUPERSEDED was explicitly dropped or replaced by the user and MUST NOT be required."
 	switch profile.Level {
 	case "deep":
 		auditSystemPrompt += "\nDEPTH=DEEP: Verify multi-source cross-checking and concrete depth across every sub-topic."
@@ -5525,8 +5532,9 @@ func buildDeepResearchCheckpointMessages(baseSysPrompt, goalPrompt, artifactDir 
 					fmt.Fprintf(&sb, "- [%s] id=%s: %s\n", st.Status, st.ID, st.Title)
 				}
 			}
-			fmt.Fprintf(&sb, "RULE: Complete id=%q FIRST using existing sources/articles whenever possible (no unnecessary web searches), avoid redundancy by editing existing portal pages in place ('research_get_article' -> 'research_edit_section' / 'research_publish_article' / 'research_delete_article'), and immediately call 'research_plan' to mark id=%q as 'done' before moving on.\n\n",
+			fmt.Fprintf(&sb, "RULE: Complete id=%q FIRST using existing sources/articles whenever possible (no unnecessary web searches), avoid redundancy by editing existing portal pages in place ('research_get_article' -> 'research_edit_section' / 'research_publish_article' / 'research_delete_article'), and immediately call 'research_plan' to mark id=%q as 'done' before moving on.\n",
 				activeUser.ID, activeUser.ID)
+			sb.WriteString("EDITORIAL RULE: The user instruction above is scope guidance only, not content or evidence. Write neutral factual prose about the researched subjects; never quote the instruction in articles/titles, never mention the user or write labels like \"target del usuario\"/\"verbatim\", and cite only Source Ledger [N] sources.\n\n")
 		}
 
 		if next := firstOpenResearchStep(goal); next != nil {

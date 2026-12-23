@@ -4004,8 +4004,10 @@ func TestDeepResearchBriefSynthesisEvolvesObjectiveAndResolvesConflicts(t *testi
 	if len(researcherSysPrompts) == 0 || !strings.Contains(researcherSysPrompts[0], "DEVELOPED RESEARCH OBJECTIVE (v1)") || !strings.Contains(researcherSysPrompts[0], "Comparación con Flux Dev") {
 		t.Fatalf("expected evolved Brief and OUT OF SCOPE in Researcher system prompt, got:\n%v", researcherSysPrompts)
 	}
-	if len(auditorReqs) == 0 || !strings.Contains(auditorReqs[0].Messages[0].Content, "EVOLVED OBJECTIVE & PRECEDENCE RULE") || !strings.Contains(auditorReqs[0].Messages[1].Content, "OUT OF SCOPE / SUPERSEDED") {
-		t.Fatalf("expected EVOLVED OBJECTIVE precedence rule and OutOfScope in Auditor dossier")
+	if len(auditorReqs) == 0 || !strings.Contains(auditorReqs[0].Messages[0].Content, "EVOLVED OBJECTIVE & PRECEDENCE RULE") ||
+		!strings.Contains(auditorReqs[0].Messages[0].Content, "USER INSTRUCTION HYGIENE RULE") ||
+		!strings.Contains(auditorReqs[0].Messages[1].Content, "OUT OF SCOPE / SUPERSEDED") {
+		t.Fatalf("expected EVOLVED OBJECTIVE precedence rule, user instruction hygiene rule, and OutOfScope in Auditor dossier")
 	}
 
 	loaded := loadResearchState(artDir)

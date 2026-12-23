@@ -61,6 +61,47 @@ func TestEnsurePolishStep(t *testing.T) {
 	}
 }
 
+func TestEnsurePolishStepReusesPendingAndDeduplicatesOpenSteps(t *testing.T) {
+	// A user directive pauses server-declared steps to pending; the next
+	// post-plan edit must reopen that same step instead of adding polish-2.
+	paused := &researchGoal{ID: 1, Steps: []researchStep{
+		{ID: "d1", Title: "Draft: chapter", Kind: "write", Status: "done"},
+		{ID: "polish-1", Title: "Polish: post-plan improvements (server-declared)", Kind: "write", Status: "pending"},
+	}}
+	st := ensurePolishStep(paused)
+	if st == nil || st.ID != "polish-1" || st.Status != "in_progress" {
+		t.Fatalf("paused polish step = %+v, want reopened polish-1 in_progress", st)
+	}
+	if got := countStepsWithIDPrefix(paused, "polish-"); got != 1 {
+		t.Fatalf("expected 1 polish step after reopen, got %d: %+v", got, paused.Steps)
+	}
+
+	// Existing duplicate open polish steps collapse into the in-progress one.
+	dupes := &researchGoal{ID: 1, Steps: []researchStep{
+		{ID: "polish-1", Title: "Polish: post-plan improvements (server-declared)", Kind: "write", Status: "pending"},
+		{ID: "polish-2", Title: "Polish: post-plan improvements (server-declared)", Kind: "write", Status: "in_progress"},
+		{ID: "polish-3", Title: "Polish: post-plan improvements (server-declared)", Kind: "write", Status: "pending"},
+		{ID: "d1", Title: "Draft: chapter", Kind: "write", Status: "done"},
+	}}
+	kept := ensurePolishStep(dupes)
+	if kept == nil || kept.ID != "polish-2" || kept.Status != "in_progress" {
+		t.Fatalf("dedupe must keep the in-progress polish-2, got %+v", kept)
+	}
+	if got := countStepsWithIDPrefix(dupes, "polish-"); got != 1 {
+		t.Fatalf("expected duplicate open polish steps collapsed to 1, got %d: %+v", got, dupes.Steps)
+	}
+
+	// New IDs advance past the highest existing suffix even after gaps.
+	gapped := &researchGoal{ID: 1, Steps: []researchStep{
+		{ID: "polish-1", Title: "Polish", Kind: "write", Status: "done"},
+		{ID: "polish-3", Title: "Polish", Kind: "write", Status: "done"},
+	}}
+	fresh := ensurePolishStep(gapped)
+	if fresh == nil || fresh.ID != "polish-4" {
+		t.Fatalf("ensure after non-contiguous history = %+v, want polish-4", fresh)
+	}
+}
+
 func TestCompletePolishSteps(t *testing.T) {
 	goal := &researchGoal{ID: 1, Steps: []researchStep{
 		{ID: "polish-1", Title: "Polish: post-plan improvements (server-declared)", Kind: "write", Status: "in_progress"},

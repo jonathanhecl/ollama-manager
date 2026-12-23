@@ -4351,25 +4351,74 @@ func ensurePolishStep(goal *researchGoal) *researchStep {
 	if goal == nil {
 		return nil
 	}
+	// Reuse any open polish step (in_progress or pending), not just an
+	// in_progress one: promoteActiveUserDirectiveStep pauses server steps to
+	// pending when a user directive arrives, and opening a fresh step there
+	// accumulated duplicate "Polish" rows in the plan.
+	keepIdx := -1
 	for i := range goal.Steps {
-		if strings.HasPrefix(goal.Steps[i].ID, "polish-") && goal.Steps[i].Status == "in_progress" {
-			return &goal.Steps[i]
+		st := &goal.Steps[i]
+		if !strings.HasPrefix(st.ID, "polish-") {
+			continue
+		}
+		if st.Status != "in_progress" && st.Status != "pending" {
+			continue
+		}
+		if keepIdx < 0 || (st.Status == "in_progress" && goal.Steps[keepIdx].Status != "in_progress") {
+			keepIdx = i
 		}
 	}
-	n := 0
+	if keepIdx >= 0 {
+		keptID := goal.Steps[keepIdx].ID
+		if countOpenPolishSteps(goal) > 1 {
+			out := make([]researchStep, 0, len(goal.Steps))
+			for i := range goal.Steps {
+				st := goal.Steps[i]
+				if i != keepIdx && strings.HasPrefix(st.ID, "polish-") && (st.Status == "pending" || st.Status == "in_progress") {
+					continue
+				}
+				out = append(out, st)
+			}
+			goal.Steps = out
+		}
+		for i := range goal.Steps {
+			if goal.Steps[i].ID == keptID {
+				goal.Steps[i].Status = "in_progress"
+				goal.Steps[i].CompletedAt = ""
+				return &goal.Steps[i]
+			}
+		}
+	}
+	nextID := 1
 	for _, st := range goal.Steps {
-		if strings.HasPrefix(st.ID, "polish-") {
-			n++
+		if !strings.HasPrefix(st.ID, "polish-") {
+			continue
+		}
+		if n, err := strconv.Atoi(strings.TrimPrefix(st.ID, "polish-")); err == nil && n >= nextID {
+			nextID = n + 1
 		}
 	}
 	goal.Steps = append(goal.Steps, researchStep{
-		ID:     fmt.Sprintf("polish-%d", n+1),
+		ID:     fmt.Sprintf("polish-%d", nextID),
 		Title:  "Polish: post-plan improvements (server-declared)",
 		Kind:   "write",
 		Status: "in_progress",
 		Notes:  "Server-declared: the model kept improving articles after every plan step closed. Remaining improvements must happen under this declared step; call finish_research when done polishing.",
 	})
 	return &goal.Steps[len(goal.Steps)-1]
+}
+
+func countOpenPolishSteps(goal *researchGoal) int {
+	if goal == nil {
+		return 0
+	}
+	n := 0
+	for _, st := range goal.Steps {
+		if strings.HasPrefix(st.ID, "polish-") && (st.Status == "pending" || st.Status == "in_progress") {
+			n++
+		}
+	}
+	return n
 }
 
 // completePolishSteps ticks every server-opened polish step done once

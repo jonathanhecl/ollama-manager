@@ -1,5 +1,9 @@
 # Agent Chat Timeline Ordering
 
+## Git Workflow: Main Only
+
+Always work and commit directly on `main`. Never create feature branches, worktrees, or push new branches autonomously. Do not switch to another branch for work unless the user explicitly instructs it. If publishing is requested, push `main` directly. If a temporary branch exists, do not leave it behind; clean it up instead of creating dangling branches.
+
 ## No Model-Specific Hardcoding
 
 Do not hardcode configuration, fixes, or detection rules for concrete model names, architectures, or filename patterns. Model names and file names are arbitrary labels and can be misleading ("fantasy names"); never rely on them to infer behavior.

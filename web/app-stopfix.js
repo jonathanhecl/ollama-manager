@@ -110,7 +110,7 @@ function autoRepairSameStops(a, b) {
 
 function autoRepairOutcomeState(preview) {
   const removeDraft = !!preview.can_remove_draft && !!$("autorepair-remove-draft")?.checked;
-  const draftRef = !removeDraft && !preview.has_draft
+  const draftRef = !removeDraft
     ? selectedAutoRepairValue("autorepair-draft-select", "autorepair-draft-manual")
     : "";
   const projectorRef = !removeDraft && !preview.has_projector
@@ -158,6 +158,10 @@ function autoRepairOutcomeState(preview) {
   let draftText = t("autorepair.outcome.draft_none_selected");
   if (removeDraft) {
     draftText = t("autorepair.outcome.draft_will_remove");
+  } else if (preview.has_draft && draftRef) {
+    draftText = t("autorepair.outcome.draft_will_replace", {
+      name: autoRepairCompanionName(preview, "draft", draftRef),
+    });
   } else if (preview.has_draft) {
     draftText = t("autorepair.outcome.draft_attached", { value: preview.current_draft_num_predict || 4 });
   } else if (draftRef) {
@@ -186,7 +190,7 @@ function autoRepairOutcomeState(preview) {
   } else {
     if (stopsChanged) changes.push(stopsText);
     if (preview.template_changed) changes.push(templateText);
-    if (!preview.has_draft && draftRef) changes.push(draftText);
+    if (draftRef) changes.push(draftText);
     if (!preview.has_projector && projectorRef) changes.push(visionText);
     if (willTune) changes.push(t("autorepair.outcome.tuning_short", { candidates: (preview.tuning_candidates || []).join(", ") }));
   }
@@ -311,21 +315,21 @@ function renderAutoRepairPreview(preview) {
       </div>`;
   }
 
-  const canAttachDraft = !preview.has_draft && (preview.draft_companions || []).length > 0;
+  const canAttachDraft = (preview.draft_companions || []).length > 0;
   const canAttachProjector = !preview.has_projector && (preview.projector_companions || []).length > 0;
-  const manualNeeded = !preview.has_draft || !preview.has_projector;
 
-  const companions = (!preview.has_draft || !preview.has_projector)
-    ? `<div class="autorepair-section autorepair-companions">
+  const companions = `<div class="autorepair-section autorepair-companions">
         <h4>${escapeHtml(t("autorepair.section_companions"))}</h4>
-        ${!preview.has_draft ? `<label class="autorepair-field">
-            <span>${escapeHtml(t("autorepair.draft_label"))}</span>
-            ${canAttachDraft
-              ? renderCompanionSelect("autorepair-draft-select", preview.draft_companions, t("autorepair.draft_none"), true)
+        <label class="autorepair-field">
+          <span>${escapeHtml(t("autorepair.draft_label"))}</span>
+          ${canAttachDraft
+            ? renderCompanionSelect("autorepair-draft-select", preview.draft_companions, preview.has_draft ? t("autorepair.draft_keep") : t("autorepair.draft_none"), !preview.has_draft)
+            : preview.has_draft
+              ? `<span class="muted">${escapeHtml(t("autorepair.draft_keep"))}</span>`
               : `<span class="muted">${escapeHtml(t("autorepair.draft_none_found"))}</span>`}
-            <input id="autorepair-draft-manual" class="repair-input" type="text" placeholder="${escapeHtml(t("repair.draft_placeholder"))}">
-            <span class="muted autorepair-hint">${escapeHtml(t("repair.draft_warning"))}</span>
-          </label>` : ""}
+          <input id="autorepair-draft-manual" class="repair-input" type="text" placeholder="${escapeHtml(t("repair.draft_placeholder"))}">
+          <span class="muted autorepair-hint">${escapeHtml(preview.has_draft ? t("autorepair.draft_replace_hint") : t("repair.draft_warning"))}</span>
+        </label>
         ${!preview.has_projector ? `<label class="autorepair-field">
             <span>${escapeHtml(t("autorepair.vision_label"))}</span>
             ${canAttachProjector
@@ -333,15 +337,6 @@ function renderAutoRepairPreview(preview) {
               : `<span class="muted">${escapeHtml(t("autorepair.vision_none_found"))}</span>`}
             <input id="autorepair-projector-manual" class="repair-input" type="text" placeholder="${escapeHtml(t("repair.projector_placeholder"))}">
           </label>` : ""}
-        ${manualNeeded ? `<label class="autorepair-check">
-            <input id="autorepair-tune-toggle" type="checkbox" checked>
-            <span>${escapeHtml(t("autorepair.tune_label"))}</span>
-          </label>` : `<label class="autorepair-check">
-            <input id="autorepair-tune-toggle" type="checkbox" checked>
-            <span>${escapeHtml(t("autorepair.tune_label"))}</span>
-          </label>`}
-      </div>`
-    : `<div class="autorepair-section autorepair-companions">
         <label class="autorepair-check">
           <input id="autorepair-tune-toggle" type="checkbox" checked>
           <span>${escapeHtml(t("autorepair.tune_label"))}</span>
@@ -416,13 +411,13 @@ function updateAutoRepairApplyState() {
   const tuneToggle = $("autorepair-tune-toggle");
   if (tuneToggle && preview.can_remove_draft) tuneToggle.disabled = removeDraft;
   renderAutoRepairOutcome(preview);
-  const draftRef = !removeDraft && !preview.has_draft ? selectedAutoRepairValue("autorepair-draft-select", "autorepair-draft-manual") : "";
+  const draftRef = !removeDraft ? selectedAutoRepairValue("autorepair-draft-select", "autorepair-draft-manual") : "";
   const projectorRef = !removeDraft && !preview.has_projector ? selectedAutoRepairValue("autorepair-projector-select", "autorepair-projector-manual") : "";
   const tune = !removeDraft && !!tuneToggle?.checked;
   const canApply = !!preview.supported && (
     removeDraft
     || !!preview.needs_fix
-    || (!!draftRef && !preview.has_draft)
+    || !!draftRef
     || (!!projectorRef && !preview.has_projector)
     || (!!preview.has_draft && tune)
   );
@@ -712,7 +707,7 @@ async function applyStopFix() {
     stops = preview.stop_fix.proposed_stops || [];
   }
   const removeDraft = !!preview.can_remove_draft && !!$("autorepair-remove-draft")?.checked;
-  const draft = !removeDraft && !preview.has_draft
+  const draft = !removeDraft
     ? selectedAutoRepairValue("autorepair-draft-select", "autorepair-draft-manual")
     : "";
   const projector = !removeDraft && !preview.has_projector

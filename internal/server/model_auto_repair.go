@@ -585,43 +585,39 @@ func (s *Server) autoRepairPlanFromShow(ctx context.Context, model, prompt strin
 	emitStopFixPreviewProgress(emit, "check_companions", "running", "")
 	if repoName, tag, ok := parseHFJobName(model); ok {
 		plan.SourceRepo = repoName
-		if !plan.HasDraft || !plan.HasProjector {
-			lookupCtx, cancel := context.WithTimeout(ctx, autoRepairHFTimeout)
-			hfPreview, err := s.buildHFRecoveryPreview(lookupCtx, repoName, tag)
-			cancel()
-			if err != nil {
-				if !plan.HasDraft || !plan.HasProjector {
-					plan.Notes = append(plan.Notes, "Could not read the Hugging Face repo for companion files: "+sanitizeHFErr(err).Error())
-				}
-				emitStopFixPreviewProgress(emit, "check_companions", "done", fmt.Sprintf("Could not read companion files from %s: %v", repoName, sanitizeHFErr(err)))
-			} else {
-				mainQuant := show.Details.QuantizationLevel
-				var suggestedDraft string
-				if d := hfSelectDraft(hfPreview.Drafts, mainQuant, ""); d != nil {
-					suggestedDraft = d.Filename
-				}
-				for _, d := range hfPreview.Drafts {
-					plan.DraftCompanions = append(plan.DraftCompanions, autoRepairCompanion{
-						Ref:       autoRepairPinnedURL(repoName, hfPreview.Revision, d.Filename),
-						Filename:  d.Filename,
-						Size:      d.Size,
-						Digest:    d.Digest,
-						Suggested: d.Filename == suggestedDraft,
-					})
-				}
-				for _, p := range hfPreview.Projectors {
-					plan.ProjectorCompanions = append(plan.ProjectorCompanions, autoRepairCompanion{
-						Ref:       autoRepairPinnedURL(repoName, hfPreview.Revision, p.Filename),
-						Filename:  p.Filename,
-						Size:      p.Size,
-						Digest:    p.Digest,
-						Suggested: len(plan.ProjectorCompanions) == 0,
-					})
-				}
-				emitStopFixPreviewProgress(emit, "check_companions", "done", fmt.Sprintf("Found %d draft candidate(s) and %d vision projector(s) in the source repo.", len(plan.DraftCompanions), len(plan.ProjectorCompanions)))
+		lookupCtx, cancel := context.WithTimeout(ctx, autoRepairHFTimeout)
+		hfPreview, err := s.buildHFRecoveryPreview(lookupCtx, repoName, tag)
+		cancel()
+		if err != nil {
+			if !plan.HasDraft || !plan.HasProjector {
+				plan.Notes = append(plan.Notes, "Could not read the Hugging Face repo for companion files: "+sanitizeHFErr(err).Error())
 			}
+			emitStopFixPreviewProgress(emit, "check_companions", "done", fmt.Sprintf("Could not read companion files from %s: %v", repoName, sanitizeHFErr(err)))
 		} else {
-			emitStopFixPreviewProgress(emit, "check_companions", "done", "Draft and vision projector are already attached.")
+			mainQuant := show.Details.QuantizationLevel
+			var suggestedDraft string
+			if d := hfSelectDraft(hfPreview.Drafts, mainQuant, ""); d != nil {
+				suggestedDraft = d.Filename
+			}
+			for _, d := range hfPreview.Drafts {
+				plan.DraftCompanions = append(plan.DraftCompanions, autoRepairCompanion{
+					Ref:       autoRepairPinnedURL(repoName, hfPreview.Revision, d.Filename),
+					Filename:  d.Filename,
+					Size:      d.Size,
+					Digest:    d.Digest,
+					Suggested: d.Filename == suggestedDraft,
+				})
+			}
+			for _, p := range hfPreview.Projectors {
+				plan.ProjectorCompanions = append(plan.ProjectorCompanions, autoRepairCompanion{
+					Ref:       autoRepairPinnedURL(repoName, hfPreview.Revision, p.Filename),
+					Filename:  p.Filename,
+					Size:      p.Size,
+					Digest:    p.Digest,
+					Suggested: len(plan.ProjectorCompanions) == 0,
+				})
+			}
+			emitStopFixPreviewProgress(emit, "check_companions", "done", fmt.Sprintf("Found %d draft candidate(s) and %d vision projector(s) in the source repo.", len(plan.DraftCompanions), len(plan.ProjectorCompanions)))
 		}
 	} else {
 		emitStopFixPreviewProgress(emit, "check_companions", "done", "Not a Hugging Face model; companion lookup skipped.")
@@ -946,12 +942,35 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 		}
 		return s.removeAutoRepairDraft(ctx, model, req.Prompt, emit)
 	}
+	// Replacing an attached draft: remove the old draft first (from the base
+	// GGUF, preserving projector/template/params), then continue with the
+	// normal attach+tune flow for the newly selected draft.
+	replaceDraft := false
+	if requestedDraft := strings.TrimSpace(req.Draft); requestedDraft != "" && plan.HasDraft {
+		digest := autoRepairCompanionDigest(plan.DraftCompanions, requestedDraft)
+		sameDraft := digest != "" && strings.EqualFold("sha256:"+digest, plan.DraftDigest)
+		if sameDraft {
+			req.Draft = ""
+		} else {
+			replaceDraft = true
+			if _, removeErr := s.removeAutoRepairDraft(ctx, model, req.Prompt, emit); removeErr != nil {
+				return nil, fmt.Errorf("remove the currently attached draft before attaching the selected draft: %w", removeErr)
+			}
+			preview, show, plan, err = s.buildAutoRepairPreview(ctx, model, req.Prompt)
+			if err != nil {
+				return nil, err
+			}
+			if !plan.Supported {
+				return nil, errors.New("auto repair needs a local GGUF model that can be rebuilt in place")
+			}
+		}
+	}
 	if preview.ProbeError != "" {
 		return nil, errors.New("auto repair could not verify this model: " + preview.ProbeError + "; if a draft is attached, enable Remove draft to rebuild the model without it")
 	}
-	wantsDraft := !plan.HasDraft && strings.TrimSpace(req.Draft) != ""
+	wantsDraft := strings.TrimSpace(req.Draft) != ""
 	wantsProjector := !plan.HasProjector && strings.TrimSpace(req.Projector) != ""
-	if !preview.HasActions && !plan.HasDraft && !wantsDraft && !wantsProjector {
+	if !preview.HasActions && !plan.HasDraft && !wantsDraft && !wantsProjector && !replaceDraft {
 		return nil, errors.New("auto repair found nothing to change")
 	}
 
@@ -971,7 +990,7 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 		setStops = true
 	}
 	templateChanged := plan.TemplateChanged
-	attachDraft := !plan.HasDraft && strings.TrimSpace(req.Draft) != ""
+	attachDraft := strings.TrimSpace(req.Draft) != ""
 	attachProjector := !plan.HasProjector && strings.TrimSpace(req.Projector) != ""
 	tuneEnabled := req.TuneDraft == nil || *req.TuneDraft
 	willHaveDraft := plan.HasDraft || attachDraft

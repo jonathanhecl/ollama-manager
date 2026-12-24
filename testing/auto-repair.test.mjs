@@ -77,6 +77,9 @@ test("auto repair i18n keys exist in English and Spanish", () => {
     "autorepair.outcome.draft_label",
     "autorepair.outcome.draft_attached",
     "autorepair.outcome.draft_will_attach",
+    "autorepair.outcome.draft_will_replace",
+    "autorepair.draft_keep",
+    "autorepair.draft_replace_hint",
     "autorepair.outcome.draft_none_selected",
     "autorepair.outcome.vision_label",
     "autorepair.outcome.projector_attached",
@@ -111,7 +114,8 @@ test("auto repair frontend talks to the new preview/apply endpoints and streams 
   assert.ok(stopfixSrc.includes("autorepair-draft-select"));
   assert.ok(stopfixSrc.includes("preselectSuggested = false"));
   assert.ok(stopfixSrc.includes("const selected = defaultRef && item.ref === defaultRef ? \" selected\" : \"\";"));
-  assert.ok(stopfixSrc.includes('t("autorepair.draft_none"), true)'));
+  assert.ok(stopfixSrc.includes('preview.has_draft ? t("autorepair.draft_keep") : t("autorepair.draft_none")'));
+  assert.ok(stopfixSrc.includes("autorepair.outcome.draft_will_replace"));
   assert.ok(stopfixSrc.includes("autorepair-projector-manual"));
   assert.ok(stopfixSrc.includes("autorepair-tune-toggle"));
   assert.ok(stopfixSrc.includes("draft_tuning"));
@@ -138,7 +142,7 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("repair.stopfix_btn")'));
   assert.ok(detailSrc.includes("openStopFixModal"));
   assert.ok(indexSrc.includes("Auto repair"));
-  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_12"));
+  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_13"));
   assert.ok(stopfixSrc.includes("closeStopFixModal();"));
   assert.ok(stopfixSrc.includes("autorepair.toast_applied_draft"));
   assert.ok(stopfixSrc.includes("autorepair.toast_tuning_breakdown"));
@@ -146,6 +150,6 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("detail.draft")'));
   assert.ok(detailSrc.includes("detail.draft_attached_value"));
   assert.ok(indexSrc.includes("/static/app-detail.js?v=20261224_10"));
-  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_14"));
+  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_15"));
   assert.ok(indexSrc.includes("/static/style.css?v=20261224_04"));
 });

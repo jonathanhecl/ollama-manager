@@ -1331,6 +1331,9 @@ type modelMetaCache struct {
 	FileType       int64
 	SizeLabel      string
 	IsMOE          bool
+	Renderer       string
+	Parser         string
+	Template       string
 }
 
 func cloneThinkingSpec(in *ollama.ThinkingSpec) *ollama.ThinkingSpec {
@@ -1413,6 +1416,9 @@ func (s *Server) fetchModelMeta(ctx context.Context, models []ollama.Model) map[
 				FileType:       meta.FileType,
 				SizeLabel:      meta.SizeLabel,
 				IsMOE:          meta.IsMOE,
+				Renderer:       meta.Renderer,
+				Parser:         meta.Parser,
+				Template:       meta.Template,
 			}
 		} else {
 			missing = append(missing, m)
@@ -1436,6 +1442,9 @@ func (s *Server) fetchModelMeta(ctx context.Context, models []ollama.Model) map[
 		fileType       int64
 		sizeLabel      string
 		isMOE          bool
+		renderer       string
+		parser         string
+		template       string
 	}
 	out := make(chan item, len(missing))
 	const concurrency = 6
@@ -1471,6 +1480,9 @@ func (s *Server) fetchModelMeta(ctx context.Context, models []ollama.Model) map[
 				fileType:       extractFileType(show),
 				sizeLabel:      extractSizeLabel(show),
 				isMOE:          extractIsMOE(show),
+				renderer:       strings.TrimSpace(show.Renderer),
+				parser:         strings.TrimSpace(show.Parser),
+				template:       show.Template,
 			}
 		}(m)
 	}
@@ -1501,6 +1513,9 @@ func (s *Server) fetchModelMeta(ctx context.Context, models []ollama.Model) map[
 				SizeLabel:      it.sizeLabel,
 				IsMOE:          it.isMOE,
 				Thinking:       cloneThinkingSpec(it.thinking),
+				Renderer:       it.renderer,
+				Parser:         it.parser,
+				Template:       it.template,
 			}
 		}
 		result[it.digest] = modelMetaCache{
@@ -1512,6 +1527,9 @@ func (s *Server) fetchModelMeta(ctx context.Context, models []ollama.Model) map[
 			FileType:       it.fileType,
 			SizeLabel:      it.sizeLabel,
 			IsMOE:          it.isMOE,
+			Renderer:       it.renderer,
+			Parser:         it.parser,
+			Template:       it.template,
 		}
 	}
 	s.ctxMu.Unlock()
@@ -2075,6 +2093,9 @@ func (s *Server) handleRepairPreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
+	if strings.TrimSpace(show.Renderer) == "" || strings.TrimSpace(show.Parser) == "" {
+		body.ResolvedRenderer, body.ResolvedParser = s.resolveRendererParser(r.Context(), extractArchitecture(show), show.Template, name)
+	}
 	preview, err := buildModelRepairPreview(name, show, body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -2109,6 +2130,9 @@ func (s *Server) handleRepairApply(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
+	}
+	if strings.TrimSpace(show.Renderer) == "" || strings.TrimSpace(show.Parser) == "" {
+		body.ResolvedRenderer, body.ResolvedParser = s.resolveRendererParser(r.Context(), extractArchitecture(show), show.Template, name)
 	}
 	preview, err := buildModelRepairPreview(name, show, body)
 	if err != nil {

@@ -1,5 +1,11 @@
 # Agent Chat Timeline Ordering
 
+## No Model-Specific Hardcoding
+
+Do not hardcode configuration, fixes, or detection rules for concrete model names, architectures, or filename patterns. Model names and file names are arbitrary labels and can be misleading ("fantasy names"); never rely on them to infer behavior.
+
+Fixes and capabilities must be determined **organically** from trustworthy runtime/model metadata (GGUF metadata, Ollama `/api/show` output, installed reference models, chat-template markers, etc.) and applied generically to any model that exhibits the corresponding signal. When the signal cannot be determined, degrade gracefully instead of guessing by name.
+
 ## Principle
 
 The chat must **always** represent the faithful chronological order of actions the agent performed. Every element — thinking, tool usage, speaking — must appear below the previous one, in the exact order it happened.
@@ -72,7 +78,7 @@ If the response ends with only `generating` entries (no real tool execution comp
 
 ## Tool States Are Not Progress Reports
 
-`status` drives the two-state machine above (`generating` / `running` / `ok` / `error`). A tool that needs to report progress while it runs must not reuse it: an entry flipped to `ok` mid-run is never revisited, and a progress payload sent as `phase: "running"` with a `status` key is ignored by `applyToolLocked`. ComfyUI is the worked example of the correct shape — see [comfyui-guide.md](comfyui-guide.md).
+`status` drives the two-state machine above (`generating` / `running` / `ok` / `error`). A tool that needs to report progress while it runs must not reuse it: an entry flipped to `ok` mid-run is never revisited, and a progress payload sent as `phase: "running"` with a `status` key is ignored by `applyToolLocked`. ComfyUI is the worked example of the correct shape — see [comfyui-guide.md](docs/comfyui-guide.md).
 
 ## Server-Produced Media
 
@@ -80,7 +86,7 @@ If the response ends with only `generating` entries (no real tool execution comp
 
 ## Other Guides
 
-- [comfyui-guide.md](comfyui-guide.md) — ComfyUI as a tool: bindings, polling, media storage, cross-turn image replay.
+- [comfyui-guide.md](docs/comfyui-guide.md) — ComfyUI as a tool: bindings, polling, media storage, cross-turn image replay.
 
 ## Verification Commands
 

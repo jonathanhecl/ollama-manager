@@ -168,6 +168,7 @@ type fakeOllamaRec struct {
 	creates     []map[string]any
 	deletes     int
 	installed   []string
+	shows       map[string]map[string]any
 	createEmpty bool
 	createError string
 	tagsStatus  int
@@ -178,6 +179,7 @@ func newFakeOllama() *fakeOllamaRec {
 		blobs:      map[string]bool{},
 		headStatus: map[string]int{},
 		uploads:    map[string]int64{},
+		shows:      map[string]map[string]any{},
 	}
 }
 
@@ -198,9 +200,24 @@ func (f *fakeOllamaRec) server(t *testing.T) *httptest.Server {
 			}
 			models := make([]map[string]any, 0, len(f.installed))
 			for _, m := range f.installed {
-				models = append(models, map[string]any{"name": m})
+				sum := sha256.Sum256([]byte(m))
+				models = append(models, map[string]any{
+					"name":   m,
+					"digest": "sha256:" + hex.EncodeToString(sum[:]),
+				})
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"models": models})
+		case r.URL.Path == "/api/show":
+			var body struct {
+				Name string `json:"name"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			show, ok := f.shows[body.Name]
+			if !ok {
+				http.Error(w, "model not found", http.StatusNotFound)
+				return
+			}
+			writeJSON(w, http.StatusOK, show)
 		case r.URL.Path == "/api/create":
 			var req map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&req)

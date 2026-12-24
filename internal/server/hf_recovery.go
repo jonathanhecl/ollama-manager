@@ -887,10 +887,8 @@ func (s *Server) runHFRecovery(ctx context.Context, name string, spec jobs.HFRec
 	}
 	var reused int64
 	missing := make([]jobs.HFRecoveryFile, 0, len(all))
-	mainNames := make([]string, 0, len(spec.Files))
 	mainNameSet := make(map[string]bool, len(spec.Files))
 	for _, f := range spec.Files {
-		mainNames = append(mainNames, f.Filename)
 		mainNameSet[f.Filename] = true
 	}
 	var mainMeta ggufImportMeta
@@ -948,7 +946,7 @@ func (s *Server) runHFRecovery(ctx context.Context, name string, spec jobs.HFRec
 	if len(draftFiles) == 0 {
 		createReq.DraftFiles = nil
 	}
-	if renderer, parser := hfImportRendererParser(mainMeta, mainNames); renderer != "" {
+	if renderer, parser := s.resolveRendererParser(ctx, mainMeta.Architecture, mainMeta.ChatTemplate, name); renderer != "" && parser != "" {
 		createReq.Renderer = renderer
 		createReq.Parser = parser
 	}

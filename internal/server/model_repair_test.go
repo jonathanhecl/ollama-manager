@@ -67,8 +67,10 @@ func TestBuildModelRepairPreviewGlimmerThinkingParser(t *testing.T) {
 		},
 	}
 	preview, err := buildModelRepairPreview("muse-glimmer-1.5:latest", show, modelRepairRequest{
-		Capabilities:   []string{"tools", "thinking", "vision"},
-		TemplatePreset: "keep",
+		Capabilities:     []string{"tools", "thinking", "vision"},
+		TemplatePreset:   "keep",
+		ResolvedRenderer: "glimmer-1.5",
+		ResolvedParser:   "glimmer",
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 )
 
 // ggufImportMeta holds the minimal GGUF metadata needed to configure an
@@ -178,38 +177,4 @@ func readGGUFValue(r io.Reader, valueType uint32, keep bool) (any, error) {
 	default:
 		return nil, fmt.Errorf("unsupported GGUF value type %d", valueType)
 	}
-}
-
-// hfImportRendererParser picks Ollama renderer/parser overrides for HF GGUF
-// architectures that Ollama cannot auto-detect from the raw GGUF alone.
-// filenames are the main model filenames and serve as a fallback when the GGUF
-// metadata could not be read (e.g. a reused blob on a retried download).
-func hfImportRendererParser(meta ggufImportMeta, filenames []string) (renderer, parser string) {
-	arch := strings.ToLower(strings.TrimSpace(meta.Architecture))
-	fromFilename := false
-	if arch == "" {
-		for _, name := range filenames {
-			if strings.Contains(strings.ToLower(name), "glimmer") {
-				arch = "glimmer"
-				fromFilename = true
-				break
-			}
-		}
-	}
-	if strings.Contains(arch, "glimmer") {
-		if strings.Contains(meta.ChatTemplate, "reasoning_effort_map") {
-			return "glimmer-1.5", "glimmer"
-		}
-		if fromFilename {
-			for _, name := range filenames {
-				lower := strings.ToLower(name)
-				if strings.Contains(lower, "glimmer") &&
-					(strings.Contains(lower, "1.5") || strings.Contains(lower, "1_5")) {
-					return "glimmer-1.5", "glimmer"
-				}
-			}
-		}
-		return "glimmer", "glimmer"
-	}
-	return "", ""
 }

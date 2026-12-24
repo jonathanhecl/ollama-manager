@@ -80,61 +80,16 @@ func TestReadGGUFImportMetaRejectsInvalid(t *testing.T) {
 	}
 }
 
-func TestHFImportRendererParser(t *testing.T) {
-	tests := []struct {
-		name         string
-		meta         ggufImportMeta
-		files        []string
-		wantRenderer string
-		wantParser   string
-	}{
-		{
-			name:         "glimmer-1.5 by architecture and template",
-			meta:         ggufImportMeta{Architecture: "muse-glimmer", ChatTemplate: "{{ reasoning_effort_map }}"},
-			wantRenderer: "glimmer-1.5",
-			wantParser:   "glimmer",
-		},
-		{
-			name:         "glimmer without reasoning effort map",
-			meta:         ggufImportMeta{Architecture: "muse-glimmer"},
-			wantRenderer: "glimmer",
-			wantParser:   "glimmer",
-		},
-		{
-			name:         "fallback to glimmer-1.5 filename when metadata was reused",
-			meta:         ggufImportMeta{},
-			files:        []string{"Muse-Glimmer-1.5-30B-abliterated-Q4_K_M.gguf"},
-			wantRenderer: "glimmer-1.5",
-			wantParser:   "glimmer",
-		},
-		{
-			name:         "fallback to generic glimmer filename",
-			meta:         ggufImportMeta{},
-			files:        []string{"Muse-Glimmer-30B-abliterated-Q4_K_M.gguf"},
-			wantRenderer: "glimmer",
-			wantParser:   "glimmer",
-		},
-		{
-			name:  "unrelated architecture",
-			meta:  ggufImportMeta{Architecture: "qwen35"},
-			files: []string{"model-Q4_K_M.gguf"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			renderer, parser := hfImportRendererParser(tt.meta, tt.files)
-			if renderer != tt.wantRenderer || parser != tt.wantParser {
-				t.Errorf("got (%q, %q), want (%q, %q)", renderer, parser, tt.wantRenderer, tt.wantParser)
-			}
-		})
-	}
+func glimmerInstallFixture(t *testing.T) ([]byte, string) {
+	t.Helper()
+	mainData := testGGUFBytes("muse-glimmer", "{%- set reasoning_effort_map = {'low': 8} -%}")
+	return mainData, "Muse-Glimmer-1.5-30B-abliterated-Q4_K_M.gguf"
 }
 
-func TestHFInstallSetsGlimmerRendererAndParser(t *testing.T) {
-	mainData := testGGUFBytes("muse-glimmer", "{%- set reasoning_effort_map = {'low': 8} -%}")
+func TestHFInstallSetsRendererParserFromInstalledReference(t *testing.T) {
+	mainData, mainName := glimmerInstallFixture(t)
 	sum := sha256.Sum256(mainData)
 	mainOID := hex.EncodeToString(sum[:])
-	mainName := "Muse-Glimmer-1.5-30B-abliterated-Q4_K_M.gguf"
 	cfg := fakeHFConfig{
 		repo:     "owner/glimmer",
 		revision: hfRecRev,
@@ -146,6 +101,17 @@ func TestHFInstallSetsGlimmerRendererAndParser(t *testing.T) {
 	hf := fakeHF(t, cfg)
 	useHFStub(t, hf)
 	oll := newFakeOllama()
+	oll.installed = []string{"muse-glimmer-1.5:latest"}
+	oll.shows = map[string]map[string]any{
+		"muse-glimmer-1.5:latest": {
+			"renderer": "glimmer-1.5",
+			"parser":   "glimmer",
+			"template": "{%- set reasoning_effort_map = {'low': 8} -%}",
+			"model_info": map[string]any{
+				"general.architecture": "muse-glimmer",
+			},
+		},
+	}
 	srv := newTestServer(t, oll.server(t).URL)
 
 	body := `{"name":"huggingface.co/owner/glimmer:Q4_K_M","filename":"` + mainName + `"}`
@@ -173,5 +139,50 @@ func TestHFInstallSetsGlimmerRendererAndParser(t *testing.T) {
 	}
 	if got := oll.creates[0]["parser"]; got != "glimmer" {
 		t.Errorf("create parser = %v, want glimmer", got)
+	}
+}
+
+func TestHFInstallDoesNotHardcodeRendererParser(t *testing.T) {
+	mainData, mainName := glimmerInstallFixture(t)
+	sum := sha256.Sum256(mainData)
+	mainOID := hex.EncodeToString(sum[:])
+	cfg := fakeHFConfig{
+		repo:     "owner/glimmer",
+		revision: hfRecRev,
+		treePages: [][]any{{
+			hfTE(mainName, int64(len(mainData)), mainOID),
+		}},
+		files: map[string][]byte{mainName: mainData},
+	}
+	hf := fakeHF(t, cfg)
+	useHFStub(t, hf)
+	oll := newFakeOllama() // no installed reference model to learn a pair from
+	srv := newTestServer(t, oll.server(t).URL)
+
+	body := `{"name":"huggingface.co/owner/glimmer:Q4_K_M","filename":"` + mainName + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/hf/install", strings.NewReader(body))
+	rr := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("install status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil || out.JobID == "" {
+		t.Fatalf("install response = %s", rr.Body.String())
+	}
+	waitJobDone(t, srv, out.JobID, jobs.StatusDone)
+
+	oll.mu.Lock()
+	defer oll.mu.Unlock()
+	if len(oll.creates) != 1 {
+		t.Fatalf("creates = %d", len(oll.creates))
+	}
+	if _, ok := oll.creates[0]["renderer"]; ok {
+		t.Errorf("renderer = %v, want unset without a reference", oll.creates[0]["renderer"])
+	}
+	if _, ok := oll.creates[0]["parser"]; ok {
+		t.Errorf("parser = %v, want unset without a reference", oll.creates[0]["parser"])
 	}
 }

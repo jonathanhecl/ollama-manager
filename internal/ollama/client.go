@@ -90,6 +90,9 @@ type ShowResponse struct {
 	System     string                     `json:"system,omitempty"`
 	Details    ModelDetails               `json:"details"`
 	ModelInfo  map[string]json.RawMessage `json:"model_info"`
+	// Renderer and Parser are the values Ollama resolved for the model.
+	Renderer string `json:"renderer,omitempty"`
+	Parser   string `json:"parser,omitempty"`
 	// Thinking lists the supported thinking levels when the model advertises
 	// the thinking capability.
 	Thinking *ThinkingSpec `json:"thinking,omitempty"`

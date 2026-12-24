@@ -934,20 +934,19 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 	}
 
 	// Verification probe after the core rebuild (or a healthy existing model).
+	rebuiltShow, _ := s.ollama.Show(ctx, model)
+	emitProgress(emit, "verifying_model", 0, 0, 0)
 	verify, verifyErr := s.probeStops(ctx, model, normalizeStopFixPrompt(req.Prompt), nil, false)
 	if verifyErr != nil || verify.Empty {
 		if snapshot != "" {
 			restoreErr := s.restoreAutoRepair(ctx, model, snapshot)
-			reason := "the rebuilt model did not answer"
-			if verifyErr != nil {
-				reason = fmt.Sprintf("verification probe failed: %v", verifyErr)
-			}
+			reason := autoRepairVerificationFailureReason(verify, verifyErr, plan, rebuiltShow, setStops, stops, attachProjector, attachDraft)
 			if restoreErr != nil {
-				return nil, fmt.Errorf("%s; restoring the previous model also failed: %v (previous Modelfile saved to %s)", reason, restoreErr, backup)
+				return nil, fmt.Errorf("auto repair verification failed: %s; restoring the previous model also failed: %v (previous Modelfile saved to %s)", reason, restoreErr, backup)
 			}
-			return nil, fmt.Errorf("%s; the previous model was restored (Modelfile copy saved to %s)", reason, backup)
+			return nil, fmt.Errorf("auto repair verification failed: %s; the previous model was restored (Modelfile copy saved to %s)", reason, backup)
 		}
-		return nil, errors.New("the model did not answer after auto repair")
+		return nil, fmt.Errorf("auto repair verification failed: %s", autoRepairVerificationFailureReason(verify, verifyErr, plan, rebuiltShow, setStops, stops, attachProjector, attachDraft))
 	}
 
 	// Attach the draft as a second, independent step so a bad or incompatible
@@ -995,6 +994,7 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 				})
 				var draftVerify stopFixProbeResult
 				var draftVerifyErr error
+				emitProgress(emit, "verifying_draft", 0, 0, 0)
 				if attachErr == nil {
 					draftVerify, draftVerifyErr = s.probeStops(ctx, model, normalizeStopFixPrompt(req.Prompt), nil, false)
 				}
@@ -1005,7 +1005,7 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 					} else if draftVerifyErr != nil {
 						failure = fmt.Sprintf("verification probe with draft failed: %v", draftVerifyErr)
 					} else {
-						failure = "the model did not answer with the draft attached"
+						failure = "verification probe with draft failed: " + autoRepairProbeDiagnostic(draftVerify)
 					}
 					restoreErr := s.restoreAutoRepair(ctx, model, draftBase)
 					if restoreErr != nil {
@@ -1119,6 +1119,79 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 	}
 	result.Steps = plan.Steps
 	return result, nil
+}
+
+func autoRepairProbeDiagnostic(verify stopFixProbeResult) string {
+	var parts []string
+	switch {
+	case strings.TrimSpace(verify.Content) == "" && verify.Reasoning:
+		parts = append(parts, "the model returned only reasoning and no visible reply")
+	case strings.TrimSpace(verify.Content) == "":
+		parts = append(parts, "the model returned an empty reply")
+	default:
+		parts = append(parts, "the reply was not usable")
+	}
+	if verify.DoneReason != "" {
+		parts = append(parts, "done_reason="+verify.DoneReason)
+	}
+	if verify.EvalCount > 0 {
+		parts = append(parts, fmt.Sprintf("eval_count=%d", verify.EvalCount))
+	}
+	if verify.ReasoningPreview != "" {
+		parts = append(parts, fmt.Sprintf("reasoning excerpt=%q", truncateRunes(verify.ReasoningPreview, 240)))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func autoRepairVerificationFailureReason(verify stopFixProbeResult, verifyErr error, plan *autoRepairPlan, rebuiltShow *ollama.ShowResponse, setStops bool, stops []string, attachProjector, attachDraft bool) string {
+	var parts []string
+	if verifyErr != nil {
+		parts = append(parts, fmt.Sprintf("verification probe error: %v", verifyErr))
+	} else {
+		parts = append(parts, autoRepairProbeDiagnostic(verify))
+	}
+	var changes []string
+	if setStops {
+		if len(stops) == 0 {
+			changes = append(changes, "stop tokens cleared")
+		} else {
+			changes = append(changes, fmt.Sprintf("stop tokens set to %v", stops))
+		}
+	}
+	if plan != nil && plan.TemplateChanged {
+		detail := fmt.Sprintf("template regenerated (preset=%s", plan.TemplatePreset)
+		if plan.Renderer != "" {
+			detail += ", renderer=" + plan.Renderer
+		}
+		if plan.Parser != "" {
+			detail += ", parser=" + plan.Parser
+		}
+		changes = append(changes, detail+")")
+	}
+	if attachProjector {
+		changes = append(changes, "vision projector attached")
+	}
+	if len(changes) > 0 {
+		parts = append(parts, "changes applied: "+strings.Join(changes, "; "))
+	}
+	if rebuiltShow != nil {
+		caps := withoutProjectorCaps(append([]string(nil), rebuiltShow.Capabilities...), len(rebuiltShow.ProjectorInfo) > 0, rebuiltShow.Details.Format)
+		meta := "rebuilt model metadata: capabilities=[" + strings.Join(caps, ", ") + "]"
+		if rebuiltShow.Renderer != "" {
+			meta += ", renderer=" + rebuiltShow.Renderer
+		}
+		if rebuiltShow.Parser != "" {
+			meta += ", parser=" + rebuiltShow.Parser
+		}
+		if strings.TrimSpace(rebuiltShow.Template) != "" {
+			meta += fmt.Sprintf(", template_length=%d", len([]rune(rebuiltShow.Template)))
+		}
+		parts = append(parts, meta)
+	}
+	if attachDraft {
+		parts = append(parts, "the draft was not attached yet and draft tuning did not run")
+	}
+	return strings.Join(parts, "; ")
 }
 
 func diffCapabilities(after, before []string) []string {

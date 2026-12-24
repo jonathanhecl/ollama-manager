@@ -81,6 +81,9 @@ type stopFixProbeResult struct {
 	// Reasoning reports that the model produced thinking tokens, so an empty
 	// reply is "still reasoning", not "answers nothing".
 	Reasoning bool `json:"reasoning,omitempty"`
+	// ReasoningPreview is a short excerpt of the thinking content, useful when
+	// diagnosing a verification failure.
+	ReasoningPreview string `json:"reasoning_preview,omitempty"`
 }
 
 type stopFixCandidate struct {
@@ -225,6 +228,9 @@ func (s *Server) probeStopsOnce(ctx context.Context, model, prompt string, stops
 		Reasoning:  strings.TrimSpace(resp.Message.Thinking) != "",
 	}
 	res.Content = truncateRunes(res.Content, stopFixMaxProbeChars)
+	if res.Reasoning {
+		res.ReasoningPreview = truncateRunes(strings.TrimSpace(resp.Message.Thinking), 400)
+	}
 	return res, nil
 }
 

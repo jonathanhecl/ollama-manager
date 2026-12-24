@@ -678,6 +678,12 @@ func TestAutoRepairRestoresPreviousModelWhenRebuildDoesNotAnswer(t *testing.T) {
 	if !strings.Contains(err.Error(), "restored") {
 		t.Fatalf("error = %v, want restore mention", err)
 	}
+	if !strings.Contains(err.Error(), "empty reply") {
+		t.Fatalf("error = %v, want empty reply diagnostics", err)
+	}
+	if !strings.Contains(err.Error(), "changes applied:") {
+		t.Fatalf("error = %v, want applied changes details", err)
+	}
 	restored := fake.models["qwen3:latest"]
 	if restored == nil || !containsString(restored.stops, "<bad>") {
 		t.Fatalf("previous model was not restored: %+v", restored)

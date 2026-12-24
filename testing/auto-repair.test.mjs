@@ -43,6 +43,8 @@ test("auto repair i18n keys exist in English and Spanish", () => {
     "autorepair.tuning_status_running",
     "autorepair.tuning_status_done",
     "autorepair.stage.downloading_draft",
+    "autorepair.stage.verifying_model",
+    "autorepair.stage.verifying_draft",
     "autorepair.stage.tuning_draft",
     "autorepair.step.stops",
     "autorepair.step.thinking",
@@ -116,6 +118,6 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("repair.stopfix_btn")'));
   assert.ok(detailSrc.includes("openStopFixModal"));
   assert.ok(indexSrc.includes("Auto repair"));
-  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_05"));
-  assert.ok(indexSrc.includes("/static/style.css?v=20261224_03"));
+  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_06"));
+  assert.ok(indexSrc.includes("/static/style.css?v=20261224_04"));
 });

@@ -755,7 +755,7 @@ async function applyStopFix() {
   } catch (err) {
     if (statusHost) statusHost.textContent = "";
     if (resultHost) {
-      resultHost.innerHTML = `<p class="stopfix-warning">⚠️ ${escapeHtml(t("state.error_prefix") + (err.message || String(err)))}</p>`;
+      resultHost.innerHTML = `<p class="stopfix-warning autorepair-error">⚠️ ${escapeHtml(t("state.error_prefix") + (err.message || String(err)))}</p>`;
     }
   } finally {
     if (stopFixState) stopFixState.applying = false;

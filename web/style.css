@@ -3805,6 +3805,11 @@ button.chat-edit-attach-thumb-wrap:hover {
 .autorepair-live-error td {
   color: var(--bad);
 }
+.autorepair-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .autorepair-live-table td .stopfix-spinner {
   margin-right: 6px;
 }

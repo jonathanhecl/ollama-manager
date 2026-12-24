@@ -328,6 +328,8 @@ Ollama serves text-to-speech from `POST /v1/audio/speech` with models whose capa
 | `POST` | `/api/model-repair/apply` | Apply repair, download mmproj projector, and build `:fixed` model |
 | `POST` | `/api/model-stop-fix/preview` | Probe a model with and without its stop tokens, report the offending stops and the proposed list |
 | `POST` | `/api/model-stop-fix/apply` | Rebuild a model in place with the chosen stop tokens (backs up the previous Modelfile) |
+| `POST` | `/api/model-auto-repair/preview` | Diagnose a model (stops, thinking/tools tags, optional draft/vision companions) and return the repair plan |
+| `POST` | `/api/model-auto-repair/apply` | Apply the auto repair in place (SSE progress: companion downloads, rebuild, verification, draft tuning) |
 | `GET` | `/api/artifacts/{digest}/{timestamp}/{path}` | Serve sandboxed Agent Mode workspace files and live web preview |
 | `DELETE` | `/api/artifacts/{digest}/{timestamp}` | Delete a specific Agent Mode workspace |
 | `POST` | `/api/artifacts/console` | Relay runtime console logs from the Agent Mode live preview iframe to the model |

@@ -1,0 +1,24 @@
+# Auto repair
+
+The **Auto repair** button (formerly "Fix blank replies") runs a health pass on a local model and rebuilds it **in place, keeping the same model name**.
+
+## What it checks
+
+1. **Blank replies / stop tokens** — probes the model with its current stops and with stops disabled; removes or adjusts stop tokens that cut the reply before the first character.
+2. **Thinking** — if `/api/show` does not advertise `thinking` but the model template, model metadata, or an installed same-architecture reference model signals thinking support, the chat template is regenerated with the thinking tag.
+3. **Tools** — same organic detection for tool support; the template gets the tools tags when a safe template format can be built.
+4. **Draft acceleration** — if the model has no draft attached and its Hugging Face repo exposes a draft GGUF, the modal offers it for download. After attaching (or when a draft already exists), auto repair benchmarks `draft_num_predict` values (`0, 1, 2, 4, 8`) and persists the fastest value for the user's machine.
+5. **Vision** — if the model has no projector and its Hugging Face repo exposes an `mmproj` file, the modal offers to download and attach it.
+
+Manual Hugging Face references (`user/repo/file` or a full URL) are also accepted for draft and projector downloads.
+
+## Safety
+
+- Detection uses runtime/model metadata only (Ollama `/api/show`, template markers, installed reference models, Hugging Face repo files); unknown signals are reported as unsupported instead of guessed from model or architecture names.
+- The model is snapshotted before rebuilding, the previous Modelfile is backed up, and the rebuild is verified with a chat probe. If verification fails, the previous model is restored.
+- Existing manual repair (`:fixed` flow) and the stop-only endpoints remain available.
+
+## API
+
+- `POST /api/model-auto-repair/preview` — returns the diagnosis steps, stop-fix details, companion candidates, and the planned template/capability changes.
+- `POST /api/model-auto-repair/apply` — streams SSE progress events (`progress`, `done`, `error`) and rebuilds the model in place. Request fields: `model`, `prompt`, optional `stops`, optional `draft`, `projector`, `tune_draft`, and `confirm: true`.

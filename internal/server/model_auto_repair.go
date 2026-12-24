@@ -1,0 +1,1167 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gense/ollama-manager/internal/ollama"
+)
+
+// Auto repair is an in-place model health pass built on top of the stop-fix
+// engine. It probes the model once, proposes every repair it can prove from
+// runtime metadata (broken stops, missing thinking/tools template support,
+// missing draft/projector companions) and rebuilds the same model name so a
+// Hugging Face import does not end up with a second `:fixed` copy.
+//
+// Detection is intentionally organic: capabilities come from /api/show and the
+// live template, missing support is corroborated by installed reference models
+// with the same architecture, and companion files come from the model's own
+// Hugging Face repo. No model name or architecture table is hardcoded.
+const (
+	autoRepairTuneNumPredict = 64
+	autoRepairTuneTimeout    = 120 * time.Second
+	autoRepairHFTimeout      = 6 * time.Second
+)
+
+var autoRepairTuneCandidates = []int{0, 1, 2, 4, 8}
+
+type autoRepairRequest struct {
+	Model           string    `json:"model"`
+	Prompt          string    `json:"prompt,omitempty"`
+	Stops           *[]string `json:"stops,omitempty"`
+	Draft           string    `json:"draft,omitempty"`
+	Projector       string    `json:"projector,omitempty"`
+	AttachDraft     bool      `json:"attach_draft,omitempty"`
+	AttachProjector bool      `json:"attach_projector,omitempty"`
+	TuneDraft       *bool     `json:"tune_draft,omitempty"`
+	Confirm         bool      `json:"confirm,omitempty"`
+}
+
+type autoRepairCompanion struct {
+	Ref       string `json:"ref"`
+	Filename  string `json:"filename"`
+	Size      int64  `json:"size,omitempty"`
+	Digest    string `json:"digest,omitempty"`
+	Suggested bool   `json:"suggested,omitempty"`
+}
+
+type autoRepairStep struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
+}
+
+const (
+	autoRepairStatusOK          = "ok"
+	autoRepairStatusFix         = "fix"
+	autoRepairStatusAvailable   = "available"
+	autoRepairStatusMissing     = "missing"
+	autoRepairStatusUnavailable = "unavailable"
+)
+
+type autoRepairPreview struct {
+	Model               string                `json:"model"`
+	Prompt              string                `json:"prompt"`
+	Supported           bool                  `json:"supported"`
+	NeedsFix            bool                  `json:"needs_fix"`
+	HasActions          bool                  `json:"has_actions"`
+	StopFix             *stopFixPreview       `json:"stop_fix,omitempty"`
+	Steps               []autoRepairStep      `json:"steps"`
+	CurrentCapabilities []string              `json:"current_capabilities,omitempty"`
+	PlannedCapabilities []string              `json:"planned_capabilities,omitempty"`
+	MissingCapabilities []string              `json:"missing_capabilities,omitempty"`
+	NeedsThinking       bool                  `json:"needs_thinking,omitempty"`
+	NeedsTools          bool                  `json:"needs_tools,omitempty"`
+	TemplateChanged     bool                  `json:"template_changed,omitempty"`
+	TemplatePreset      string                `json:"template_preset,omitempty"`
+	PlannedRenderer     string                `json:"planned_renderer,omitempty"`
+	PlannedParser       string                `json:"planned_parser,omitempty"`
+	HasDraft            bool                  `json:"has_draft"`
+	DraftDigest         string                `json:"draft_digest,omitempty"`
+	CurrentDraftPredict int                   `json:"current_draft_num_predict,omitempty"`
+	TuneDraft           bool                  `json:"tune_draft"`
+	TuningCandidates    []int                 `json:"tuning_candidates,omitempty"`
+	DraftCompanions     []autoRepairCompanion `json:"draft_companions,omitempty"`
+	ProjectorCompanions []autoRepairCompanion `json:"projector_companions,omitempty"`
+	HasProjector        bool                  `json:"has_projector"`
+	HasVision           bool                  `json:"has_vision"`
+	VisionSupported     bool                  `json:"vision_supported,omitempty"`
+	SourceRepo          string                `json:"source_repo,omitempty"`
+	Notes               []string              `json:"notes,omitempty"`
+	Warnings            []string              `json:"warnings,omitempty"`
+	Modelfile           string                `json:"modelfile,omitempty"`
+	// PlannedTemplate is internal (never serialized) and reused by apply.
+	PlannedTemplate string `json:"-"`
+}
+
+type autoRepairPlan struct {
+	Supported           bool
+	HasThinking         bool
+	HasTools            bool
+	NeedsThinking       bool
+	NeedsTools          bool
+	TemplateChanged     bool
+	TemplatePreset      string
+	PlannedTemplate     string
+	Renderer            string
+	Parser              string
+	CurrentCapabilities []string
+	PlannedCapabilities []string
+	MissingCapabilities []string
+	HasDraft            bool
+	DraftDigest         string
+	CurrentDraftPredict int
+	DraftCompanions     []autoRepairCompanion
+	ProjectorCompanions []autoRepairCompanion
+	HasProjector        bool
+	HasVision           bool
+	VisionSupported     bool
+	SourceRepo          string
+	Steps               []autoRepairStep
+	Notes               []string
+	Warnings            []string
+}
+
+type autoRepairDraftTune struct {
+	DraftNumPredict int     `json:"draft_num_predict"`
+	TokensPerSecond float64 `json:"tokens_per_second,omitempty"`
+	EvalCount       int     `json:"eval_count,omitempty"`
+	Error           string  `json:"error,omitempty"`
+}
+
+type autoRepairResult struct {
+	Model              string                `json:"model"`
+	Replaced           bool                  `json:"replaced"`
+	BackupPath         string                `json:"backup_path,omitempty"`
+	Stops              []string              `json:"stops,omitempty"`
+	StopFixed          bool                  `json:"stop_fixed"`
+	TemplateChanged    bool                  `json:"template_changed"`
+	AddedCapabilities  []string              `json:"added_capabilities,omitempty"`
+	Capabilities       []string              `json:"capabilities,omitempty"`
+	DraftAttached      bool                  `json:"draft_attached"`
+	ProjectorAttached  bool                  `json:"projector_attached"`
+	DraftNumPredict    int                   `json:"draft_num_predict,omitempty"`
+	DraftTuning        []autoRepairDraftTune `json:"draft_tuning,omitempty"`
+	Verify             stopFixProbeResult    `json:"verify"`
+	Warnings           []string              `json:"warnings,omitempty"`
+	Steps              []autoRepairStep      `json:"steps,omitempty"`
+	CompanionRefs      map[string]string     `json:"-"`
+	ExtraAlertMessages []string              `json:"-"`
+}
+
+// ---------------------------------------------------------------------------
+// Organic capability and template detection
+// ---------------------------------------------------------------------------
+
+func autoRepairTemplateText(show *ollama.ShowResponse) string {
+	if show == nil {
+		return ""
+	}
+	parts := []string{show.Template}
+	if tpl, err := extractTripleQuotedDirective(show.Modelfile, "TEMPLATE"); err == nil && tpl != "" {
+		parts = append(parts, tpl)
+	}
+	if tpl := extractLineDirective(show.Modelfile, "TEMPLATE"); tpl != "" {
+		parts = append(parts, tpl)
+	}
+	for key, raw := range show.ModelInfo {
+		if !strings.Contains(strings.ToLower(key), "chat_template") {
+			continue
+		}
+		var s string
+		if json.Unmarshal(raw, &s) == nil && s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func templateHasToolsMarker(text string) bool {
+	l := strings.ToLower(text)
+	for _, marker := range []string{".tools", ".toolcalls", ".tool_calls", "<tool_call", "if tools", "tools is defined", "tools is iterable"} {
+		if strings.Contains(l, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func templateHasThinkingMarker(text string) bool {
+	l := strings.ToLower(text)
+	for _, marker := range []string{".thinking", "<think", "</think", "<|thinking|>", "enable_thinking", "reasoning_effort"} {
+		if strings.Contains(l, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// autoRepairTemplatePreset infers the chat format family ONLY from markers
+// actually present in the model's template (or a same-architecture reference),
+// never from the model name or architecture string.
+func autoRepairTemplatePreset(text string) string {
+	l := strings.ToLower(text)
+	switch {
+	case strings.Contains(l, "<|start_header_id|>"):
+		return "llama3"
+	case strings.Contains(l, "<|start|>") && strings.Contains(l, "<|message|>"):
+		return "muse_glimmer"
+	case strings.Contains(l, "<start_of_turn>"):
+		return "gemma"
+	case strings.Contains(l, "<|turn>") || strings.Contains(l, "<turn|>"):
+		return "gemma2_unsloth"
+	case strings.Contains(l, "<|startoftext|>"):
+		return "lfm2"
+	case strings.Contains(l, "<|im_start|>"):
+		return "qwen35"
+	default:
+		return ""
+	}
+}
+
+func autoRepairTemplate(preset string, tools, thinking bool) string {
+	switch preset {
+	case "qwen35", "qwen", "generic", "chatml", "hf_generic", "":
+		return repairTemplate("qwen35", tools, thinking)
+	case "llama3":
+		var b strings.Builder
+		b.WriteString(`{{- if .System }}<|start_header_id|>system<|end_header_id|>
+
+{{ .System }}<|eot_id|>{{ end }}
+`)
+		if tools {
+			b.WriteString(`{{- if .Tools }}<|start_header_id|>system<|end_header_id|>
+
+Available tools:
+{{ range .Tools }}{{ . }}
+{{ end }}<|eot_id|>{{ end }}
+`)
+		}
+		b.WriteString(`{{- range .Messages }}<|start_header_id|>{{ .Role }}<|end_header_id|>
+
+{{ .Content }}`)
+		if tools {
+			b.WriteString(`{{ if .ToolCalls }}
+{{ range .ToolCalls }}{{ . }}
+{{ end }}{{ end }}`)
+		}
+		if thinking {
+			b.WriteString(`{{ if .Thinking }}
+{{ .Thinking }}{{ end }}`)
+		}
+		b.WriteString(`<|eot_id|>{{ end }}<|start_header_id|>assistant<|end_header_id|>
+
+`)
+		return b.String()
+	case "gemma":
+		var b strings.Builder
+		b.WriteString(`{{- if .System }}<start_of_turn>system
+{{ .System }}<end_of_turn>
+{{ end }}`)
+		if tools {
+			b.WriteString(`{{- if .Tools }}<start_of_turn>system
+Available tools:
+{{ range .Tools }}{{ . }}
+{{ end }}<end_of_turn>
+{{ end }}`)
+		}
+		b.WriteString(`{{- range .Messages }}<start_of_turn>{{ .Role }}
+{{ .Content }}`)
+		if tools {
+			b.WriteString(`{{ if .ToolCalls }}
+{{ range .ToolCalls }}{{ . }}
+{{ end }}{{ end }}`)
+		}
+		if thinking {
+			b.WriteString(`{{ if .Thinking }}
+{{ .Thinking }}{{ end }}`)
+		}
+		b.WriteString(`<end_of_turn>
+{{ end }}<start_of_turn>assistant
+`)
+		return b.String()
+	case "gemma2_unsloth":
+		var b strings.Builder
+		b.WriteString(`{{- if .System }}<bos><|turn>system
+{{ .System }}<turn|>
+{{ end }}`)
+		if tools {
+			b.WriteString(`{{- if .Tools }}<bos><|turn>system
+Available tools:
+{{ range .Tools }}{{ . }}
+{{ end }}<turn|>
+{{ end }}`)
+		}
+		b.WriteString(`{{- range .Messages }}<|turn|>{{ .Role }}
+{{ .Content }}`)
+		if tools {
+			b.WriteString(`{{ if .ToolCalls }}
+{{ range .ToolCalls }}{{ . }}
+{{ end }}{{ end }}`)
+		}
+		if thinking {
+			b.WriteString(`{{ if .Thinking }}
+{{ .Thinking }}{{ end }}`)
+		}
+		b.WriteString(`<turn|>
+{{ end }}<|turn>model
+`)
+		return b.String()
+	case "muse_glimmer", "muse-glimmer", "glimmer", "muse":
+		var b strings.Builder
+		b.WriteString(`{{- if .System }}<|start|>system<|message|>
+{{ .System }}<|eot|>
+{{ end -}}`)
+		if tools {
+			b.WriteString(`{{- if .Tools }}<|start|>system<|message|>
+Available tools:
+{{ range .Tools }}{{ . }}
+{{ end }}<|eot|>
+{{ end -}}`)
+		}
+		b.WriteString(`{{- range .Messages }}<|start|>{{ .Role }}<|message|>
+{{ .Content }}`)
+		if tools {
+			b.WriteString(`{{ if .ToolCalls }}
+{{ range .ToolCalls }}{{ . }}
+{{ end }}{{ end }}`)
+		}
+		if thinking {
+			b.WriteString(`{{ if .Thinking }}
+{{ .Thinking }}{{ end }}`)
+		}
+		b.WriteString(`<|eot|>
+{{ end -}}<|start|>assistant<|message|>
+`)
+		return b.String()
+	case "lfm2":
+		var b strings.Builder
+		b.WriteString(`{{ if .System }}<|startoftext|><|im_start|>system
+{{ .System }}<|im_end|>
+{{ end }}`)
+		if tools {
+			b.WriteString(`{{ if .Tools }}<|startoftext|><|im_start|>system
+Available tools:
+{{ range .Tools }}{{ . }}
+{{ end }}<|im_end|>
+{{ end }}`)
+		}
+		b.WriteString(`{{ if .Prompt }}<|im_start|>user
+{{ .Prompt }}<|im_end|>
+{{ end }}<|im_start|>assistant
+`)
+		if thinking {
+			b.WriteString(`{{ if .Thinking }}{{ .Thinking }}{{ end }}
+`)
+		}
+		b.WriteString(`{{ .Response }}<|im_end|>
+`)
+		return b.String()
+	default:
+		return ""
+	}
+}
+
+// autoRepairReferences learns capabilities, template shape and renderer/parser
+// from installed models that share the target's architecture. Missing data is
+// ignored so unknown architectures degrade gracefully.
+func (s *Server) autoRepairReferences(ctx context.Context, show *ollama.ShowResponse, exclude string) (tools, thinking bool, templateText, renderer, parser string) {
+	archKey := normalizeRendererParserArch(extractArchitecture(show))
+	if archKey == "" || s == nil || s.ollama == nil {
+		return
+	}
+	models, err := s.ollama.List(ctx)
+	if err != nil || len(models) == 0 {
+		return
+	}
+	filtered := make([]ollama.Model, 0, len(models))
+	for _, m := range models {
+		if strings.TrimSpace(m.Name) == strings.TrimSpace(exclude) {
+			continue
+		}
+		filtered = append(filtered, m)
+	}
+	if len(filtered) == 0 {
+		return
+	}
+	metas := s.fetchModelMeta(ctx, filtered)
+	refs := make([]rendererParserRef, 0, len(filtered))
+	for _, m := range filtered {
+		meta, ok := metas[m.Digest]
+		if !ok || normalizeRendererParserArch(meta.Architecture) != archKey {
+			continue
+		}
+		refs = append(refs, rendererParserRef{
+			Name:         m.Name,
+			Architecture: meta.Architecture,
+			Template:     meta.Template,
+			Renderer:     meta.Renderer,
+			Parser:       meta.Parser,
+		})
+		if hasCapability(meta.Capabilities, "tools") {
+			tools = true
+		}
+		if hasCapability(meta.Capabilities, "thinking") {
+			thinking = true
+		}
+		if templateText == "" && strings.TrimSpace(meta.Template) != "" {
+			templateText = meta.Template
+		}
+	}
+	renderer, parser = selectRendererParser(refs, extractArchitecture(show), show.Template, exclude)
+	return
+}
+
+func autoRepairParseDraftNumPredict(show *ollama.ShowResponse) (int, bool) {
+	params, _ := parseShowParameters(show.Parameters)
+	v, ok := params["draft_num_predict"]
+	if !ok {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case float64:
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
+func autoRepairPinnedURL(repo, revision, filename string) string {
+	segs := strings.Split(strings.TrimPrefix(filename, "/"), "/")
+	for i, seg := range segs {
+		segs[i] = url.PathEscape(seg)
+	}
+	return "https://huggingface.co/" + repo + "/resolve/" + revision + "/" + strings.Join(segs, "/")
+}
+
+// autoRepairPlanFromShow builds the non-destructive diagnosis/plan for a model.
+func (s *Server) autoRepairPlanFromShow(ctx context.Context, model, prompt string, show *ollama.ShowResponse, stopPreview *stopFixPreview) *autoRepairPlan {
+	if show == nil {
+		show = &ollama.ShowResponse{}
+	}
+	plan := &autoRepairPlan{
+		Supported:           stopPreview != nil && stopPreview.Supported,
+		HasProjector:        len(show.ProjectorInfo) > 0,
+		CurrentCapabilities: withoutProjectorCaps(append([]string(nil), show.Capabilities...), len(show.ProjectorInfo) > 0, show.Details.Format),
+	}
+	plan.HasThinking = hasCapability(show.Capabilities, "thinking")
+	plan.HasTools = hasCapability(show.Capabilities, "tools")
+	plan.HasVision = hasCapability(plan.CurrentCapabilities, "vision")
+	plan.VisionSupported = hasCapability(show.Capabilities, "vision") || len(show.ProjectorInfo) > 0
+	plan.DraftDigest = repairExistingDraftDigest(show.Modelfile)
+	plan.HasDraft = plan.DraftDigest != ""
+	if n, ok := autoRepairParseDraftNumPredict(show); ok {
+		plan.CurrentDraftPredict = n
+	} else if plan.HasDraft {
+		plan.CurrentDraftPredict = 4
+	}
+
+	templateText := autoRepairTemplateText(show)
+	refTools, refThinking, refTemplate, refRenderer, refParser := s.autoRepairReferences(ctx, show, model)
+	preset := autoRepairTemplatePreset(templateText)
+	if preset == "" {
+		preset = autoRepairTemplatePreset(refTemplate)
+		templateText = templateText + "\n" + refTemplate
+	}
+	plan.TemplatePreset = preset
+	plan.Renderer = firstNonEmpty(strings.TrimSpace(show.Renderer), strings.TrimSpace(extractLineDirective(show.Modelfile, "RENDERER")), refRenderer)
+	plan.Parser = firstNonEmpty(strings.TrimSpace(show.Parser), strings.TrimSpace(extractLineDirective(show.Modelfile, "PARSER")), refParser)
+
+	thinkingSignal := templateHasThinkingMarker(templateText) || show.Thinking != nil || refThinking
+	toolsSignal := templateHasToolsMarker(templateText) || refTools
+	plan.NeedsTools = !plan.HasTools && toolsSignal && preset != ""
+	plan.NeedsThinking = !plan.HasThinking && thinkingSignal && preset != ""
+
+	// Capability steps.
+	toolsStep := autoRepairStep{ID: "tools", Status: autoRepairStatusOK, Detail: "tools capability already advertised"}
+	switch {
+	case plan.HasTools:
+	case toolsSignal && preset != "":
+		toolsStep = autoRepairStep{ID: "tools", Status: autoRepairStatusFix, Detail: "template/model metadata signals tool support; add the tools template tag"}
+	case toolsSignal:
+		toolsStep = autoRepairStep{ID: "tools", Status: autoRepairStatusUnavailable, Detail: "tools are referenced but the template format could not be recognized safely"}
+	default:
+		toolsStep = autoRepairStep{ID: "tools", Status: autoRepairStatusUnavailable, Detail: "no runtime or template signal for tool support was found"}
+	}
+	thinkingStep := autoRepairStep{ID: "thinking", Status: autoRepairStatusOK, Detail: "thinking capability already advertised"}
+	switch {
+	case plan.HasThinking:
+	case thinkingSignal && preset != "":
+		thinkingStep = autoRepairStep{ID: "thinking", Status: autoRepairStatusFix, Detail: "template/model metadata signals thinking support; add the thinking template tag"}
+	case thinkingSignal:
+		thinkingStep = autoRepairStep{ID: "thinking", Status: autoRepairStatusUnavailable, Detail: "thinking is referenced but the template format could not be recognized safely"}
+	default:
+		thinkingStep = autoRepairStep{ID: "thinking", Status: autoRepairStatusUnavailable, Detail: "no runtime or template signal for thinking support was found"}
+	}
+
+	plan.PlannedCapabilities = append([]string(nil), plan.CurrentCapabilities...)
+	if plan.NeedsTools {
+		plan.PlannedCapabilities = appendUniqueFold(plan.PlannedCapabilities, "tools")
+		plan.MissingCapabilities = append(plan.MissingCapabilities, "tools")
+	}
+	if plan.NeedsThinking {
+		plan.PlannedCapabilities = appendUniqueFold(plan.PlannedCapabilities, "thinking")
+		plan.MissingCapabilities = append(plan.MissingCapabilities, "thinking")
+	}
+	if plan.NeedsTools || plan.NeedsThinking {
+		plan.PlannedTemplate = autoRepairTemplate(preset, plan.HasTools || plan.NeedsTools, plan.HasThinking || plan.NeedsThinking)
+		plan.TemplateChanged = plan.PlannedTemplate != ""
+		if !plan.TemplateChanged {
+			plan.NeedsTools = false
+			plan.NeedsThinking = false
+			plan.MissingCapabilities = nil
+			plan.PlannedCapabilities = append([]string(nil), plan.CurrentCapabilities...)
+			toolsStep = autoRepairStep{ID: "tools", Status: autoRepairStatusUnavailable, Detail: "could not build a tools template for this format"}
+			thinkingStep = autoRepairStep{ID: "thinking", Status: autoRepairStatusUnavailable, Detail: "could not build a thinking template for this format"}
+		} else {
+			plan.Warnings = append(plan.Warnings, "The chat template will be regenerated to add the missing capability tags; inspect the verification reply after applying.")
+		}
+	}
+
+	// Stop step derived from the existing stop-fix preview.
+	stopStep := autoRepairStep{ID: "stops", Status: autoRepairStatusOK, Detail: "the model answered with its current stops"}
+	if stopPreview != nil {
+		switch {
+		case !stopPreview.Supported:
+			stopStep = autoRepairStep{ID: "stops", Status: autoRepairStatusUnavailable, Detail: "stop probing is not supported for this model"}
+		case stopPreview.NeedsFix:
+			stopStep = autoRepairStep{ID: "stops", Status: autoRepairStatusFix, Detail: fmt.Sprintf("blank reply caused by stop tokens; proposed %d safe stop(s)", len(stopPreview.ProposedStops))}
+		case stopPreview.Diagnosis == stopFixDiagnosisTemplate:
+			stopStep = autoRepairStep{ID: "stops", Status: autoRepairStatusUnavailable, Detail: "the model stays blank even with every stop disabled; stop tokens are not the cause"}
+		}
+	}
+
+	// Hugging Face companion lookup (best effort, bounded).
+	if repoName, tag, ok := parseHFJobName(model); ok {
+		plan.SourceRepo = repoName
+		if !plan.HasDraft || !plan.HasProjector {
+			lookupCtx, cancel := context.WithTimeout(ctx, autoRepairHFTimeout)
+			hfPreview, err := s.buildHFRecoveryPreview(lookupCtx, repoName, tag)
+			cancel()
+			if err != nil {
+				if !plan.HasDraft || !plan.HasProjector {
+					plan.Notes = append(plan.Notes, "Could not read the Hugging Face repo for companion files: "+sanitizeHFErr(err).Error())
+				}
+			} else {
+				mainQuant := show.Details.QuantizationLevel
+				var suggestedDraft string
+				if d := hfSelectDraft(hfPreview.Drafts, mainQuant, ""); d != nil {
+					suggestedDraft = d.Filename
+				}
+				for _, d := range hfPreview.Drafts {
+					plan.DraftCompanions = append(plan.DraftCompanions, autoRepairCompanion{
+						Ref:       autoRepairPinnedURL(repoName, hfPreview.Revision, d.Filename),
+						Filename:  d.Filename,
+						Size:      d.Size,
+						Digest:    d.Digest,
+						Suggested: d.Filename == suggestedDraft,
+					})
+				}
+				for _, p := range hfPreview.Projectors {
+					plan.ProjectorCompanions = append(plan.ProjectorCompanions, autoRepairCompanion{
+						Ref:       autoRepairPinnedURL(repoName, hfPreview.Revision, p.Filename),
+						Filename:  p.Filename,
+						Size:      p.Size,
+						Digest:    p.Digest,
+						Suggested: len(plan.ProjectorCompanions) == 0,
+					})
+				}
+			}
+		}
+	}
+
+	// Draft step.
+	draftStep := autoRepairStep{ID: "draft", Status: autoRepairStatusOK, Detail: "speculative draft model is attached"}
+	if plan.HasDraft {
+		draftStep.Detail = fmt.Sprintf("draft attached (draft_num_predict=%d)", plan.CurrentDraftPredict)
+	} else if len(plan.DraftCompanions) > 0 {
+		draftStep = autoRepairStep{ID: "draft", Status: autoRepairStatusAvailable, Detail: fmt.Sprintf("%d draft companion(s) available to download", len(plan.DraftCompanions))}
+	} else {
+		draftStep = autoRepairStep{ID: "draft", Status: autoRepairStatusUnavailable, Detail: "no draft model attached and none found in the source repo"}
+	}
+
+	// Vision/projector step.
+	visionStep := autoRepairStep{ID: "vision", Status: autoRepairStatusOK, Detail: "vision projector is attached"}
+	if plan.HasProjector {
+		if !plan.VisionSupported {
+			visionStep = autoRepairStep{ID: "vision", Status: autoRepairStatusOK, Detail: "projector is attached; Ollama may not advertise vision for this model"}
+		}
+	} else if len(plan.ProjectorCompanions) > 0 {
+		visionStep = autoRepairStep{ID: "vision", Status: autoRepairStatusAvailable, Detail: fmt.Sprintf("%d vision projector(s) available to download", len(plan.ProjectorCompanions))}
+	} else if plan.VisionSupported {
+		visionStep = autoRepairStep{ID: "vision", Status: autoRepairStatusMissing, Detail: "the model advertises vision but has no projector and none was found"}
+	} else {
+		visionStep = autoRepairStep{ID: "vision", Status: autoRepairStatusUnavailable, Detail: "no vision projector attached and none found in the source repo"}
+	}
+
+	// Tuning step.
+	tuneStep := autoRepairStep{ID: "tuning", Status: autoRepairStatusUnavailable, Detail: "attach a draft model to benchmark draft_num_predict"}
+	if plan.HasDraft {
+		tuneStep = autoRepairStep{ID: "tuning", Status: autoRepairStatusOK, Detail: fmt.Sprintf("will benchmark draft_num_predict candidates %v (current %d)", autoRepairTuneCandidates, plan.CurrentDraftPredict)}
+	} else if len(plan.DraftCompanions) > 0 {
+		tuneStep = autoRepairStep{ID: "tuning", Status: autoRepairStatusAvailable, Detail: "benchmark draft_num_predict after attaching the selected draft"}
+	}
+
+	plan.Steps = []autoRepairStep{stopStep, thinkingStep, toolsStep, draftStep, visionStep, tuneStep}
+	return plan
+}
+
+func appendUniqueFold(list []string, value string) []string {
+	if hasCapability(list, value) {
+		return list
+	}
+	return append(list, value)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// ---------------------------------------------------------------------------
+// Preview
+// ---------------------------------------------------------------------------
+
+func (s *Server) buildAutoRepairPreview(ctx context.Context, model, prompt string) (*autoRepairPreview, *ollama.ShowResponse, *autoRepairPlan, error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return nil, nil, nil, errors.New("missing model name")
+	}
+	stopPreview, show, err := s.buildStopFixPreview(ctx, model, prompt)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if show == nil {
+		show = &ollama.ShowResponse{}
+	}
+	plan := s.autoRepairPlanFromShow(ctx, model, prompt, show, stopPreview)
+	tuneDefault := plan.HasDraft || len(plan.DraftCompanions) > 0
+	candidates := append([]int(nil), autoRepairTuneCandidates...)
+	if plan.CurrentDraftPredict > 0 && !slices.Contains(candidates, plan.CurrentDraftPredict) {
+		candidates = append(candidates, plan.CurrentDraftPredict)
+	}
+
+	preview := &autoRepairPreview{
+		Model:               model,
+		Prompt:              stopPreview.Prompt,
+		Supported:           plan.Supported,
+		NeedsFix:            (stopPreview != nil && stopPreview.NeedsFix) || plan.TemplateChanged,
+		StopFix:             stopPreview,
+		Steps:               plan.Steps,
+		CurrentCapabilities: plan.CurrentCapabilities,
+		PlannedCapabilities: plan.PlannedCapabilities,
+		MissingCapabilities: plan.MissingCapabilities,
+		NeedsThinking:       plan.NeedsThinking,
+		NeedsTools:          plan.NeedsTools,
+		TemplateChanged:     plan.TemplateChanged,
+		TemplatePreset:      plan.TemplatePreset,
+		PlannedRenderer:     plan.Renderer,
+		PlannedParser:       plan.Parser,
+		HasDraft:            plan.HasDraft,
+		DraftDigest:         plan.DraftDigest,
+		CurrentDraftPredict: plan.CurrentDraftPredict,
+		TuneDraft:           tuneDefault,
+		TuningCandidates:    candidates,
+		DraftCompanions:     plan.DraftCompanions,
+		ProjectorCompanions: plan.ProjectorCompanions,
+		HasProjector:        plan.HasProjector,
+		HasVision:           plan.HasVision,
+		VisionSupported:     plan.VisionSupported,
+		SourceRepo:          plan.SourceRepo,
+		Notes:               plan.Notes,
+		Warnings:            plan.Warnings,
+		PlannedTemplate:     plan.PlannedTemplate,
+	}
+	if stopPreview != nil {
+		preview.Modelfile = stopPreview.Modelfile
+		preview.Notes = append(preview.Notes, stopPreview.Notes...)
+		preview.Warnings = append(preview.Warnings, stopPreview.Warnings...)
+	}
+	preview.HasActions = preview.NeedsFix || len(preview.DraftCompanions) > 0 || len(preview.ProjectorCompanions) > 0
+	return preview, show, plan, nil
+}
+
+// ---------------------------------------------------------------------------
+// Apply
+// ---------------------------------------------------------------------------
+
+func (s *Server) autoRepairParams(show *ollama.ShowResponse, stops []string, setStops bool, draftNumPredict *int) map[string]any {
+	params, originalStops := parseShowParameters(show.Parameters)
+	delete(params, "stop")
+	switch {
+	case setStops:
+		params["stop"] = append([]string{}, stops...)
+	case len(originalStops) > 0:
+		params["stop"] = append([]string{}, originalStops...)
+	}
+	if draftNumPredict != nil {
+		params["draft_num_predict"] = *draftNumPredict
+	}
+	return params
+}
+
+func autoRepairSnapshotTag(model string) string {
+	slash := strings.LastIndex(model, "/")
+	colon := strings.LastIndex(model, ":")
+	if colon > slash {
+		return model[:colon] + ":autorepair-src"
+	}
+	return model + ":autorepair-src"
+}
+
+func autoRepairTuneSnapshotTag(model string) string {
+	slash := strings.LastIndex(model, "/")
+	colon := strings.LastIndex(model, ":")
+	if colon > slash {
+		return model[:colon] + ":autorepair-tune-src"
+	}
+	return model + ":autorepair-tune-src"
+}
+
+func (s *Server) benchDraftNumPredict(ctx context.Context, model string, draftNum int) (float64, int, error) {
+	opts := map[string]any{
+		"num_predict":       autoRepairTuneNumPredict,
+		"temperature":       0,
+		"seed":              1,
+		"draft_num_predict": draftNum,
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, autoRepairTuneTimeout)
+	defer cancel()
+	resp, err := s.ollama.ChatOnce(probeCtx, ollama.ChatRequest{
+		Model:    model,
+		Messages: []ollama.ChatMessage{{Role: "user", Content: "Write a short paragraph about how rivers shape landscapes."}},
+		Options:  opts,
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	if resp.EvalCount <= 0 || resp.EvalDuration <= 0 {
+		return 0, resp.EvalCount, errors.New("the model returned no timing data")
+	}
+	tps := float64(resp.EvalCount) / (float64(resp.EvalDuration) / 1e9)
+	return tps, resp.EvalCount, nil
+}
+
+func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emit func(event string, payload any)) (*autoRepairResult, error) {
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		return nil, errors.New("missing model name")
+	}
+	preview, show, plan, err := s.buildAutoRepairPreview(ctx, model, req.Prompt)
+	if err != nil {
+		return nil, err
+	}
+	if !plan.Supported {
+		return nil, errors.New("auto repair needs a local GGUF model that can be rebuilt in place")
+	}
+	wantsDraft := !plan.HasDraft && strings.TrimSpace(req.Draft) != ""
+	wantsProjector := !plan.HasProjector && strings.TrimSpace(req.Projector) != ""
+	if !preview.HasActions && !plan.HasDraft && !wantsDraft && !wantsProjector {
+		return nil, errors.New("auto repair found nothing to change")
+	}
+
+	_, originalStops := parseShowParameters(show.Parameters)
+	stops := append([]string(nil), originalStops...)
+	setStops := false
+	if req.Stops != nil {
+		stops = make([]string, 0, len(*req.Stops))
+		for _, stop := range *req.Stops {
+			if stop = strings.TrimSpace(stop); stop != "" {
+				stops = append(stops, stop)
+			}
+		}
+		setStops = !sameStops(stops, originalStops)
+	} else if preview.StopFix != nil && preview.StopFix.NeedsFix {
+		stops = append([]string(nil), preview.StopFix.ProposedStops...)
+		setStops = true
+	}
+	templateChanged := plan.TemplateChanged
+	attachDraft := !plan.HasDraft && strings.TrimSpace(req.Draft) != ""
+	attachProjector := !plan.HasProjector && strings.TrimSpace(req.Projector) != ""
+	tuneEnabled := req.TuneDraft == nil || *req.TuneDraft
+	willHaveDraft := plan.HasDraft || attachDraft
+	doTune := tuneEnabled && willHaveDraft
+	rebuild := setStops || templateChanged || attachDraft || attachProjector
+
+	if !rebuild && !doTune {
+		return nil, errors.New("auto repair found nothing to change")
+	}
+
+	var projectorHex, draftHex string
+	if attachProjector {
+		emitProgress(emit, "downloading_projector", 0, 0, 0)
+		projectorHex, err = s.downloadProjector(ctx, strings.TrimSpace(req.Projector), func(done, total int64) {
+			emitProgress(emit, "downloading_projector", done, total, percentOf(done, total))
+		})
+		if err != nil {
+			return nil, fmt.Errorf("download vision projector: %w", err)
+		}
+	}
+	if attachDraft {
+		emitProgress(emit, "downloading_draft", 0, 0, 0)
+		draftHex, err = s.downloadDraft(ctx, strings.TrimSpace(req.Draft), func(done, total int64) {
+			emitProgress(emit, "downloading_draft", done, total, percentOf(done, total))
+		})
+		if err != nil {
+			return nil, fmt.Errorf("download draft model: %w", err)
+		}
+	}
+
+	snapshot := ""
+	if rebuild {
+		snapshot = autoRepairSnapshotTag(model)
+		_ = s.ollama.Delete(ctx, snapshot)
+		if err := s.ollama.Copy(ctx, model, snapshot); err != nil {
+			return nil, fmt.Errorf("snapshot %s before rebuilding: %w", model, err)
+		}
+		defer func() {
+			_ = s.ollama.Delete(context.WithoutCancel(ctx), snapshot)
+		}()
+	}
+
+	backup, err := s.writeStopFixBackup(model, show.Modelfile)
+	if err != nil {
+		return nil, err
+	}
+
+	warnings := append([]string(nil), preview.Warnings...)
+	if rebuild {
+		createReq, err := s.buildAutoRepairCreateRequest(model, snapshot, show, plan, req, stops, setStops, attachDraft, draftHex, attachProjector, projectorHex)
+		if err != nil {
+			return nil, err
+		}
+		if attachProjector && createReq.Template == "{{ .Prompt }}" && strings.Contains(autoRepairTemplateText(show), "{%") {
+			warnings = append(warnings, "The original Jinja template could not be re-parsed for the projector rebuild; a minimal prompt template was used.")
+		}
+		emitProgress(emit, "creating_model", 0, 0, 0)
+		_ = s.ollama.Unload(ctx, model)
+		if err := s.ollama.Create(ctx, createReq); err != nil {
+			return nil, fmt.Errorf("rebuild %s: %w (previous Modelfile saved to %s)", model, err, backup)
+		}
+		for i := 0; i < 10; i++ {
+			if refreshed, err := s.ollama.Show(ctx, model); err == nil && refreshed != nil {
+				_, gotStops := parseShowParameters(refreshed.Parameters)
+				if !setStops || sameStops(gotStops, stops) {
+					break
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(150 * time.Millisecond):
+			}
+		}
+	}
+
+	// Verification probe after the rebuild (or before tuning an unchanged model).
+	verify, verifyErr := s.probeStops(ctx, model, normalizeStopFixPrompt(req.Prompt), nil, false)
+	if verifyErr != nil || verify.Empty {
+		if snapshot != "" {
+			restoreErr := s.restoreAutoRepair(ctx, model, snapshot)
+			reason := "the rebuilt model did not answer"
+			if verifyErr != nil {
+				reason = fmt.Sprintf("verification probe failed: %v", verifyErr)
+			}
+			if restoreErr != nil {
+				return nil, fmt.Errorf("%s; restoring the previous model also failed: %v (previous Modelfile saved to %s)", reason, restoreErr, backup)
+			}
+			return nil, fmt.Errorf("%s; the previous model was restored (Modelfile copy saved to %s)", reason, backup)
+		}
+		return nil, errors.New("the model did not answer after auto repair")
+	}
+
+	result := &autoRepairResult{
+		Model:             model,
+		Replaced:          rebuild,
+		BackupPath:        backup,
+		Stops:             append([]string(nil), stops...),
+		StopFixed:         setStops,
+		TemplateChanged:   templateChanged,
+		DraftAttached:     attachDraft,
+		ProjectorAttached: attachProjector,
+		Verify:            verify,
+		Warnings:          warnings,
+	}
+
+	// Benchmark draft_num_predict and persist the winner.
+	if doTune {
+		candidates := append([]int(nil), autoRepairTuneCandidates...)
+		if plan.CurrentDraftPredict > 0 && !slices.Contains(candidates, plan.CurrentDraftPredict) && plan.CurrentDraftPredict != 4 {
+			candidates = append(candidates, plan.CurrentDraftPredict)
+		}
+		bestVal := -1
+		bestTPS := 0.0
+		tuneResults := make([]autoRepairDraftTune, 0, len(candidates))
+		for _, candidate := range candidates {
+			emitProgress(emit, "tuning_draft", int64(candidate), int64(len(candidates)), 0)
+			tps, evalCount, tuneErr := s.benchDraftNumPredict(ctx, model, candidate)
+			entry := autoRepairDraftTune{DraftNumPredict: candidate, TokensPerSecond: tps, EvalCount: evalCount}
+			if tuneErr != nil {
+				entry.Error = tuneErr.Error()
+			} else if bestVal < 0 || tps > bestTPS {
+				bestVal = candidate
+				bestTPS = tps
+			}
+			tuneResults = append(tuneResults, entry)
+		}
+		result.DraftTuning = tuneResults
+		if bestVal >= 0 {
+			result.DraftNumPredict = bestVal
+			if err := s.persistDraftNumPredict(ctx, model, bestVal); err != nil {
+				warnings = append(warnings, "Could not persist draft_num_predict="+fmt.Sprint(bestVal)+": "+err.Error())
+			}
+		} else {
+			warnings = append(warnings, "Draft tuning returned no valid timing; the current draft_num_predict was kept.")
+		}
+		result.Warnings = warnings
+	}
+
+	finalShow, err := s.ollama.Show(ctx, model)
+	if err == nil && finalShow != nil {
+		finalCaps := withoutProjectorCaps(append([]string(nil), finalShow.Capabilities...), len(finalShow.ProjectorInfo) > 0, finalShow.Details.Format)
+		result.Capabilities = finalCaps
+		result.AddedCapabilities = diffCapabilities(finalCaps, plan.CurrentCapabilities)
+		for _, want := range plan.MissingCapabilities {
+			if !hasCapability(finalCaps, want) {
+				warnings = append(warnings, fmt.Sprintf("Ollama did not report the %s capability after the rebuild. Check the model metadata or pick a different template.", want))
+			}
+		}
+		if n, ok := autoRepairParseDraftNumPredict(finalShow); ok {
+			result.DraftNumPredict = n
+		}
+		if result.DraftNumPredict == 0 && !plan.HasDraft && !attachDraft {
+			result.DraftNumPredict = 0
+		}
+	}
+	result.Warnings = warnings
+	updatedStop := preview.StopFix
+	if updatedStop != nil {
+		_ = updatedStop
+	}
+	result.Steps = plan.Steps
+	return result, nil
+}
+
+func diffCapabilities(after, before []string) []string {
+	var out []string
+	for _, c := range after {
+		if !hasCapability(before, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (s *Server) restoreAutoRepair(ctx context.Context, model, snapshot string) error {
+	_ = s.ollama.Unload(ctx, model)
+	return s.ollama.Create(ctx, ollama.CreateRequest{
+		Model:  model,
+		From:   snapshot,
+		Stream: false,
+	})
+}
+
+func (s *Server) persistDraftNumPredict(ctx context.Context, model string, value int) error {
+	show, err := s.ollama.Show(ctx, model)
+	if err != nil {
+		return err
+	}
+	if show == nil {
+		return errors.New("model disappeared before persisting draft setting")
+	}
+	tuneSnapshot := autoRepairTuneSnapshotTag(model)
+	_ = s.ollama.Delete(ctx, tuneSnapshot)
+	if err := s.ollama.Copy(ctx, model, tuneSnapshot); err != nil {
+		return err
+	}
+	defer func() {
+		_ = s.ollama.Delete(context.WithoutCancel(ctx), tuneSnapshot)
+	}()
+	_, stops := parseShowParameters(show.Parameters)
+	params := s.autoRepairParams(show, stops, false, &value)
+	req := ollama.CreateRequest{
+		Model:      model,
+		From:       tuneSnapshot,
+		Parameters: params,
+		Stream:     false,
+	}
+	_ = s.ollama.Unload(ctx, model)
+	if err := s.ollama.Create(ctx, req); err != nil {
+		if restoreErr := s.restoreAutoRepair(ctx, model, tuneSnapshot); restoreErr != nil {
+			return fmt.Errorf("persist draft_num_predict: %w; restore also failed: %v", err, restoreErr)
+		}
+		return fmt.Errorf("persist draft_num_predict: %w", err)
+	}
+	return nil
+}
+
+func (s *Server) buildAutoRepairCreateRequest(model, snapshot string, show *ollama.ShowResponse, plan *autoRepairPlan, req autoRepairRequest, stops []string, setStops, attachDraft bool, draftHex string, attachProjector bool, projectorHex string) (ollama.CreateRequest, error) {
+	blobs := extractBlobs(show.Modelfile)
+	if len(blobs) == 0 {
+		return ollama.CreateRequest{}, errors.New("model has no GGUF blob to rebuild from")
+	}
+	existingDraft := repairExistingDraftDigest(show.Modelfile)
+
+	createReq := ollama.CreateRequest{
+		Model:  model,
+		Stream: false,
+	}
+	if attachProjector {
+		if len(blobs) != 1 {
+			return ollama.CreateRequest{}, errors.New("cannot attach a vision projector: the model has multiple GGUF blobs, so rebuilding from files would drop one")
+		}
+		mainDigest := blobDigest(blobs[0])
+		if mainDigest == "" {
+			return ollama.CreateRequest{}, errors.New("cannot attach a vision projector: the model blob digest is not recognizable")
+		}
+		createReq.From = ""
+		createReq.Files = map[string]string{
+			"model.gguf":  mainDigest,
+			"mmproj.gguf": "sha256:" + projectorHex,
+		}
+		if attachDraft {
+			createReq.DraftFiles = map[string]string{"draft.gguf": "sha256:" + draftHex}
+		} else if existingDraft != "" {
+			createReq.DraftFiles = map[string]string{"draft.gguf": existingDraft}
+		}
+		template := plan.PlannedTemplate
+		if !plan.TemplateChanged {
+			template = firstNonEmpty(show.Template, extractTripleQuotedDirectiveOrEmpty(show.Modelfile, "TEMPLATE"), extractLineDirective(show.Modelfile, "TEMPLATE"))
+			template = sanitizeOllamaTemplate(template)
+		}
+		system := strings.TrimSpace(firstNonEmpty(show.System, extractModelfileSystem(show.Modelfile)))
+		if system != "" {
+			system = sanitizeOllamaTemplate(system)
+		}
+		createReq.System = system
+		createReq.Template = template
+		createReq.Renderer = plan.Renderer
+		createReq.Parser = plan.Parser
+		params := s.autoRepairParams(show, stops, true, nil)
+		createReq.Parameters = params
+		return createReq, nil
+	}
+
+	createReq.From = snapshot
+	if attachDraft {
+		createReq.DraftFiles = map[string]string{"draft.gguf": "sha256:" + draftHex}
+	}
+	// autoRepairParams keeps the inherited stop list unless the repair
+	// explicitly changes it.
+	createReq.Parameters = s.autoRepairParams(show, stops, setStops, nil)
+	if plan.TemplateChanged {
+		createReq.Template = plan.PlannedTemplate
+		if plan.Renderer != "" {
+			createReq.Renderer = plan.Renderer
+		}
+		if plan.Parser != "" {
+			createReq.Parser = plan.Parser
+		}
+	}
+	return createReq, nil
+}
+
+func extractTripleQuotedDirectiveOrEmpty(modelfile, directive string) string {
+	v, _ := extractTripleQuotedDirective(modelfile, directive)
+	return v
+}
+
+func emitProgress(emit func(event string, payload any), stage string, completed, total int64, percent float64) {
+	if emit == nil {
+		return
+	}
+	emit("progress", map[string]any{
+		"stage":     stage,
+		"completed": completed,
+		"total":     total,
+		"percent":   percent,
+	})
+}
+
+func percentOf(done, total int64) float64 {
+	if total <= 0 {
+		return 0
+	}
+	return float64(done) / float64(total) * 100
+}
+
+// ---------------------------------------------------------------------------
+// HTTP handlers
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleAutoRepairPreview(w http.ResponseWriter, r *http.Request) {
+	var body autoRepairRequest
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid body: %w", err))
+		return
+	}
+	preview, _, _, err := s.buildAutoRepairPreview(r.Context(), body.Model, body.Prompt)
+	if err != nil {
+		writeStopFixError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
+func (s *Server) handleAutoRepairApply(w http.ResponseWriter, r *http.Request) {
+	var body autoRepairRequest
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid body: %w", err))
+		return
+	}
+	if !body.Confirm {
+		writeError(w, http.StatusBadRequest, errors.New("confirmation is required before rebuilding the model"))
+		return
+	}
+	isStream := strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+	var flusher http.Flusher
+	if isStream {
+		if f, ok := w.(http.Flusher); ok {
+			flusher = f
+		} else {
+			isStream = false
+		}
+	}
+	var emit func(event string, payload any)
+	if isStream {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+		emit = func(event string, payload any) {
+			buf, _ := json.Marshal(payload)
+			if event != "" {
+				fmt.Fprintf(w, "event: %s\n", event)
+			}
+			fmt.Fprintf(w, "data: %s\n\n", buf)
+			flusher.Flush()
+		}
+	}
+	result, err := s.applyAutoRepair(r.Context(), body, emit)
+	if err != nil {
+		if isStream {
+			emit("error", map[string]any{"error": err.Error()})
+			return
+		}
+		writeStopFixError(w, err)
+		return
+	}
+	if isStream {
+		emit("done", result)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}

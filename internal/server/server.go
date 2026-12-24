@@ -301,6 +301,8 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /api/model-repair/apply", s.requireAuth(s.handleRepairApply))
 	mux.Handle("POST /api/model-stop-fix/preview", s.requireAuth(s.handleStopFixPreview))
 	mux.Handle("POST /api/model-stop-fix/apply", s.requireAuth(s.handleStopFixApply))
+	mux.Handle("POST /api/model-auto-repair/preview", s.requireAuth(s.handleAutoRepairPreview))
+	mux.Handle("POST /api/model-auto-repair/apply", s.requireAuth(s.handleAutoRepairApply))
 	mux.Handle("GET /api/models/{name...}", s.requireAuth(s.handleShowModel))
 	mux.Handle("POST /api/models/unload", s.requireAuth(s.handleUnloadModel))
 	mux.Handle("POST /api/models/archive", s.requireAuth(s.handleArchiveModel))

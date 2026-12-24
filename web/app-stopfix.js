@@ -1,6 +1,8 @@
-// Stop-token auto-fix: detects the stop sequences that make an imported model
-// answer with an empty reply and rebuilds the model in place with the ones that
-// do not cut the answer. Backed by /api/model-stop-fix/*.
+// Auto repair: probes a model once, fixes broken stop tokens and missing
+// thinking/tools template tags in place, and optionally downloads a draft
+// model (then benchmarks draft_num_predict) or a vision projector.
+// Backed by /api/model-auto-repair/* (the old /api/model-stop-fix/* routes
+// remain available as a stop-only fallback).
 
 let stopFixState = null;
 
@@ -11,16 +13,12 @@ function stopFixVerdictClass(verdict) {
   return "pill-bad";
 }
 
-function stopFixDiagnosisClass(diagnosis) {
-  if (diagnosis === "stops") return "pill-warn";
-  if (diagnosis === "ok") return "pill-good";
-  if (diagnosis === "unsupported") return "pill-muted";
-  return "pill-bad";
-}
-
-function stopFixDiagnosisLabel(diagnosis) {
-  const key = `stopfix.diagnosis.${diagnosis}`;
-  return t(key) || diagnosis;
+function autoRepairStatusClass(status) {
+  if (status === "ok") return "pill-good";
+  if (status === "fix") return "pill-warn";
+  if (status === "available") return "pill-info";
+  if (status === "missing") return "pill-warn";
+  return "pill-muted";
 }
 
 function probePreview(probe) {
@@ -33,66 +31,155 @@ function probePreview(probe) {
   return `<pre class="stopfix-reply">${escapeHtml(capped)}</pre>`;
 }
 
-function renderStopFixShell(model) {
-  return `<div class="repair-card stopfix-card">
+function formatCompanionSize(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = n;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i += 1;
+  }
+  return `${value >= 100 || i === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[i]}`;
+}
+
+function renderAutoRepairShell(model) {
+  return `<div class="repair-card stopfix-card autorepair-card">
     <div class="stopfix-model mono">${escapeHtml(model)}</div>
     <div id="stopfix-status" class="muted stopfix-status">
-      <span class="stopfix-spinner" aria-hidden="true"></span>${escapeHtml(t("stopfix.running"))}
+      <span class="stopfix-spinner" aria-hidden="true"></span>${escapeHtml(t("autorepair.running"))}
     </div>
     <div id="stopfix-result"></div>
   </div>`;
 }
 
-function renderStopFixPreview(preview) {
+function renderCompanionSelect(id, companions, noneLabel) {
+  const options = [`<option value="">${escapeHtml(noneLabel)}</option>`];
+  for (const item of companions || []) {
+    const size = formatCompanionSize(item.size);
+    const suggested = item.suggested ? ` · ${t("autorepair.suggested")}` : "";
+    const label = `${item.filename}${size ? ` (${size})` : ""}${suggested}`;
+    options.push(`<option value="${escapeHtml(item.ref)}">${escapeHtml(label)}</option>`);
+  }
+  return `<select id="${id}" class="autorepair-select">${options.join("")}</select>`;
+}
+
+function renderAutoRepairPreview(preview) {
   const host = $("stopfix-result");
   if (!host) return;
   const status = $("stopfix-status");
   if (status) status.textContent = "";
 
+  const stopFix = preview.stop_fix || null;
   const notes = (preview.notes || []).map((n) => `<p class="stopfix-note">${escapeHtml(n)}</p>`).join("");
   const warnings = (preview.warnings || []).map((w) => `<p class="stopfix-warning">⚠️ ${escapeHtml(w)}</p>`).join("");
 
-  const probeBlock = `<div class="stopfix-probes">
-    <div class="stopfix-probe">
-      <div class="stopfix-probe-title">${escapeHtml(t("stopfix.probe_current"))}</div>
-      ${probePreview(preview.current_probe)}
-    </div>
-    <div class="stopfix-probe">
-      <div class="stopfix-probe-title">${escapeHtml(t("stopfix.probe_nostop"))}</div>
-      ${probePreview(preview.no_stop_probe)}
-    </div>
-  </div>`;
+  const steps = (preview.steps || []).map((step) => {
+    const label = t(`autorepair.step.${step.id}`) || step.id;
+    const statusLabel = t(`autorepair.status.${step.status}`) || step.status;
+    return `<div class="autorepair-step">
+      <span class="pill stopfix-verdict ${autoRepairStatusClass(step.status)}">${escapeHtml(statusLabel)}</span>
+      <div class="autorepair-step-body">
+        <strong>${escapeHtml(label)}</strong>
+        ${step.detail ? `<span class="muted">${escapeHtml(step.detail)}</span>` : ""}
+      </div>
+    </div>`;
+  }).join("");
 
-  const rows = (preview.candidates || []).map((c) => `<tr>
-      <td class="mono stopfix-stop">${escapeHtml(c.stop)}</td>
-      <td>${escapeHtml(t(`stopfix.source.${c.source}`) || c.source)}</td>
-      <td><span class="pill stopfix-verdict ${stopFixVerdictClass(c.verdict)}">${escapeHtml(t(`stopfix.verdict.${c.verdict}`) || c.verdict)}</span></td>
-      <td class="muted">${escapeHtml(c.evidence)}</td>
-    </tr>`).join("");
-  const table = rows
-    ? `<table class="stopfix-table">
-        <thead><tr>
-          <th>${escapeHtml(t("stopfix.col_stop"))}</th>
-          <th>${escapeHtml(t("stopfix.col_source"))}</th>
-          <th>${escapeHtml(t("stopfix.col_verdict"))}</th>
-          <th>${escapeHtml(t("stopfix.col_evidence"))}</th>
-        </tr></thead>
-        <tbody>${rows}</tbody>
-      </table>`
-    : "";
+  let stopBlock = "";
+  if (stopFix) {
+    const probeBlock = `<div class="stopfix-probes">
+      <div class="stopfix-probe">
+        <div class="stopfix-probe-title">${escapeHtml(t("stopfix.probe_current"))}</div>
+        ${probePreview(stopFix.current_probe)}
+      </div>
+      <div class="stopfix-probe">
+        <div class="stopfix-probe-title">${escapeHtml(t("stopfix.probe_nostop"))}</div>
+        ${probePreview(stopFix.no_stop_probe)}
+      </div>
+    </div>`;
 
-  const stopsValue = escapeHtml((preview.proposed_stops || []).join("\n"));
-  const stopsBlock = preview.supported
-    ? `<label class="stopfix-stops-label">
-        <span>${escapeHtml(t("stopfix.stops_label"))}</span>
-        <textarea id="stopfix-stops" class="repair-stops stopfix-stops" spellcheck="false" placeholder="${escapeHtml(t("stopfix.stops_placeholder"))}">${stopsValue}</textarea>
-      </label>`
-    : "";
+    const rows = (stopFix.candidates || []).map((c) => `<tr>
+        <td class="mono stopfix-stop">${escapeHtml(c.stop)}</td>
+        <td>${escapeHtml(t(`stopfix.source.${c.source}`) || c.source)}</td>
+        <td><span class="pill stopfix-verdict ${stopFixVerdictClass(c.verdict)}">${escapeHtml(t(`stopfix.verdict.${c.verdict}`) || c.verdict)}</span></td>
+        <td class="muted">${escapeHtml(c.evidence)}</td>
+      </tr>`).join("");
+    const table = rows
+      ? `<table class="stopfix-table">
+          <thead><tr>
+            <th>${escapeHtml(t("stopfix.col_stop"))}</th>
+            <th>${escapeHtml(t("stopfix.col_source"))}</th>
+            <th>${escapeHtml(t("stopfix.col_verdict"))}</th>
+            <th>${escapeHtml(t("stopfix.col_evidence"))}</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`
+      : "";
 
-  const diff = [
-    ...(preview.removed_stops || []).map((s) => `<span class="pill stopfix-removed" title="${escapeHtml(t("stopfix.removed"))}">− ${escapeHtml(s)}</span>`),
-    ...(preview.added_stops || []).map((s) => `<span class="pill stopfix-added" title="${escapeHtml(t("stopfix.added"))}">+ ${escapeHtml(s)}</span>`),
-  ].join("");
+    const stopsValue = escapeHtml((stopFix.proposed_stops || []).join("\n"));
+    const stopsField = stopFix.supported
+      ? `<label class="stopfix-stops-label">
+          <span>${escapeHtml(t("stopfix.stops_label"))}</span>
+          <textarea id="stopfix-stops" class="repair-stops stopfix-stops" spellcheck="false" placeholder="${escapeHtml(t("stopfix.stops_placeholder"))}">${stopsValue}</textarea>
+        </label>`
+      : "";
+
+    const diff = [
+      ...(stopFix.removed_stops || []).map((s) => `<span class="pill stopfix-removed" title="${escapeHtml(t("stopfix.removed"))}">− ${escapeHtml(s)}</span>`),
+      ...(stopFix.added_stops || []).map((s) => `<span class="pill stopfix-added" title="${escapeHtml(t("stopfix.added"))}">+ ${escapeHtml(s)}</span>`),
+    ].join("");
+
+    stopBlock = `
+      <div class="autorepair-section">
+        <h4>${escapeHtml(t("autorepair.section_stops"))}</h4>
+        <div class="stopfix-head">
+          <span class="pill stopfix-badge ${stopFixVerdictClass(stopFix.diagnosis === "ok" ? "safe" : stopFix.diagnosis === "stops" ? "cuts" : "inactive")}">${escapeHtml(t(`stopfix.diagnosis.${stopFix.diagnosis}`) || stopFix.diagnosis)}</span>
+          ${diff ? `<div class="stopfix-diff">${diff}</div>` : ""}
+        </div>
+        ${probeBlock}
+        ${table}
+        ${stopsField}
+      </div>`;
+  }
+
+  const canAttachDraft = !preview.has_draft && (preview.draft_companions || []).length > 0;
+  const canAttachProjector = !preview.has_projector && (preview.projector_companions || []).length > 0;
+  const manualNeeded = !preview.has_draft || !preview.has_projector;
+
+  const companions = (!preview.has_draft || !preview.has_projector)
+    ? `<div class="autorepair-section autorepair-companions">
+        <h4>${escapeHtml(t("autorepair.section_companions"))}</h4>
+        ${!preview.has_draft ? `<label class="autorepair-field">
+            <span>${escapeHtml(t("autorepair.draft_label"))}</span>
+            ${canAttachDraft
+              ? renderCompanionSelect("autorepair-draft-select", preview.draft_companions, t("autorepair.draft_none"))
+              : `<span class="muted">${escapeHtml(t("autorepair.draft_none_found"))}</span>`}
+            <input id="autorepair-draft-manual" class="repair-input" type="text" placeholder="${escapeHtml(t("repair.draft_placeholder"))}">
+            <span class="muted autorepair-hint">${escapeHtml(t("repair.draft_warning"))}</span>
+          </label>` : ""}
+        ${!preview.has_projector ? `<label class="autorepair-field">
+            <span>${escapeHtml(t("autorepair.vision_label"))}</span>
+            ${canAttachProjector
+              ? renderCompanionSelect("autorepair-projector-select", preview.projector_companions, t("autorepair.vision_none"))
+              : `<span class="muted">${escapeHtml(t("autorepair.vision_none_found"))}</span>`}
+            <input id="autorepair-projector-manual" class="repair-input" type="text" placeholder="${escapeHtml(t("repair.projector_placeholder"))}">
+          </label>` : ""}
+        ${manualNeeded ? `<label class="autorepair-check">
+            <input id="autorepair-tune-toggle" type="checkbox" checked>
+            <span>${escapeHtml(t("autorepair.tune_label"))}</span>
+          </label>` : `<label class="autorepair-check">
+            <input id="autorepair-tune-toggle" type="checkbox" checked>
+            <span>${escapeHtml(t("autorepair.tune_label"))}</span>
+          </label>`}
+      </div>`
+    : `<div class="autorepair-section autorepair-companions">
+        <label class="autorepair-check">
+          <input id="autorepair-tune-toggle" type="checkbox" checked>
+          <span>${escapeHtml(t("autorepair.tune_label"))}</span>
+        </label>
+      </div>`;
 
   const modelfile = preview.modelfile
     ? `<details class="stopfix-details">
@@ -101,58 +188,195 @@ function renderStopFixPreview(preview) {
       </details>`
     : "";
 
-  const canApply = !!preview.needs_fix && !!preview.supported;
-  const applyLabel = preview.needs_fix ? t("stopfix.apply") : t("stopfix.nothing_to_fix");
+  const badgeTone = preview.needs_fix ? "pill-warn" : preview.supported ? "pill-good" : "pill-muted";
+  const badgeText = preview.needs_fix
+    ? t("autorepair.badge_repairable")
+    : preview.supported ? t("autorepair.badge_ok") : t("autorepair.badge_unsupported");
 
   host.innerHTML = `
     <div class="stopfix-head">
-      <span class="pill stopfix-badge ${stopFixDiagnosisClass(preview.diagnosis)}">${escapeHtml(stopFixDiagnosisLabel(preview.diagnosis))}</span>
-      ${diff ? `<div class="stopfix-diff">${diff}</div>` : ""}
+      <span class="pill stopfix-badge ${badgeTone}">${escapeHtml(badgeText)}</span>
+      ${(preview.missing_capabilities || []).length
+        ? `<div class="stopfix-diff">${preview.missing_capabilities.map((c) => `<span class="pill stopfix-added">+ ${escapeHtml(c)}</span>`).join("")}</div>`
+        : ""}
     </div>
     ${notes}
     ${warnings}
-    ${probeBlock}
-    ${table}
-    ${stopsBlock}
+    <div class="autorepair-steps">${steps}</div>
+    ${companions}
+    ${stopBlock}
     ${modelfile}
     <div class="repair-actions stopfix-actions">
-      <button type="button" class="primary" id="stopfix-apply-btn"${canApply ? "" : " disabled"}>${escapeHtml(applyLabel)}</button>
+      <button type="button" class="primary" id="stopfix-apply-btn" disabled>${escapeHtml(t("autorepair.apply"))}</button>
       <button type="button" class="ghost" id="stopfix-retry-btn" hidden>${escapeHtml(t("stopfix.retry"))}</button>
     </div>
     <div id="stopfix-apply-result" class="stopfix-apply-result"></div>`;
 
   $("stopfix-apply-btn")?.addEventListener("click", applyStopFix);
   $("stopfix-retry-btn")?.addEventListener("click", retryStopFixChat);
+  ["autorepair-draft-select", "autorepair-projector-select", "autorepair-draft-manual", "autorepair-projector-manual", "autorepair-tune-toggle"].forEach((id) => {
+    $(id)?.addEventListener("change", updateAutoRepairApplyState);
+    $(id)?.addEventListener("input", updateAutoRepairApplyState);
+  });
+  updateAutoRepairApplyState();
+}
+
+function selectedAutoRepairValue(selectId, manualId) {
+  const selected = String($(selectId)?.value || "").trim();
+  if (selected) return selected;
+  return String($(manualId)?.value || "").trim();
+}
+
+function updateAutoRepairApplyState() {
+  const preview = stopFixState?.preview;
+  const btn = $("stopfix-apply-btn");
+  if (!preview || !btn) return;
+  const draftRef = !preview.has_draft ? selectedAutoRepairValue("autorepair-draft-select", "autorepair-draft-manual") : "";
+  const projectorRef = !preview.has_projector ? selectedAutoRepairValue("autorepair-projector-select", "autorepair-projector-manual") : "";
+  const tune = !!$("autorepair-tune-toggle")?.checked;
+  const canApply = !!preview.supported && (
+    !!preview.needs_fix
+    || (!!draftRef && !preview.has_draft)
+    || (!!projectorRef && !preview.has_projector)
+    || (!!preview.has_draft && tune)
+  );
+  btn.disabled = !canApply;
+  btn.textContent = canApply ? t("autorepair.apply") : t("autorepair.nothing_to_do");
 }
 
 async function runStopFixPreview() {
   if (!stopFixState) return;
   const status = $("stopfix-status");
   try {
-    const preview = await api("/api/model-stop-fix/preview", {
+    const preview = await api("/api/model-auto-repair/preview", {
       method: "POST",
       body: { model: stopFixState.model, prompt: stopFixState.prompt || "" },
     });
     if (!stopFixState) return;
     stopFixState.preview = preview;
-    renderStopFixPreview(preview);
+    renderAutoRepairPreview(preview);
   } catch (err) {
     if (status) status.textContent = t("state.error_prefix") + (err.message || String(err));
   }
 }
 
+async function streamAutoRepairApply(body, onEvent) {
+  const res = await fetch("/api/model-auto-repair/apply", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    let message = text;
+    try {
+      const parsed = JSON.parse(text);
+      message = parsed.error || text;
+    } catch { /* keep text */ }
+    throw new Error(message || `HTTP ${res.status}`);
+  }
+  if (!res.body) throw new Error("streaming response unavailable");
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buffer.indexOf("\n\n")) >= 0) {
+      const block = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      let event = "message";
+      let data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (!data) continue;
+      let payload;
+      try { payload = JSON.parse(data); } catch { continue; }
+      onEvent(event, payload);
+      if (event === "error") throw new Error(payload?.error || "auto repair failed");
+    }
+  }
+}
+
+function renderAutoRepairResult(res) {
+  const parts = [`<p class="stopfix-ok">✅ ${escapeHtml(t("autorepair.applied", { name: res.model }))}</p>`];
+  if (res.stop_fixed) parts.push(`<p class="muted">• ${escapeHtml(t("autorepair.applied_stop"))}</p>`);
+  if (res.template_changed) parts.push(`<p class="muted">• ${escapeHtml(t("autorepair.applied_template"))}</p>`);
+  if ((res.added_capabilities || []).length) {
+    parts.push(`<p class="muted">• ${escapeHtml(t("autorepair.applied_caps", { caps: res.added_capabilities.join(", ") }))}</p>`);
+  }
+  if (res.draft_attached) parts.push(`<p class="muted">• ${escapeHtml(t("autorepair.applied_draft"))}</p>`);
+  if (res.projector_attached) parts.push(`<p class="muted">• ${escapeHtml(t("autorepair.applied_projector"))}</p>`);
+
+  if ((res.draft_tuning || []).length) {
+    const best = Number(res.draft_num_predict || 0);
+    const rows = res.draft_tuning.map((row) => {
+      const isBest = Number(row.draft_num_predict) === best && !row.error;
+      return `<tr${isBest ? ` class="autorepair-best"` : ""}>
+        <td class="mono">${escapeHtml(String(row.draft_num_predict))}</td>
+        <td>${row.error ? "—" : escapeHtml(Number(row.tokens_per_second || 0).toFixed(2))}</td>
+        <td>${row.error ? "—" : escapeHtml(String(row.eval_count || 0))}</td>
+        <td class="muted">${escapeHtml(row.error || (isBest ? t("autorepair.tuning_best_row") : ""))}</td>
+      </tr>`;
+    }).join("");
+    parts.push(`<div class="autorepair-section">
+      <h4>${escapeHtml(t("autorepair.tuning_title"))}</h4>
+      <table class="stopfix-table">
+        <thead><tr>
+          <th>${escapeHtml(t("autorepair.tuning_col_value"))}</th>
+          <th>${escapeHtml(t("autorepair.tuning_col_tps"))}</th>
+          <th>${escapeHtml(t("autorepair.tuning_col_tokens"))}</th>
+          <th>${escapeHtml(t("autorepair.tuning_col_note"))}</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <p class="muted">${escapeHtml(t("autorepair.tuning_saved", { value: best }))}</p>
+    </div>`);
+  }
+
+  if ((res.warnings || []).length) {
+    parts.push(res.warnings.map((w) => `<p class="stopfix-warning">⚠️ ${escapeHtml(w)}</p>`).join(""));
+  }
+  if (res.verify) {
+    parts.push(`<div class="stopfix-probe">
+      <div class="stopfix-probe-title">${escapeHtml(t("autorepair.verify_title"))}</div>
+      ${probePreview(res.verify)}
+    </div>`);
+  }
+  if (res.backup_path) {
+    parts.push(`<p class="muted stopfix-backup">${escapeHtml(t("stopfix.backup", { path: res.backup_path }))}</p>`);
+  }
+  return parts.join("");
+}
+
 async function applyStopFix() {
   if (!stopFixState || stopFixState.applying) return;
   const model = stopFixState.model;
+  const preview = stopFixState.preview || {};
   const input = $("stopfix-stops");
-  const stops = input
-    ? input.value.split("\n").map((s) => s.trim()).filter((s) => s.length > 0)
-    : (stopFixState.preview?.proposed_stops || []);
+  let stops;
+  if (input) {
+    stops = input.value.split("\n").map((s) => s.trim()).filter((s) => s.length > 0);
+  } else if (preview.stop_fix?.supported) {
+    stops = preview.stop_fix.proposed_stops || [];
+  }
+  const draft = !preview.has_draft
+    ? selectedAutoRepairValue("autorepair-draft-select", "autorepair-draft-manual")
+    : "";
+  const projector = !preview.has_projector
+    ? selectedAutoRepairValue("autorepair-projector-select", "autorepair-projector-manual")
+    : "";
+  const tuneToggle = $("autorepair-tune-toggle");
+  const tuneDraft = tuneToggle ? !!tuneToggle.checked : true;
 
   const { ok } = await askConfirm({
-    title: t("stopfix.apply"),
-    text: t("stopfix.confirm", { name: model }),
-    okText: t("stopfix.apply"),
+    title: t("autorepair.apply"),
+    text: t("autorepair.confirm", { name: model }),
+    okText: t("autorepair.apply"),
     okClass: "primary",
     mono: model,
   });
@@ -160,32 +384,51 @@ async function applyStopFix() {
 
   const btn = $("stopfix-apply-btn");
   const resultHost = $("stopfix-apply-result");
+  const statusHost = $("stopfix-status");
   stopFixState.applying = true;
   if (btn) {
     btn.disabled = true;
-    btn.textContent = t("stopfix.applying");
+    btn.textContent = t("autorepair.applying");
   }
+  const setStage = (text) => {
+    if (!statusHost) return;
+    statusHost.innerHTML = `<span class="stopfix-spinner" aria-hidden="true"></span>${escapeHtml(text)}`;
+  };
+  setStage(t("autorepair.applying"));
   try {
-    const res = await api("/api/model-stop-fix/apply", {
-      method: "POST",
-      body: { model, prompt: stopFixState.prompt || "", stops, confirm: true },
+    const body = {
+      model,
+      prompt: stopFixState.prompt || "",
+      draft: draft || undefined,
+      projector: projector || undefined,
+      attach_draft: !!draft,
+      attach_projector: !!projector,
+      tune_draft: tuneDraft,
+      confirm: true,
+    };
+    if (stops !== undefined) body.stops = stops;
+    let result = null;
+    await streamAutoRepairApply(body, (event, payload) => {
+      if (event === "progress") {
+        const stageKey = `autorepair.stage.${payload.stage}`;
+        if (payload.stage === "tuning_draft") {
+          setStage(t("autorepair.tuning_testing", { value: payload.completed }));
+        } else {
+          setStage(t(stageKey) || payload.stage);
+        }
+      } else if (event === "done") {
+        result = payload;
+      }
     });
-    if (resultHost) {
-      const reply = res?.verify?.content || "";
-      resultHost.innerHTML = `
-        <p class="stopfix-ok">✅ ${escapeHtml(t("stopfix.applied", { name: model }))}</p>
-        <div class="stopfix-probe">
-          <div class="stopfix-probe-title">${escapeHtml(t("stopfix.probe_after"))}</div>
-          ${probePreview({ content: reply })}
-        </div>
-        ${res?.backup_path ? `<p class="muted stopfix-backup">${escapeHtml(t("stopfix.backup", { path: res.backup_path }))}</p>` : ""}`;
-    }
+    if (resultHost) resultHost.innerHTML = result ? renderAutoRepairResult(result) : "";
+    if (statusHost) statusHost.textContent = "";
     if (stopFixState.msgId) {
       const retry = $("stopfix-retry-btn");
       if (retry) retry.hidden = false;
     }
     if (typeof refreshModels === "function") await refreshModels().catch(() => {});
   } catch (err) {
+    if (statusHost) statusHost.textContent = "";
     if (resultHost) {
       resultHost.innerHTML = `<p class="stopfix-warning">⚠️ ${escapeHtml(t("state.error_prefix") + (err.message || String(err)))}</p>`;
     }
@@ -193,7 +436,7 @@ async function applyStopFix() {
     if (stopFixState) stopFixState.applying = false;
     if (btn) {
       btn.disabled = false;
-      btn.textContent = t("stopfix.apply");
+      updateAutoRepairApplyState();
     }
   }
 }
@@ -213,7 +456,7 @@ function openStopFixModal(model, prompt = "", msgId = "") {
   if (!name) return;
   stopFixState = { model: name, prompt: prompt || "", msgId: msgId || "", preview: null, applying: false };
   $("stopfix-modal-title").textContent = `${t("stopfix.title")} · ${name}`;
-  $("stopfix-modal-body").innerHTML = renderStopFixShell(name);
+  $("stopfix-modal-body").innerHTML = renderAutoRepairShell(name);
   modal.hidden = false;
   void runStopFixPreview();
 }

@@ -1644,6 +1644,8 @@ type modelDetail struct {
 	Details              ollama.ModelDetails  `json:"details"`
 	Capabilities         []string             `json:"capabilities,omitempty"`
 	Thinking             *ollama.ThinkingSpec `json:"thinking,omitempty"`
+	DraftAttached        bool                 `json:"draft_attached"`
+	DraftNumPredict      int                  `json:"draft_num_predict"`
 	ContextLength        int64                `json:"context_length,omitempty"`
 	Architecture         string               `json:"architecture,omitempty"`
 	ParameterCount       int64                `json:"parameter_count,omitempty"`
@@ -1761,6 +1763,15 @@ func (s *Server) handleShowModel(w http.ResponseWriter, r *http.Request) {
 		ModifiedAt:   show.ModifiedAt,
 		IsCustom:     isCustom,
 		BaseModel:    baseModel,
+	}
+	draftDigest := repairExistingDraftDigest(show.Modelfile)
+	detail.DraftAttached = draftDigest != ""
+	if detail.DraftAttached {
+		if n, ok := autoRepairParseDraftNumPredict(show); ok {
+			detail.DraftNumPredict = n
+		} else {
+			detail.DraftNumPredict = 4
+		}
 	}
 	if detail.System == "" {
 		// Older Ollama versions do not return a resolved system prompt in

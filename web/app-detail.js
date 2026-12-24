@@ -177,6 +177,12 @@ function renderDetail(d) {
   const lastUsedVal = (d.last_used_at || m.last_used_at)
     ? fmtDateTimeFull(d.last_used_at || m.last_used_at)
     : "—";
+  const draftAttached = !!(d.draft_attached ?? m.draft_attached);
+  const draftNum = Number(d.draft_num_predict ?? m.draft_num_predict ?? 4);
+  const draftVal = draftAttached
+    ? t("detail.draft_attached_value", { value: draftNum })
+    : t("detail.draft_none");
+
   const recordToksNum = Number(d.record_tokens_per_sec || m.record_tokens_per_sec) || 0;
   const recordCharsNum = Number(d.record_chars_per_sec || m.record_chars_per_sec) || 0;
   const recordToksVal = recordToksNum > 0
@@ -259,6 +265,7 @@ function renderDetail(d) {
       [t("detail.params"), d.details?.parameter_size || (d.parameter_count ? `${(d.parameter_count / 1e9).toFixed(2)}B` : "—"), false],
       [t("detail.quant"), d.details?.quantization_level || "—", false],
       [t("detail.format"), d.details?.format || "—", false],
+      [t("detail.draft"), draftVal, false],
       [t("detail.context"), fmtCtx(d.context_length), false],
       [t("detail.size"), fmtBytes(m.size), false],
       ...((Array.isArray(d.voices) && d.voices.length > 1) ? [

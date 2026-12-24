@@ -82,6 +82,9 @@ test("auto repair i18n keys exist in English and Spanish", () => {
     "autorepair.toast_applied",
     "autorepair.toast_applied_draft",
     "autorepair.toast_applied_tuned",
+    "detail.draft",
+    "detail.draft_none",
+    "detail.draft_attached_value",
     "autorepair.toast_tuning_breakdown",
   ];
   for (const key of keys) {
@@ -127,5 +130,9 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(stopfixSrc.includes("autorepair.toast_applied_draft"));
   assert.ok(stopfixSrc.includes("autorepair.toast_tuning_breakdown"));
   assert.ok(stopfixSrc.includes("autorepair.toast_applied_tuned"));
+  assert.ok(detailSrc.includes('t("detail.draft")'));
+  assert.ok(detailSrc.includes("detail.draft_attached_value"));
+  assert.ok(indexSrc.includes("/static/app-detail.js?v=20261224_10"));
+  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_10"));
   assert.ok(indexSrc.includes("/static/style.css?v=20261224_04"));
 });

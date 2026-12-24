@@ -346,6 +346,45 @@ func TestAutoRepairResultSerializesZeroDraftNumPredict(t *testing.T) {
 	}
 }
 
+func TestShowModelDetailReportsDraftAttachedAndNumPredict(t *testing.T) {
+	state := autoRepairTestState()
+	state.stops = nil
+	state.hasDraft = true
+	state.draftDigest = "draft999"
+	state.params["draft_num_predict"] = 4
+	fake := newAutoRepairFake(t, "qwen3:latest", state)
+	srv := newAutoRepairTestClient(t, fake)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/models/qwen3:latest", nil)
+	req.SetPathValue("name", "qwen3:latest")
+	rec := httptest.NewRecorder()
+	srv.handleShowModel(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var detail modelDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if !detail.DraftAttached || detail.DraftNumPredict != 4 {
+		t.Fatalf("draft fields = attached:%v predict:%d, want true/4", detail.DraftAttached, detail.DraftNumPredict)
+	}
+
+	// An attached draft without an explicit parameter uses Ollama's default of 4.
+	delete(state.params, "draft_num_predict")
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodGet, "/api/models/qwen3:latest", nil)
+	req2.SetPathValue("name", "qwen3:latest")
+	srv.handleShowModel(rec2, req2)
+	var detail2 modelDetail
+	if err := json.Unmarshal(rec2.Body.Bytes(), &detail2); err != nil {
+		t.Fatal(err)
+	}
+	if !detail2.DraftAttached || detail2.DraftNumPredict != 4 {
+		t.Fatalf("default draft fields = attached:%v predict:%d, want true/4", detail2.DraftAttached, detail2.DraftNumPredict)
+	}
+}
+
 func TestAutoRepairPreviewDetectsStopAndTemplateCapabilities(t *testing.T) {
 	state := autoRepairTestState()
 	state.template = `<|im_start|>{{ .Prompt }}<|im_end|>{{ if .Tools }}{{ end }}{{ if .Thinking }}{{ end }}`

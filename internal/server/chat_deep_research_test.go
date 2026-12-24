@@ -2609,8 +2609,8 @@ func TestDeepResearchOllamaNumCtxFloorAndPromptTooLongRecovery(t *testing.T) {
 		if asst.Error != "" {
 			t.Fatalf("unexpected error: %q", asst.Error)
 		}
-		if round0NumCtx != 32768 {
-			t.Fatalf("round0 num_ctx = %d, want 32768", round0NumCtx)
+		if round0NumCtx != 131072 {
+			t.Fatalf("round0 num_ctx = %d, want 131072 (100%% of model max)", round0NumCtx)
 		}
 		if sawCreateArtifact {
 			t.Fatal("create_artifact must not be included in Deep Research tools")

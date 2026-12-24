@@ -734,8 +734,11 @@ func TestNormalizeSessionNumCtxPct(t *testing.T) {
 	if normalizeSessionNumCtxPct(0) != 100 {
 		t.Error("an unknown percentage should fall back to the model default")
 	}
-	if sessionNumCtxTokens(100, 8192) != 0 {
-		t.Error("100% should mean \"let the model decide\" (0 tokens)")
+	if got := sessionNumCtxTokens(100, 8192); got != 8192 {
+		t.Errorf("100%% of 8192 = %d, want 8192", got)
+	}
+	if got := sessionNumCtxTokens(100, 0); got != 0 {
+		t.Errorf("100%% of unknown context = %d, want 0 (omit num_ctx)", got)
 	}
 	if got := sessionNumCtxTokens(50, 8192); got != 4096 {
 		t.Errorf("50%% of 8192 = %d, want 4096", got)

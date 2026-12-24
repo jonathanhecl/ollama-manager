@@ -179,11 +179,15 @@ func sessionTextBlocks(attach []ChatAttach) string {
 	return sessionAttachedTextHeader + "\n\n" + strings.Join(blocks, "\n\n")
 }
 
-// sessionNumCtxTokens mirrors the browser's numCtxTokensForPct: 100% (or an
-// unknown model) means "use the model default" and returns 0.
+// sessionNumCtxTokens mirrors the browser's numCtxTokensForPct: 100% sends the
+// model's actual context length so Ollama does not fall back to its VRAM-based
+// default; an unknown model at 100% returns 0 (omit num_ctx).
 func sessionNumCtxTokens(pct int, modelMax int64) int {
 	p := normalizeSessionNumCtxPct(pct)
 	if p >= 100 {
+		if modelMax > 0 {
+			return int(modelMax)
+		}
 		return 0
 	}
 	base := int64(32768)

@@ -5614,11 +5614,11 @@ function normalizeNumCtxPct(p) {
   return NUM_CTX_PRESETS.includes(n) ? n : 100;
 }
 
-/** Token budget for a context percentage. 100% (or unknown model) returns 0 = use model default. */
+/** Token budget for a context percentage. 100% uses the model's actual max; unknown models at 100% return 0 = omit num_ctx. */
 function numCtxTokensForPct(pct, modelName) {
   const p = normalizeNumCtxPct(pct);
-  if (p >= 100) return 0;
   const modelMax = Number(modelByName(modelName)?.context_length) || 0;
+  if (p >= 100) return modelMax > 0 ? modelMax : 0;
   const base = modelMax > 0 ? modelMax : 32768;
   return Math.max(256, Math.round((base * p) / 100));
 }

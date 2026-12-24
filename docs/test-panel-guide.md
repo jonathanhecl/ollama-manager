@@ -239,6 +239,13 @@ POST /api/runner/battery
  → progress polling → results matrix → manual PUT …/rate for human_review
 ```
 
+If a test fails with a model/server-level error (llama.cpp speculative-batch
+decode failure, `Compute error`, `decode() failed`, or `llama-server completion
+error`), the battery treats the model as broken: it stops running that model's
+remaining tests, discards any partial results already collected for it in the
+current run (so nothing for that model is saved), unloads it, and continues
+with the next selected model.
+
 ---
 
 ## 7. Agent Sessions (outside the battery)

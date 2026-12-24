@@ -583,6 +583,17 @@ func (c *Client) ExecuteBatteryAsync(ctx context.Context, group tests.Group, tes
 						// step/case attempt).
 						continue
 					}
+					if isFatalModelFailure(res) {
+						// A broken runner/draft configuration (for example a
+						// llama.cpp speculative-batch decode error) poisons every
+						// subsequent test of this model. Drop everything already
+						// collected for it in this run, do not save partial results,
+						// and move on to the next model.
+						run.Results = discardModelResults(run.Results, model)
+						c.updateProgressResults(run.ID, run.Results)
+						skipModel = true
+						break
+					}
 					run.Results = append(run.Results, res)
 					c.updateProgressResults(run.ID, run.Results)
 					break
@@ -981,6 +992,40 @@ func applyCaseMedia(prompt string, atts []tests.Attachment) (string, []string) {
 		prompt += "\n\n" + strings.Join(blocks, "\n\n")
 	}
 	return prompt, media
+}
+
+// isFatalModelFailure reports whether a test result failed because the local
+// model/server itself is unhealthy (for example llama.cpp failing to process a
+// speculative decoding batch, a compute error, or a llama-server completion
+// error). Those failures are not specific to one prompt: every following test
+// of the same model would fail the same way, so the battery stops that model.
+func isFatalModelFailure(res TestResult) bool {
+	texts := []string{res.Error}
+	for _, sr := range res.SubResults {
+		texts = append(texts, sr.Error)
+	}
+	for _, text := range texts {
+		lower := strings.ToLower(text)
+		if strings.Contains(lower, "failed to process speculative batch") ||
+			strings.Contains(lower, "llama-server completion error") ||
+			strings.Contains(lower, "compute error") ||
+			strings.Contains(lower, "decode() failed") {
+			return true
+		}
+	}
+	return false
+}
+
+// discardModelResults removes every result already recorded for one model in a
+// battery run so a model skipped after a fatal failure leaves no partial rows.
+func discardModelResults(results []TestResult, model string) []TestResult {
+	kept := results[:0]
+	for _, res := range results {
+		if res.Model != model {
+			kept = append(kept, res)
+		}
+	}
+	return kept
 }
 
 func (c *Client) runTest(ctx context.Context, runID string, model string, test tests.Test, idx, total int) TestResult {

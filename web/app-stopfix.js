@@ -353,6 +353,105 @@ function renderAutoRepairResult(res) {
   return parts.join("");
 }
 
+function autoRepairTuningCandidates() {
+  const list = stopFixState?.preview?.tuning_candidates;
+  if (Array.isArray(list) && list.length) return list.map(Number).filter(Number.isFinite);
+  return [0, 1, 2, 4, 8];
+}
+
+function initAutoRepairLiveTuning(host) {
+  if (!host || !stopFixState) return;
+  const candidates = autoRepairTuningCandidates();
+  const rows = new Map();
+  for (const value of candidates) rows.set(String(value), { value, status: "pending" });
+  stopFixState.liveTuning = { candidates: candidates.slice(), rows, best: null, bestTps: 0, running: null };
+  host.innerHTML = `<div id="autorepair-live-tuning" class="autorepair-section autorepair-live-tuning">
+    <h4>${escapeHtml(t("autorepair.tuning_live_title"))}</h4>
+    <table class="stopfix-table autorepair-live-table">
+      <thead><tr>
+        <th>${escapeHtml(t("autorepair.tuning_col_value"))}</th>
+        <th>${escapeHtml(t("autorepair.tuning_col_tps"))}</th>
+        <th>${escapeHtml(t("autorepair.tuning_col_tokens"))}</th>
+        <th>${escapeHtml(t("autorepair.tuning_col_note"))}</th>
+      </tr></thead>
+      <tbody id="autorepair-live-tuning-body">${renderAutoRepairLiveTuningRows()}</tbody>
+    </table>
+    <p class="muted" id="autorepair-live-tuning-summary">${escapeHtml(t("autorepair.tuning_live_waiting"))}</p>
+  </div>`;
+}
+
+function renderAutoRepairLiveTuningRows() {
+  const live = stopFixState?.liveTuning;
+  if (!live) return "";
+  return live.candidates.map((value) => {
+    const row = live.rows.get(String(value)) || { value, status: "pending" };
+    const isBest = live.best !== null && Number(live.best) === Number(value);
+    const cls = ["autorepair-live-row", `autorepair-live-${row.status}`];
+    if (isBest) cls.push("autorepair-best");
+    let note = t("autorepair.tuning_status_pending");
+    if (row.status === "running") {
+      note = `<span class="stopfix-spinner" aria-hidden="true"></span>${escapeHtml(t("autorepair.tuning_status_running"))}`;
+    } else if (row.error) {
+      note = escapeHtml(row.error);
+    } else if (row.status === "done") {
+      note = escapeHtml(isBest ? t("autorepair.tuning_best_row") : t("autorepair.tuning_status_done"));
+    } else {
+      note = escapeHtml(note);
+    }
+    const hasTiming = row.status === "done" && !row.error;
+    return `<tr data-tune-value="${escapeHtml(String(value))}" class="${cls.join(" ")}">
+      <td class="mono">${escapeHtml(String(value))}</td>
+      <td>${hasTiming ? escapeHtml(Number(row.tokens_per_second || 0).toFixed(2)) : "—"}</td>
+      <td>${hasTiming ? escapeHtml(String(row.eval_count || 0)) : "—"}</td>
+      <td class="muted">${note}</td>
+    </tr>`;
+  }).join("");
+}
+
+function renderAutoRepairLiveTuningSummary() {
+  const live = stopFixState?.liveTuning;
+  if (!live) return "";
+  if (live.best !== null) {
+    return t("autorepair.tuning_live_best", {
+      value: live.best,
+      tps: Number(live.bestTps || 0).toFixed(2),
+    });
+  }
+  if (live.running !== null) return t("autorepair.tuning_live_running");
+  return t("autorepair.tuning_live_waiting");
+}
+
+function updateAutoRepairLiveTuning(payload) {
+  const live = stopFixState?.liveTuning;
+  if (!live || payload?.draft_num_predict === undefined) return;
+  const value = Number(payload.draft_num_predict);
+  if (!Number.isFinite(value)) return;
+  const key = String(value);
+  if (!live.rows.has(key)) {
+    live.candidates.push(value);
+    live.rows.set(key, { value, status: "pending" });
+  }
+  const row = live.rows.get(key);
+  if (payload.status === "running") {
+    row.status = "running";
+    live.running = value;
+  } else if (payload.status === "done") {
+    row.status = payload.error ? "error" : "done";
+    row.tokens_per_second = Number(payload.tokens_per_second || 0);
+    row.eval_count = Number(payload.eval_count || 0);
+    row.error = payload.error || "";
+    if (live.running === value) live.running = null;
+    if (payload.best !== undefined && payload.best !== null) {
+      live.best = Number(payload.best);
+      live.bestTps = Number(payload.best_tokens_per_second || 0);
+    }
+  }
+  const body = $("autorepair-live-tuning-body");
+  if (body) body.innerHTML = renderAutoRepairLiveTuningRows();
+  const summary = $("autorepair-live-tuning-summary");
+  if (summary) summary.textContent = renderAutoRepairLiveTuningSummary();
+}
+
 async function applyStopFix() {
   if (!stopFixState || stopFixState.applying) return;
   const model = stopFixState.model;
@@ -395,6 +494,8 @@ async function applyStopFix() {
     statusHost.innerHTML = `<span class="stopfix-spinner" aria-hidden="true"></span>${escapeHtml(text)}`;
   };
   setStage(t("autorepair.applying"));
+  const willTuneDraft = tuneDraft && (preview.has_draft || !!draft);
+  if (willTuneDraft && resultHost) initAutoRepairLiveTuning(resultHost);
   try {
     const body = {
       model,
@@ -411,11 +512,12 @@ async function applyStopFix() {
     await streamAutoRepairApply(body, (event, payload) => {
       if (event === "progress") {
         const stageKey = `autorepair.stage.${payload.stage}`;
-        if (payload.stage === "tuning_draft") {
-          setStage(t("autorepair.tuning_testing", { value: payload.completed }));
-        } else {
-          setStage(t(stageKey) || payload.stage);
+        setStage(t(stageKey) || payload.stage);
+      } else if (event === "draft_tuning") {
+        if (payload.status === "running") {
+          setStage(t("autorepair.tuning_testing", { value: payload.draft_num_predict }));
         }
+        updateAutoRepairLiveTuning(payload);
       } else if (event === "done") {
         result = payload;
       }

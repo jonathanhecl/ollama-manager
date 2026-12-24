@@ -905,8 +905,15 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 		bestVal := -1
 		bestTPS := 0.0
 		tuneResults := make([]autoRepairDraftTune, 0, len(candidates))
-		for _, candidate := range candidates {
-			emitProgress(emit, "tuning_draft", int64(candidate), int64(len(candidates)), 0)
+		for index, candidate := range candidates {
+			if emit != nil {
+				emit("draft_tuning", map[string]any{
+					"status":            "running",
+					"draft_num_predict": candidate,
+					"index":             index,
+					"total":             len(candidates),
+				})
+			}
 			tps, evalCount, tuneErr := s.benchDraftNumPredict(ctx, model, candidate)
 			entry := autoRepairDraftTune{DraftNumPredict: candidate, TokensPerSecond: tps, EvalCount: evalCount}
 			if tuneErr != nil {
@@ -916,6 +923,24 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 				bestTPS = tps
 			}
 			tuneResults = append(tuneResults, entry)
+			if emit != nil {
+				payload := map[string]any{
+					"status":            "done",
+					"draft_num_predict": candidate,
+					"index":             index,
+					"total":             len(candidates),
+					"tokens_per_second": tps,
+					"eval_count":        evalCount,
+				}
+				if tuneErr != nil {
+					payload["error"] = tuneErr.Error()
+				}
+				if bestVal >= 0 {
+					payload["best"] = bestVal
+					payload["best_tokens_per_second"] = bestTPS
+				}
+				emit("draft_tuning", payload)
+			}
 		}
 		result.DraftTuning = tuneResults
 		if bestVal >= 0 {

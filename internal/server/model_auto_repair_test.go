@@ -423,16 +423,39 @@ func TestAutoRepairApplyBenchmarksAndPersistsDraftNumPredict(t *testing.T) {
 	fake := newAutoRepairFake(t, "qwen3:latest", state)
 	srv := newAutoRepairTestClient(t, fake)
 
+	var tuningEvents []map[string]any
 	result, err := srv.applyAutoRepair(t.Context(), autoRepairRequest{
 		Model:   "qwen3:latest",
 		Prompt:  "hi",
 		Confirm: true,
-	}, nil)
+	}, func(event string, payload any) {
+		if event != "draft_tuning" {
+			return
+		}
+		if m, ok := payload.(map[string]any); ok {
+			tuningEvents = append(tuningEvents, m)
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(result.DraftTuning) != len(autoRepairTuneCandidates) {
 		t.Fatalf("tuning results = %+v", result.DraftTuning)
+	}
+	doneEvents := 0
+	for _, ev := range tuningEvents {
+		if ev["status"] == "done" {
+			doneEvents++
+			if got, _ := ev["tokens_per_second"].(float64); got <= 0 {
+				t.Fatalf("done event missing timing: %+v", ev)
+			}
+		}
+	}
+	if doneEvents != len(autoRepairTuneCandidates) {
+		t.Fatalf("live done events = %d, want %d (%+v)", doneEvents, len(autoRepairTuneCandidates), tuningEvents)
+	}
+	if len(tuningEvents) < len(autoRepairTuneCandidates)*2 {
+		t.Fatalf("expected running + done events per candidate, got %d", len(tuningEvents))
 	}
 	if result.DraftNumPredict != 4 {
 		t.Fatalf("draft_num_predict = %d, want 4 (best tps)", result.DraftNumPredict)

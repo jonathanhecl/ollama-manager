@@ -161,9 +161,15 @@ func buildModelRepairPreview(base string, show *ollama.ShowResponse, req modelRe
 
 	// Add RENDERER/PARSER directives for architectures that need them
 	renderer := repairRenderer(templatePreset, arch)
+	parser := renderer
+	if (strings.Contains(arch, "glimmer") || templatePreset == "muse_glimmer") &&
+		(renderer == "" || templatePreset == "muse_glimmer") {
+		r, p := glimmerRepairDirectives(base, templatePreset, template, show)
+		renderer, parser = r, p
+	}
 	if renderer != "" && !isLFM2Arch(arch) {
 		fmt.Fprintf(&b, "RENDERER %s\n", renderer)
-		fmt.Fprintf(&b, "PARSER %s\n\n", renderer)
+		fmt.Fprintf(&b, "PARSER %s\n\n", parser)
 	}
 	if req.FixLoad && renderer == "" {
 		// If fix_load is on but we couldn't detect renderer, try from arch
@@ -801,9 +807,33 @@ func repairRenderer(preset, arch string) string {
 	}
 }
 
+// glimmerRepairDirectives returns the renderer/parser pair for Glimmer models.
+// The official config pairs renderer glimmer-1.5 with parser glimmer; parser
+// glimmer is what exposes the model's thinking support to Ollama.
+func glimmerRepairDirectives(base, templatePreset, generatedTemplate string, show *ollama.ShowResponse) (string, string) {
+	renderer := extractLineDirective(show.Modelfile, "RENDERER")
+	parser := "glimmer"
+	if renderer == "glimmer-1.5" || renderer == "glimmer" {
+		return renderer, parser
+	}
+	tmpl := generatedTemplate
+	if tmpl == "" {
+		tmpl = show.Template
+	}
+	lowerBase := strings.ToLower(base)
+	if strings.Contains(tmpl, "reasoning_effort_map") ||
+		strings.Contains(lowerBase, "1.5") || strings.Contains(lowerBase, "1_5") {
+		return "glimmer-1.5", parser
+	}
+	return "glimmer", parser
+}
+
 // rendererFromArch auto-detects the renderer from the model's architecture.
 // Used as a fallback when fix_load is on but the template preset didn't set a renderer.
 func rendererFromArch(arch string) string {
+	if strings.Contains(arch, "glimmer") {
+		return "glimmer"
+	}
 	if strings.Contains(arch, "gemma4") {
 		return "gemma4"
 	}

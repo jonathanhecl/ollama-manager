@@ -887,6 +887,13 @@ func (s *Server) runHFRecovery(ctx context.Context, name string, spec jobs.HFRec
 	}
 	var reused int64
 	missing := make([]jobs.HFRecoveryFile, 0, len(all))
+	mainNames := make([]string, 0, len(spec.Files))
+	mainNameSet := make(map[string]bool, len(spec.Files))
+	for _, f := range spec.Files {
+		mainNames = append(mainNames, f.Filename)
+		mainNameSet[f.Filename] = true
+	}
+	var mainMeta ggufImportMeta
 	for _, f := range all {
 		exists, err := s.ollama.HeadBlob(ctx, "sha256:"+f.Digest)
 		if err != nil {
@@ -903,8 +910,16 @@ func (s *Server) runHFRecovery(ctx context.Context, name string, spec jobs.HFRec
 	}
 
 	for _, f := range missing {
-		if err := s.hfDownloadAndStore(ctx, spec.Repo, spec.Revision, f, token, totalBytes, reused, emit); err != nil {
+		var captured ggufImportMeta
+		var metaOut *ggufImportMeta
+		if mainNameSet[f.Filename] && mainMeta.Architecture == "" && mainMeta.ChatTemplate == "" {
+			metaOut = &captured
+		}
+		if err := s.hfDownloadAndStore(ctx, spec.Repo, spec.Revision, f, token, totalBytes, reused, emit, metaOut); err != nil {
 			return err
+		}
+		if metaOut != nil && (captured.Architecture != "" || captured.ChatTemplate != "") {
+			mainMeta = captured
 		}
 		reused += f.Size
 	}
@@ -933,6 +948,10 @@ func (s *Server) runHFRecovery(ctx context.Context, name string, spec jobs.HFRec
 	if len(draftFiles) == 0 {
 		createReq.DraftFiles = nil
 	}
+	if renderer, parser := hfImportRendererParser(mainMeta, mainNames); renderer != "" {
+		createReq.Renderer = renderer
+		createReq.Parser = parser
+	}
 	sawSuccess := false
 	err := s.ollama.CreateStream(ctx, createReq, func(ev ollama.CreateProgress) error {
 		if ev.Status == "success" {
@@ -956,7 +975,7 @@ func (s *Server) runHFRecovery(ctx context.Context, name string, spec jobs.HFRec
 	return nil
 }
 
-func (s *Server) hfDownloadAndStore(ctx context.Context, repo, revision string, f jobs.HFRecoveryFile, token string, totalBytes, alreadyDone int64, emit func(string, int64, int64) error) error {
+func (s *Server) hfDownloadAndStore(ctx context.Context, repo, revision string, f jobs.HFRecoveryFile, token string, totalBytes, alreadyDone int64, emit func(string, int64, int64) error, metaOut *ggufImportMeta) error {
 	encParts := make([]string, 0, 4)
 	for _, p := range strings.Split(f.Filename, "/") {
 		encParts = append(encParts, url.PathEscape(p))
@@ -1028,6 +1047,11 @@ func (s *Server) hfDownloadAndStore(ctx context.Context, repo, revision string, 
 	magic := make([]byte, 4)
 	if _, err := io.ReadFull(tmp, magic); err != nil || string(magic) != "GGUF" {
 		return fmt.Errorf("downloading %s: file is not a GGUF", base)
+	}
+	if metaOut != nil {
+		if meta, err := readGGUFImportMeta(tmpName); err == nil {
+			*metaOut = meta
+		}
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return err

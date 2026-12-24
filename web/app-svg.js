@@ -5401,6 +5401,9 @@ function setChatOptionsValues(opts) {
   if (typeof updateChatSystemTokens === "function") {
     updateChatSystemTokens();
   }
+  if (typeof syncChatThinkOptions === "function") {
+    syncChatThinkOptions($("chat-model")?.value || "");
+  }
 }
 
 async function applyChatDefaultsForModel(name, force = false) {

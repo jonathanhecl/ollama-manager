@@ -57,6 +57,32 @@ func TestBuildModelRepairPreviewQwenToolsThinking(t *testing.T) {
 	}
 }
 
+func TestBuildModelRepairPreviewGlimmerThinkingParser(t *testing.T) {
+	show := &ollama.ShowResponse{
+		Capabilities: []string{"completion", "tools", "vision"},
+		Template:     `{{- if reasoning_effort_map }}<|start|>assistant<|message|>{{ end }}`,
+		Modelfile:    "FROM /var/lib/ollama/blobs/sha256-abc\n",
+		ModelInfo: map[string]json.RawMessage{
+			"general.architecture": json.RawMessage(`"muse-glimmer"`),
+		},
+	}
+	preview, err := buildModelRepairPreview("muse-glimmer-1.5:latest", show, modelRepairRequest{
+		Capabilities:   []string{"tools", "thinking", "vision"},
+		TemplatePreset: "keep",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"RENDERER glimmer-1.5",
+		"PARSER glimmer",
+	} {
+		if !strings.Contains(preview.Modelfile, want) {
+			t.Fatalf("Modelfile missing %q:\n%s", want, preview.Modelfile)
+		}
+	}
+}
+
 func TestBuildModelRepairPreviewLFM2WithToolsUsesModernTemplate(t *testing.T) {
 	originalModelfile := `FROM hf.co/LiquidAI/LFM2.5-8B-A1B-GGUF:Q4_K_M
 TEMPLATE """{{ if .System }}<|startoftext|><|im_start|>system

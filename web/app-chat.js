@@ -16,6 +16,123 @@ function modelCaps(name) {
   return out;
 }
 
+// Option labels for the thinking-level select. The legacy list below is used
+// when Ollama gives us no thinking metadata (older Ollama or external models).
+const LEGACY_THINK_LEVELS = ["off", "low", "medium", "high", "max"];
+const THINK_LEVEL_I18N = {
+  off: "chat.think.off",
+  low: "chat.think.low",
+  medium: "chat.think.medium",
+  high: "chat.think.high",
+  max: "chat.think.max",
+  minimal: "chat.think.minimal",
+  xhigh: "chat.think.xhigh",
+  ultra: "chat.think.ultra",
+};
+
+function chatThinkOptionLabel(value) {
+  const key = THINK_LEVEL_I18N[value];
+  if (key) {
+    const tr = t(key);
+    if (tr && tr !== key) return tr;
+  }
+  return value ? value.charAt(0).toUpperCase() + value.slice(1) : "";
+}
+
+// Rebuilds the thinking-level options from Ollama's per-model `thinking`
+// metadata. Some renderers (e.g. Glimmer 1.5 used by Muse-Glimmer) cannot
+// disable reasoning: their values are ["low","medium","high","xhigh"], so Off
+// is omitted and a request for false is silently clamped to Low by Ollama.
+// In that case we fall back from Off to the lowest advertised level instead of
+// showing a control that does not do what it says.
+function syncChatThinkOptions(modelName) {
+  const sel = $("chat-think-level");
+  if (!sel) return;
+  const name = modelName || $("chat-model")?.value || "";
+  const model = modelByName(name);
+  const caps = modelCaps(name);
+  const canThink = caps.has("thinking");
+  const rawValues = Array.isArray(model?.thinking?.values) ? model.thinking.values : null;
+  const hasMetadata = Array.isArray(rawValues) && rawValues.length > 0;
+
+  const levels = [];
+  const seen = new Set();
+  const addLevel = (val) => {
+    if (!val || seen.has(val)) return;
+    seen.add(val);
+    levels.push(val);
+  };
+  if (hasMetadata) {
+    for (const raw of rawValues) {
+      if (raw === false) {
+        addLevel("off");
+        continue;
+      }
+      if (typeof raw !== "string") continue;
+      const v = raw.trim().toLowerCase();
+      if (!v) continue;
+      if (v === "none" || v === "off") {
+        addLevel("off");
+        continue;
+      }
+      addLevel(v);
+    }
+  } else {
+    for (const v of LEGACY_THINK_LEVELS) addLevel(v);
+  }
+  const canDisable = levels.includes("off");
+
+  const previous = sel.value || "auto";
+  sel.innerHTML = "";
+
+  const autoOpt = document.createElement("option");
+  autoOpt.value = "auto";
+  autoOpt.textContent = t("chat.think.auto");
+  autoOpt.setAttribute("data-i18n", "chat.think.auto");
+  sel.appendChild(autoOpt);
+
+  for (const level of levels) {
+    const opt = document.createElement("option");
+    opt.value = level;
+    if (THINK_LEVEL_I18N[level]) {
+      opt.textContent = t(THINK_LEVEL_I18N[level]);
+      opt.setAttribute("data-i18n", THINK_LEVEL_I18N[level]);
+    } else {
+      opt.textContent = chatThinkOptionLabel(level);
+    }
+    sel.appendChild(opt);
+  }
+
+  let next = previous;
+  if (next !== "auto" && !levels.includes(next)) {
+    if (next === "off") {
+      const lowest = levels.find((v) => v !== "off");
+      next = lowest || "auto";
+    } else {
+      next = "auto";
+    }
+  }
+  if (!canDisable && next === "off") {
+    const lowest = levels.find((v) => v !== "off");
+    next = lowest || "auto";
+  }
+  sel.value = next;
+
+  const hint = $("chat-think-hint");
+  if (hint) {
+    const showHint = canThink && hasMetadata && !canDisable;
+    if (showHint) {
+      hint.textContent = t("chat.think_no_off_hint");
+      hint.setAttribute("data-i18n", "chat.think_no_off_hint");
+      hint.hidden = false;
+    } else {
+      hint.textContent = "";
+      hint.removeAttribute("data-i18n");
+      hint.hidden = true;
+    }
+  }
+}
+
 function isImageGenerationOnlyCaps(caps) {
   return caps.has("image") && !caps.has("vision") && !caps.has("completion");
 }
@@ -179,6 +296,7 @@ function updateChatCapabilityUI() {
   $("chat-audio-btn").hidden = !canAudio;
   $("chat-record-btn").hidden = !canAudio;
   $("chat-think-wrap").hidden = !canThink;
+  if (typeof syncChatThinkOptions === "function") syncChatThinkOptions(model);
   $("chat-web-tools-wrap").hidden = !canTools;
   $("chat-artifacts-wrap").hidden = !canTools;
   if (typeof updateDeepResearchChatUI === "function") updateDeepResearchChatUI();

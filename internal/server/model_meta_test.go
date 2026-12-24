@@ -11,6 +11,45 @@ import (
 	"github.com/gense/ollama-manager/internal/ollama"
 )
 
+// Ollama's /api/show exposes per-model thinking controls. Muse-Glimmer 1.5
+// (renderer glimmer-1.5) advertises only low/medium/high/xhigh and no false,
+// meaning Off is unsupported; the UI needs this metadata to avoid offering a
+// dead Off option.
+func TestFetchModelMetaParsesThinkingControls(t *testing.T) {
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/show" {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"capabilities": []string{"completion", "tools", "thinking"},
+			"thinking": map[string]any{
+				"values":  []any{"low", "medium", "high", "xhigh"},
+				"default": "xhigh",
+			},
+		})
+	}))
+	defer ollamaSrv.Close()
+
+	srv := newTestServer(t, ollamaSrv.URL)
+	models := []ollama.Model{{Name: "muse-glimmer-1.5:latest", Digest: "sha256:glimmer"}}
+
+	got := srv.fetchModelMeta(context.Background(), models)["sha256:glimmer"].Thinking
+	if got == nil {
+		t.Fatal("Thinking = nil, want parsed thinking controls")
+	}
+	wantValues := []any{"low", "medium", "high", "xhigh"}
+	if !reflect.DeepEqual(got.Values, wantValues) || got.Default != "xhigh" {
+		t.Fatalf("Thinking = %+v, want values %v default xhigh", got, wantValues)
+	}
+
+	// Cached path must keep serving the metadata.
+	cached := srv.fetchModelMeta(context.Background(), models)["sha256:glimmer"].Thinking
+	if cached == nil || !reflect.DeepEqual(cached.Values, wantValues) || cached.Default != "xhigh" {
+		t.Fatalf("cached Thinking = %+v, want values %v default xhigh", cached, wantValues)
+	}
+}
+
 // A transient /api/show failure (timeout, Ollama busy) must not stick as
 // permanently blank capabilities: the failure is not cached and the next
 // list refresh retries detection.

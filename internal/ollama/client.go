@@ -74,6 +74,14 @@ type RunningModel struct {
 // ShowResponse is the trimmed result of POST /api/show. The model_info map is
 // kept as raw JSON values because keys are namespaced by family
 // (e.g. qwen3.context_length, gemma3.context_length).
+// ThinkingSpec describes the thinking-level controls a local model exposes
+// via /api/show (for example ["low","medium","high","xhigh"] for a renderer
+// that cannot disable reasoning, or [false,"low",...] when Off is supported).
+type ThinkingSpec struct {
+	Values  []any `json:"values,omitempty"`
+	Default any   `json:"default,omitempty"`
+}
+
 type ShowResponse struct {
 	License    string                     `json:"license"`
 	Modelfile  string                     `json:"modelfile"`
@@ -82,6 +90,9 @@ type ShowResponse struct {
 	System     string                     `json:"system,omitempty"`
 	Details    ModelDetails               `json:"details"`
 	ModelInfo  map[string]json.RawMessage `json:"model_info"`
+	// Thinking lists the supported thinking levels when the model advertises
+	// the thinking capability.
+	Thinking *ThinkingSpec `json:"thinking,omitempty"`
 	// ProjectorInfo is present only when a vision/audio projector (mmproj)
 	// blob is attached. Ollama may still list "vision"/"audio" in
 	// Capabilities for multimodal GGUFs imported without a projector, so

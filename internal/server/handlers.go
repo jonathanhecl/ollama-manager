@@ -822,48 +822,49 @@ type modelView struct {
 	DecisionColdMs          int64      `json:"decision_cold_ms,omitempty"`
 	DecisionColdAt          *time.Time `json:"decision_cold_at,omitempty"`
 	// Speech (text-to-speech) metrics.
-	SpeechCalls       int64      `json:"speech_calls,omitempty"`
-	SpeechInputChars  int64      `json:"speech_input_chars,omitempty"`
-	SpeechAudioBytes  int64      `json:"speech_audio_bytes,omitempty"`
-	SpeechAvgMs       int64      `json:"speech_avg_ms,omitempty"`
-	SpeechMinMs       int64      `json:"speech_min_ms,omitempty"`
-	SpeechMaxMs       int64      `json:"speech_max_ms,omitempty"`
-	SpeechLastMs      int64      `json:"speech_last_ms,omitempty"`
-	SpeechCharsPerSec float64    `json:"speech_chars_per_sec,omitempty"`
-	SpeechColdMs      int64      `json:"speech_cold_ms,omitempty"`
-	SpeechColdAt      *time.Time `json:"speech_cold_at,omitempty"`
-	Digest            string     `json:"digest"`
-	Family            string     `json:"family"`
-	Families          []string   `json:"families"`
-	Format            string     `json:"format"`
-	ParameterSize     string     `json:"parameter_size"`
-	Quantization      string     `json:"quantization"`
-	ContextLength     int64      `json:"context_length,omitempty"`
-	Capabilities      []string   `json:"capabilities,omitempty"`
-	ParameterCount    int64      `json:"parameter_count,omitempty"`
-	Architecture      string     `json:"architecture,omitempty"`
-	FileType          int64      `json:"file_type,omitempty"`
-	SizeLabel         string     `json:"size_label,omitempty"`
-	IsMOE             bool       `json:"is_moe,omitempty"`
-	Loaded            bool       `json:"loaded"`
-	SizeVRAM          int64      `json:"size_vram,omitempty"`
-	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
-	Archived          bool       `json:"archived"`
-	IsGhost           bool       `json:"is_ghost,omitempty"`
-	UninstallReason   string     `json:"uninstall_reason,omitempty"`
-	UninstallAt       *time.Time `json:"uninstall_at,omitempty"`
-	IsCustom          bool       `json:"is_custom,omitempty"`
-	IsExternal        bool       `json:"is_external,omitempty"`
-	Disabled          bool       `json:"disabled,omitempty"`
-	URL               string     `json:"url,omitempty"`
-	RemoteName        string     `json:"remote_name,omitempty"`
-	Provider          string     `json:"provider,omitempty"`
-	BaseModel         string     `json:"base_model,omitempty"`
-	BenchOverall      *float64   `json:"bench_overall,omitempty"`
-	BenchTested       bool       `json:"bench_tested,omitempty"`
-	BenchComplete     bool       `json:"bench_complete,omitempty"`
-	BenchMissing      []string   `json:"bench_missing,omitempty"`
-	BenchPossible     []string   `json:"bench_possible,omitempty"`
+	SpeechCalls       int64                `json:"speech_calls,omitempty"`
+	SpeechInputChars  int64                `json:"speech_input_chars,omitempty"`
+	SpeechAudioBytes  int64                `json:"speech_audio_bytes,omitempty"`
+	SpeechAvgMs       int64                `json:"speech_avg_ms,omitempty"`
+	SpeechMinMs       int64                `json:"speech_min_ms,omitempty"`
+	SpeechMaxMs       int64                `json:"speech_max_ms,omitempty"`
+	SpeechLastMs      int64                `json:"speech_last_ms,omitempty"`
+	SpeechCharsPerSec float64              `json:"speech_chars_per_sec,omitempty"`
+	SpeechColdMs      int64                `json:"speech_cold_ms,omitempty"`
+	SpeechColdAt      *time.Time           `json:"speech_cold_at,omitempty"`
+	Digest            string               `json:"digest"`
+	Family            string               `json:"family"`
+	Families          []string             `json:"families"`
+	Format            string               `json:"format"`
+	ParameterSize     string               `json:"parameter_size"`
+	Quantization      string               `json:"quantization"`
+	ContextLength     int64                `json:"context_length,omitempty"`
+	Capabilities      []string             `json:"capabilities,omitempty"`
+	Thinking          *ollama.ThinkingSpec `json:"thinking,omitempty"`
+	ParameterCount    int64                `json:"parameter_count,omitempty"`
+	Architecture      string               `json:"architecture,omitempty"`
+	FileType          int64                `json:"file_type,omitempty"`
+	SizeLabel         string               `json:"size_label,omitempty"`
+	IsMOE             bool                 `json:"is_moe,omitempty"`
+	Loaded            bool                 `json:"loaded"`
+	SizeVRAM          int64                `json:"size_vram,omitempty"`
+	ExpiresAt         *time.Time           `json:"expires_at,omitempty"`
+	Archived          bool                 `json:"archived"`
+	IsGhost           bool                 `json:"is_ghost,omitempty"`
+	UninstallReason   string               `json:"uninstall_reason,omitempty"`
+	UninstallAt       *time.Time           `json:"uninstall_at,omitempty"`
+	IsCustom          bool                 `json:"is_custom,omitempty"`
+	IsExternal        bool                 `json:"is_external,omitempty"`
+	Disabled          bool                 `json:"disabled,omitempty"`
+	URL               string               `json:"url,omitempty"`
+	RemoteName        string               `json:"remote_name,omitempty"`
+	Provider          string               `json:"provider,omitempty"`
+	BaseModel         string               `json:"base_model,omitempty"`
+	BenchOverall      *float64             `json:"bench_overall,omitempty"`
+	BenchTested       bool                 `json:"bench_tested,omitempty"`
+	BenchComplete     bool                 `json:"bench_complete,omitempty"`
+	BenchMissing      []string             `json:"bench_missing,omitempty"`
+	BenchPossible     []string             `json:"bench_possible,omitempty"`
 }
 
 // applyUsageRecord copies a persisted usage/metrics record onto a model view.
@@ -981,6 +982,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			Quantization:   m.Details.QuantizationLevel,
 			ContextLength:  modelMeta[m.Digest].ContextLength,
 			Capabilities:   modelMeta[m.Digest].Capabilities,
+			Thinking:       cloneThinkingSpec(modelMeta[m.Digest].Thinking),
 			ParameterCount: modelMeta[m.Digest].ParameterCount,
 			Architecture:   modelMeta[m.Digest].Architecture,
 			FileType:       modelMeta[m.Digest].FileType,
@@ -1323,11 +1325,22 @@ func (s *Server) handleUnloadAllRunning(w http.ResponseWriter, r *http.Request) 
 type modelMetaCache struct {
 	ContextLength  int64
 	Capabilities   []string
+	Thinking       *ollama.ThinkingSpec
 	ParameterCount int64
 	Architecture   string
 	FileType       int64
 	SizeLabel      string
 	IsMOE          bool
+}
+
+func cloneThinkingSpec(in *ollama.ThinkingSpec) *ollama.ThinkingSpec {
+	if in == nil {
+		return nil
+	}
+	return &ollama.ThinkingSpec{
+		Values:  append([]any(nil), in.Values...),
+		Default: in.Default,
+	}
 }
 
 // projectorCaps are the capabilities that only work when a vision/audio
@@ -1394,6 +1407,7 @@ func (s *Server) fetchModelMeta(ctx context.Context, models []ollama.Model) map[
 			result[m.Digest] = modelMetaCache{
 				ContextLength:  ctxLen,
 				Capabilities:   append([]string(nil), caps...),
+				Thinking:       cloneThinkingSpec(meta.Thinking),
 				ParameterCount: meta.ParameterCount,
 				Architecture:   meta.Architecture,
 				FileType:       meta.FileType,
@@ -1416,6 +1430,7 @@ func (s *Server) fetchModelMeta(ctx context.Context, models []ollama.Model) map[
 		ok             bool // false when /api/show failed; never cached, retried next time
 		contextLen     int64
 		capabilities   []string
+		thinking       *ollama.ThinkingSpec
 		parameterCount int64
 		architecture   string
 		fileType       int64
@@ -1450,6 +1465,7 @@ func (s *Server) fetchModelMeta(ctx context.Context, models []ollama.Model) map[
 				ok:             true,
 				contextLen:     extractContextLength(show),
 				capabilities:   withoutProjectorCaps(append([]string(nil), show.Capabilities...), len(show.ProjectorInfo) > 0, show.Details.Format),
+				thinking:       cloneThinkingSpec(show.Thinking),
 				parameterCount: extractParameterCount(show),
 				architecture:   extractArchitecture(show),
 				fileType:       extractFileType(show),
@@ -1484,11 +1500,13 @@ func (s *Server) fetchModelMeta(ctx context.Context, models []ollama.Model) map[
 				FileType:       it.fileType,
 				SizeLabel:      it.sizeLabel,
 				IsMOE:          it.isMOE,
+				Thinking:       cloneThinkingSpec(it.thinking),
 			}
 		}
 		result[it.digest] = modelMetaCache{
 			ContextLength:  it.contextLen,
 			Capabilities:   append([]string(nil), it.capabilities...),
+			Thinking:       cloneThinkingSpec(it.thinking),
 			ParameterCount: it.parameterCount,
 			Architecture:   it.architecture,
 			FileType:       it.fileType,
@@ -1599,38 +1617,39 @@ func extractContextLength(show *ollama.ShowResponse) int64 {
 
 // modelDetail is the response of GET /api/models/{name}.
 type modelDetail struct {
-	Name                 string              `json:"name"`
-	License              string              `json:"license,omitempty"`
-	Modelfile            string              `json:"modelfile,omitempty"`
-	Parameters           string              `json:"parameters,omitempty"`
-	Template             string              `json:"template,omitempty"`
-	System               string              `json:"system,omitempty"`
-	Details              ollama.ModelDetails `json:"details"`
-	Capabilities         []string            `json:"capabilities,omitempty"`
-	ContextLength        int64               `json:"context_length,omitempty"`
-	Architecture         string              `json:"architecture,omitempty"`
-	ParameterCount       int64               `json:"parameter_count,omitempty"`
-	ModelInfo            map[string]any      `json:"model_info,omitempty"`
-	ArtifactCount        int                 `json:"artifact_count,omitempty"`
-	ArtifactBytes        int64               `json:"artifact_bytes,omitempty"`
-	ModifiedAt           time.Time           `json:"modified_at"`
-	LastUsedAt           *time.Time          `json:"last_used_at,omitempty"`
-	RecordTokensPerSec   float64             `json:"record_tokens_per_sec,omitempty"`
-	RecordTokensPerSecAt *time.Time          `json:"record_tokens_per_sec_at,omitempty"`
-	MinColdLoadMs        int64               `json:"min_cold_load_ms,omitempty"`
-	MinColdLoadAt        *time.Time          `json:"min_cold_load_at,omitempty"`
-	SpeechCalls          int64               `json:"speech_calls,omitempty"`
-	SpeechInputChars     int64               `json:"speech_input_chars,omitempty"`
-	SpeechAudioBytes     int64               `json:"speech_audio_bytes,omitempty"`
-	SpeechAvgMs          int64               `json:"speech_avg_ms,omitempty"`
-	SpeechMinMs          int64               `json:"speech_min_ms,omitempty"`
-	SpeechMaxMs          int64               `json:"speech_max_ms,omitempty"`
-	SpeechLastMs         int64               `json:"speech_last_ms,omitempty"`
-	SpeechCharsPerSec    float64             `json:"speech_chars_per_sec,omitempty"`
-	SpeechColdMs         int64               `json:"speech_cold_ms,omitempty"`
-	SpeechColdAt         *time.Time          `json:"speech_cold_at,omitempty"`
-	RecordCharsPerSec    float64             `json:"record_chars_per_sec,omitempty"`
-	RecordCharsPerSecAt  *time.Time          `json:"record_chars_per_sec_at,omitempty"`
+	Name                 string               `json:"name"`
+	License              string               `json:"license,omitempty"`
+	Modelfile            string               `json:"modelfile,omitempty"`
+	Parameters           string               `json:"parameters,omitempty"`
+	Template             string               `json:"template,omitempty"`
+	System               string               `json:"system,omitempty"`
+	Details              ollama.ModelDetails  `json:"details"`
+	Capabilities         []string             `json:"capabilities,omitempty"`
+	Thinking             *ollama.ThinkingSpec `json:"thinking,omitempty"`
+	ContextLength        int64                `json:"context_length,omitempty"`
+	Architecture         string               `json:"architecture,omitempty"`
+	ParameterCount       int64                `json:"parameter_count,omitempty"`
+	ModelInfo            map[string]any       `json:"model_info,omitempty"`
+	ArtifactCount        int                  `json:"artifact_count,omitempty"`
+	ArtifactBytes        int64                `json:"artifact_bytes,omitempty"`
+	ModifiedAt           time.Time            `json:"modified_at"`
+	LastUsedAt           *time.Time           `json:"last_used_at,omitempty"`
+	RecordTokensPerSec   float64              `json:"record_tokens_per_sec,omitempty"`
+	RecordTokensPerSecAt *time.Time           `json:"record_tokens_per_sec_at,omitempty"`
+	MinColdLoadMs        int64                `json:"min_cold_load_ms,omitempty"`
+	MinColdLoadAt        *time.Time           `json:"min_cold_load_at,omitempty"`
+	SpeechCalls          int64                `json:"speech_calls,omitempty"`
+	SpeechInputChars     int64                `json:"speech_input_chars,omitempty"`
+	SpeechAudioBytes     int64                `json:"speech_audio_bytes,omitempty"`
+	SpeechAvgMs          int64                `json:"speech_avg_ms,omitempty"`
+	SpeechMinMs          int64                `json:"speech_min_ms,omitempty"`
+	SpeechMaxMs          int64                `json:"speech_max_ms,omitempty"`
+	SpeechLastMs         int64                `json:"speech_last_ms,omitempty"`
+	SpeechCharsPerSec    float64              `json:"speech_chars_per_sec,omitempty"`
+	SpeechColdMs         int64                `json:"speech_cold_ms,omitempty"`
+	SpeechColdAt         *time.Time           `json:"speech_cold_at,omitempty"`
+	RecordCharsPerSec    float64              `json:"record_chars_per_sec,omitempty"`
+	RecordCharsPerSecAt  *time.Time           `json:"record_chars_per_sec_at,omitempty"`
 	// Voices lists the voice profiles the speech checkpoint ships with. Ollama
 	// reports them in /api/show; "default" is always usable and is added here.
 	Voices     []string `json:"voices,omitempty"`
@@ -1719,6 +1738,7 @@ func (s *Server) handleShowModel(w http.ResponseWriter, r *http.Request) {
 		System:       show.System,
 		Details:      show.Details,
 		Capabilities: withoutProjectorCaps(append([]string(nil), show.Capabilities...), len(show.ProjectorInfo) > 0, show.Details.Format),
+		Thinking:     cloneThinkingSpec(show.Thinking),
 		Voices:       speechVoiceList(show.Voices),
 		ModifiedAt:   show.ModifiedAt,
 		IsCustom:     isCustom,

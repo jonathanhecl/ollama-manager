@@ -44,7 +44,7 @@ func newAutoRepairFake(t *testing.T, target string, state *autoRepairModelState)
 	t.Helper()
 	return &autoRepairFake{
 		models:  map[string]*autoRepairModelState{target: state},
-		tuneTPS: map[int]float64{0: 5, 1: 8, 2: 12, 4: 20, 8: 15},
+		tuneTPS: map[int]float64{0: 5, 1: 8, 2: 12, 3: 14, 4: 20, 5: 18, 6: 17, 7: 13, 8: 15},
 		target:  target,
 	}
 }

@@ -572,7 +572,7 @@ function renderAutoRepairResult(res) {
 function autoRepairTuningCandidates() {
   const list = stopFixState?.preview?.tuning_candidates;
   if (Array.isArray(list) && list.length) return list.map(Number).filter(Number.isFinite);
-  return [0, 1, 2, 4, 8];
+  return [0, 1, 2, 3, 4, 5, 6, 7, 8];
 }
 
 function initAutoRepairLiveTuning(host) {

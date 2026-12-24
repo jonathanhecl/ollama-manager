@@ -77,13 +77,20 @@ function renderAutoRepairPreviewStep(payload) {
     </div>`;
 }
 
-function renderCompanionSelect(id, companions, noneLabel) {
+function renderCompanionSelect(id, companions, noneLabel, preselectSuggested = false) {
+  const list = companions || [];
+  let defaultRef = "";
+  if (preselectSuggested && list.length > 0) {
+    const picked = list.find((item) => item.suggested) || list[0];
+    defaultRef = picked?.ref || "";
+  }
   const options = [`<option value="">${escapeHtml(noneLabel)}</option>`];
-  for (const item of companions || []) {
+  for (const item of list) {
     const size = formatCompanionSize(item.size);
     const suggested = item.suggested ? ` · ${t("autorepair.suggested")}` : "";
     const label = `${item.filename}${size ? ` (${size})` : ""}${suggested}`;
-    options.push(`<option value="${escapeHtml(item.ref)}">${escapeHtml(label)}</option>`);
+    const selected = defaultRef && item.ref === defaultRef ? " selected" : "";
+    options.push(`<option value="${escapeHtml(item.ref)}"${selected}>${escapeHtml(label)}</option>`);
   }
   return `<select id="${id}" class="autorepair-select">${options.join("")}</select>`;
 }
@@ -179,7 +186,7 @@ function renderAutoRepairPreview(preview) {
         ${!preview.has_draft ? `<label class="autorepair-field">
             <span>${escapeHtml(t("autorepair.draft_label"))}</span>
             ${canAttachDraft
-              ? renderCompanionSelect("autorepair-draft-select", preview.draft_companions, t("autorepair.draft_none"))
+              ? renderCompanionSelect("autorepair-draft-select", preview.draft_companions, t("autorepair.draft_none"), true)
               : `<span class="muted">${escapeHtml(t("autorepair.draft_none_found"))}</span>`}
             <input id="autorepair-draft-manual" class="repair-input" type="text" placeholder="${escapeHtml(t("repair.draft_placeholder"))}">
             <span class="muted autorepair-hint">${escapeHtml(t("repair.draft_warning"))}</span>

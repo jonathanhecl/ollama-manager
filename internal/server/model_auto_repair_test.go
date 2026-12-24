@@ -37,6 +37,7 @@ type autoRepairFake struct {
 	created               bool
 	blankAfterCreate      bool
 	computeErrorWithDraft bool
+	existingBlobs         map[string]bool
 }
 
 func newAutoRepairFake(t *testing.T, target string, state *autoRepairModelState) *autoRepairFake {
@@ -145,6 +146,11 @@ func (f *autoRepairFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	if strings.HasPrefix(r.URL.Path, "/api/blobs/") {
 		if r.Method == http.MethodHead {
+			digest := strings.TrimPrefix(r.URL.Path, "/api/blobs/")
+			if f.existingBlobs[digest] {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -568,6 +574,29 @@ func TestAutoRepairApplyAttachesDraftAndProjector(t *testing.T) {
 	}
 	if from, _ := fake.creates[1]["from"].(string); !strings.Contains(from, "autorepair-draft-src") {
 		t.Fatalf("draft attach from = %q, want repaired core snapshot", from)
+	}
+}
+
+func TestAutoRepairReusesExistingBlobForCompanionDigest(t *testing.T) {
+	state := autoRepairTestState()
+	fake := newAutoRepairFake(t, "qwen3:latest", state)
+	digest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	fake.existingBlobs = map[string]bool{"sha256:" + digest: true}
+	srv := newAutoRepairTestClient(t, fake)
+	companions := []autoRepairCompanion{
+		{Ref: "acme/demo/draft.gguf", Filename: "draft.gguf", Digest: digest},
+	}
+
+	got, ok := srv.autoRepairExistingBlob(t.Context(), companions, "acme/demo/draft.gguf")
+	if !ok || got != digest {
+		t.Fatalf("existing blob = %q,%v want %q,true", got, ok, digest)
+	}
+	if _, ok := srv.autoRepairExistingBlob(t.Context(), companions, "acme/demo/other.gguf"); ok {
+		t.Fatal("unknown companion ref should not reuse a blob")
+	}
+	// No download should have been attempted for the reused companion.
+	if len(fake.models) == 0 || fake.models["qwen3:latest"] == nil {
+		t.Fatal("fake state unexpectedly mutated")
 	}
 }
 

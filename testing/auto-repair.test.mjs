@@ -65,6 +65,9 @@ test("auto repair frontend talks to the new preview/apply endpoints and streams 
   assert.ok(stopfixSrc.includes("/api/model-auto-repair/apply"));
   assert.ok(stopfixSrc.includes("Accept: \"text/event-stream\""));
   assert.ok(stopfixSrc.includes("autorepair-draft-select"));
+  assert.ok(stopfixSrc.includes("preselectSuggested = false"));
+  assert.ok(stopfixSrc.includes("const selected = defaultRef && item.ref === defaultRef ? \" selected\" : \"\";"));
+  assert.ok(stopfixSrc.includes('t("autorepair.draft_none"), true)'));
   assert.ok(stopfixSrc.includes("autorepair-projector-manual"));
   assert.ok(stopfixSrc.includes("autorepair-tune-toggle"));
   assert.ok(stopfixSrc.includes("draft_tuning"));
@@ -81,5 +84,5 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("repair.stopfix_btn")'));
   assert.ok(detailSrc.includes("openStopFixModal"));
   assert.ok(indexSrc.includes("Auto repair"));
-  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_03"));
+  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_04"));
 });

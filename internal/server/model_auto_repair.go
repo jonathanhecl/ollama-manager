@@ -765,6 +765,38 @@ func autoRepairTuneSnapshotTag(model string) string {
 	return model + ":autorepair-tune-src"
 }
 
+// autoRepairCompanionDigest returns the Hugging Face LFS sha256 for a selected
+// companion ref when the preview listed one. It lets apply reuse a blob that is
+// already in Ollama instead of downloading the same model again.
+func autoRepairCompanionDigest(companions []autoRepairCompanion, ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return ""
+	}
+	for _, companion := range companions {
+		if strings.TrimSpace(companion.Ref) != ref {
+			continue
+		}
+		digest := strings.ToLower(strings.TrimSpace(companion.Digest))
+		if hfSHA256Regex.MatchString(digest) {
+			return digest
+		}
+	}
+	return ""
+}
+
+func (s *Server) autoRepairExistingBlob(ctx context.Context, companions []autoRepairCompanion, ref string) (string, bool) {
+	digest := autoRepairCompanionDigest(companions, ref)
+	if digest == "" || s == nil || s.ollama == nil {
+		return "", false
+	}
+	ok, err := s.ollama.HeadBlob(ctx, "sha256:"+digest)
+	if err != nil || !ok {
+		return "", false
+	}
+	return digest, true
+}
+
 func (s *Server) benchDraftNumPredict(ctx context.Context, model string, draftNum int) (float64, int, error) {
 	opts := map[string]any{
 		"num_predict":       autoRepairTuneNumPredict,
@@ -839,12 +871,19 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 
 	var projectorHex string
 	if attachProjector {
-		emitProgress(emit, "downloading_projector", 0, 0, 0)
-		projectorHex, err = s.downloadProjector(ctx, strings.TrimSpace(req.Projector), func(done, total int64) {
-			emitProgress(emit, "downloading_projector", done, total, percentOf(done, total))
-		})
-		if err != nil {
-			return nil, fmt.Errorf("download vision projector: %w", err)
+		projectorRef := strings.TrimSpace(req.Projector)
+		var reused bool
+		projectorHex, reused = s.autoRepairExistingBlob(ctx, plan.ProjectorCompanions, projectorRef)
+		if reused {
+			emitProgress(emit, "downloading_projector", 1, 1, 100)
+		} else {
+			emitProgress(emit, "downloading_projector", 0, 0, 0)
+			projectorHex, err = s.downloadProjector(ctx, projectorRef, func(done, total int64) {
+				emitProgress(emit, "downloading_projector", done, total, percentOf(done, total))
+			})
+			if err != nil {
+				return nil, fmt.Errorf("download vision projector: %w", err)
+			}
 		}
 	}
 
@@ -915,10 +954,17 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 	// draft cannot revert the repaired core model.
 	draftAttached := false
 	if attachDraft {
-		emitProgress(emit, "downloading_draft", 0, 0, 0)
-		draftHex, dlErr := s.downloadDraft(ctx, strings.TrimSpace(req.Draft), func(done, total int64) {
-			emitProgress(emit, "downloading_draft", done, total, percentOf(done, total))
-		})
+		draftRef := strings.TrimSpace(req.Draft)
+		draftHex, reused := s.autoRepairExistingBlob(ctx, plan.DraftCompanions, draftRef)
+		var dlErr error
+		if reused {
+			emitProgress(emit, "downloading_draft", 1, 1, 100)
+		} else {
+			emitProgress(emit, "downloading_draft", 0, 0, 0)
+			draftHex, dlErr = s.downloadDraft(ctx, draftRef, func(done, total int64) {
+				emitProgress(emit, "downloading_draft", done, total, percentOf(done, total))
+			})
+		}
 		if dlErr != nil {
 			doTune = false
 			if !coreRebuild {

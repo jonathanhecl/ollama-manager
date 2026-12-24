@@ -29,11 +29,12 @@ import (
 const (
 	stopFixNumPredict = 64
 	// A thinking model can spend the whole first budget reasoning before it
-	// emits any visible text; the baseline probe retries with this budget.
-	stopFixNumPredictRetry = 256
+	// emits any visible text; the baseline probe retries with enough room for
+	// long reasoning chains to finish and reach the visible answer.
+	stopFixNumPredictRetry = 1024
 	stopFixMaxCandidates   = 10
 	stopFixMaxPromptRunes  = 400
-	stopFixProbeTimeout    = 180 * time.Second
+	stopFixProbeTimeout    = 300 * time.Second
 	stopFixMaxProbeChars   = 4000
 )
 

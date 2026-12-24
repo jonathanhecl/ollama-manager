@@ -289,6 +289,25 @@ func TestStopFixPreviewRetriesWhenTheModelIsStillThinking(t *testing.T) {
 	}
 }
 
+func TestStopFixPreviewRetriesLongReasoningWithLargerBudget(t *testing.T) {
+	fake := newStopFixFake(t, "Hello! How can I help you today?<|im_end|>", []string{"Hello"})
+	// A reasoning-heavy model can still be thinking after 256 tokens; the retry
+	// budget must leave enough room for the visible answer to begin.
+	fake.reasoningBudget = 256
+	srv := newStopFixTestServer(t, fake, t.TempDir())
+
+	preview, _, err := srv.buildStopFixPreview(t.Context(), "test-model", "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.NoStopProbe.Empty || preview.NoStopProbe.Reasoning {
+		t.Fatalf("the larger retry should return visible text, got %+v", preview.NoStopProbe)
+	}
+	if preview.Diagnosis != stopFixDiagnosisStops || !preview.NeedsFix {
+		t.Fatalf("diagnosis = %q needs_fix=%v, want stops/true", preview.Diagnosis, preview.NeedsFix)
+	}
+}
+
 func TestStopFixPreviewDoesNotJudgeStopsWhenTheModelOnlyReasons(t *testing.T) {
 	fake := newStopFixFake(t, "Hello! How can I help you today?", []string{"Hello"})
 	fake.reasoningBudget = stopFixNumPredictRetry

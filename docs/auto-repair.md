@@ -27,6 +27,7 @@ The confirmation dialog includes the expected capabilities and the changes that 
 - Detection uses runtime/model metadata only (Ollama `/api/show`, template markers, installed reference models, Hugging Face repo files); unknown signals are reported as unsupported instead of guessed from model or architecture names.
 - The core rebuild (stops, template, projector) is verified with a chat probe before any draft is attached. A draft is attached and verified as a separate step; if the draft probe fails, the repaired core is restored without the draft, tuning is skipped, and a warning explains why. If the core probe fails, the previous model is restored.
 - Verification failures include diagnostics instead of a generic message: whether the reply was empty or only reasoning, `done_reason`, token count, a reasoning excerpt, which changes were applied, and the rebuilt model's reported capabilities/renderer/parser/template length. The error also states that draft attachment and tuning were skipped when applicable.
+- Probe retries use a larger token budget (64 -> 1024 tokens, 300s timeout) so reasoning models can finish thinking before producing the visible reply instead of being restored as broken.
 - The model is snapshotted before rebuilding and the previous Modelfile is backed up.
 - Existing manual repair (`:fixed` flow) and the stop-only endpoints remain available.
 

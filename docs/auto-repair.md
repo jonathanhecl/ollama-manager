@@ -22,6 +22,8 @@ Before applying, the modal shows how the model will end up:
 
 The confirmation dialog includes the expected capabilities and the changes that will be applied. Options update the outcome live as you change the draft/projector selectors, manual references, tuning checkbox, or stop-token textarea.
 
+On success the modal closes and a toast reports the final `draft_num_predict` when draft tuning ran, including the tested value count, the saved number (even when `0` is the fastest option), and the best throughput. While apply is running, the live draft tuning table stays visible in the modal, and errors keep the modal open with diagnostics.
+
 When applying succeeds, the modal closes automatically and a toast confirms the repair; when draft tuning ran, the toast includes the final saved `draft_num_predict` value. Warnings are surfaced as toasts, while errors remain visible in the modal with the verification diagnostics.
 
 ## Safety

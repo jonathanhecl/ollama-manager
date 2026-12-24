@@ -147,7 +147,7 @@ type autoRepairResult struct {
 	Capabilities       []string              `json:"capabilities,omitempty"`
 	DraftAttached      bool                  `json:"draft_attached"`
 	ProjectorAttached  bool                  `json:"projector_attached"`
-	DraftNumPredict    int                   `json:"draft_num_predict,omitempty"`
+	DraftNumPredict    int                   `json:"draft_num_predict"`
 	DraftTuning        []autoRepairDraftTune `json:"draft_tuning,omitempty"`
 	Verify             stopFixProbeResult    `json:"verify"`
 	Warnings           []string              `json:"warnings,omitempty"`

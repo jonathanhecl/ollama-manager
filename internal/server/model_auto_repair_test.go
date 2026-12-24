@@ -336,6 +336,16 @@ func autoRepairTestState() *autoRepairModelState {
 	}
 }
 
+func TestAutoRepairResultSerializesZeroDraftNumPredict(t *testing.T) {
+	raw, err := json.Marshal(autoRepairResult{Model: "m", DraftNumPredict: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"draft_num_predict":0`) {
+		t.Fatalf("zero draft_num_predict was omitted: %s", raw)
+	}
+}
+
 func TestAutoRepairPreviewDetectsStopAndTemplateCapabilities(t *testing.T) {
 	state := autoRepairTestState()
 	state.template = `<|im_start|>{{ .Prompt }}<|im_end|>{{ if .Tools }}{{ end }}{{ if .Thinking }}{{ end }}`

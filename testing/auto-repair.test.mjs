@@ -81,6 +81,7 @@ test("auto repair i18n keys exist in English and Spanish", () => {
     "autorepair.applied_final_caps",
     "autorepair.toast_applied",
     "autorepair.toast_applied_draft",
+    "autorepair.toast_applied_tuned",
   ];
   for (const key of keys) {
     const matches = i18nSrc.match(new RegExp(`"${key.replace(".", "\\.")}"`, "g")) || [];
@@ -120,8 +121,9 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("repair.stopfix_btn")'));
   assert.ok(detailSrc.includes("openStopFixModal"));
   assert.ok(indexSrc.includes("Auto repair"));
-  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_07"));
+  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_08"));
   assert.ok(stopfixSrc.includes("closeStopFixModal();"));
   assert.ok(stopfixSrc.includes("autorepair.toast_applied_draft"));
+  assert.ok(stopfixSrc.includes("autorepair.toast_applied_tuned"));
   assert.ok(indexSrc.includes("/static/style.css?v=20261224_04"));
 });

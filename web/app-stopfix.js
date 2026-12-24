@@ -747,10 +747,25 @@ async function applyStopFix() {
     });
     if (!result) throw new Error("auto repair finished without a result");
     if (typeof refreshModels === "function") await refreshModels().catch(() => {});
-    const draftValue = Number(result.draft_num_predict || 0);
-    const message = draftValue > 0
-      ? t("autorepair.toast_applied_draft", { name: result.model, draft: draftValue })
-      : t("autorepair.toast_applied", { name: result.model });
+    const tuning = Array.isArray(result.draft_tuning) ? result.draft_tuning : [];
+    const draftValue = Number(result.draft_num_predict ?? 0);
+    const tuningBest = tuning.find((row) => !row.error && Number(row.draft_num_predict) === draftValue);
+    const tuningValid = tuning.some((row) => !row.error);
+    let message;
+    if (tuning.length > 0 && tuningValid) {
+      message = t("autorepair.toast_applied_tuned", {
+        name: result.model,
+        count: tuning.length,
+        draft: draftValue,
+      });
+      if (tuningBest && Number(tuningBest.tokens_per_second) > 0) {
+        message += ` (${Number(tuningBest.tokens_per_second).toFixed(2)} tok/s)`;
+      }
+    } else if (draftValue > 0) {
+      message = t("autorepair.toast_applied_draft", { name: result.model, draft: draftValue });
+    } else {
+      message = t("autorepair.toast_applied", { name: result.model });
+    }
     const warnings = result.warnings || [];
     closeStopFixModal();
     if (typeof toast === "function") {

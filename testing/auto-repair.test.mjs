@@ -50,6 +50,7 @@ test("auto repair i18n keys exist in English and Spanish", () => {
     "autorepair.stage.tuning_draft",
     "autorepair.stage.removing_draft",
     "autorepair.step.probe",
+    "autorepair.badge_probe_failed",
     "autorepair.toast_draft_removed",
     "autorepair.remove_draft_label",
     "autorepair.remove_draft_apply",
@@ -137,7 +138,7 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("repair.stopfix_btn")'));
   assert.ok(detailSrc.includes("openStopFixModal"));
   assert.ok(indexSrc.includes("Auto repair"));
-  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_10"));
+  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_11"));
   assert.ok(stopfixSrc.includes("closeStopFixModal();"));
   assert.ok(stopfixSrc.includes("autorepair.toast_applied_draft"));
   assert.ok(stopfixSrc.includes("autorepair.toast_tuning_breakdown"));
@@ -145,6 +146,6 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("detail.draft")'));
   assert.ok(detailSrc.includes("detail.draft_attached_value"));
   assert.ok(indexSrc.includes("/static/app-detail.js?v=20261224_10"));
-  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_13"));
+  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_14"));
   assert.ok(indexSrc.includes("/static/style.css?v=20261224_04"));
 });

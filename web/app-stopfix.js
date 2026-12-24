@@ -365,10 +365,13 @@ function renderAutoRepairPreview(preview) {
       </div>`
     : "";
 
-  const badgeTone = preview.needs_fix ? "pill-warn" : preview.supported ? "pill-good" : "pill-muted";
-  const badgeText = preview.needs_fix
-    ? t("autorepair.badge_repairable")
-    : preview.supported ? t("autorepair.badge_ok") : t("autorepair.badge_unsupported");
+  const probeFailed = !!preview.probe_error;
+  const badgeTone = probeFailed || preview.needs_fix ? "pill-warn" : preview.supported ? "pill-good" : "pill-muted";
+  const badgeText = probeFailed
+    ? t("autorepair.badge_probe_failed")
+    : preview.needs_fix
+      ? t("autorepair.badge_repairable")
+      : preview.supported ? t("autorepair.badge_ok") : t("autorepair.badge_unsupported");
 
   host.innerHTML = `
     <div class="stopfix-head">

@@ -763,7 +763,7 @@ func (s *Server) buildAutoRepairPreviewWithProgress(ctx context.Context, model, 
 		plan.Warnings = append(plan.Warnings, "The verification probe failed ("+probeErr.Error()+"). The attached draft is the most likely cause of the compute error; remove the draft to recover the model.")
 		filtered := []autoRepairStep{{ID: "probe", Status: autoRepairStatusMissing, Detail: probeErr.Error()}}
 		for _, step := range plan.Steps {
-			if step.ID == "thinking" || step.ID == "tools" {
+			if step.ID == "stops" || step.ID == "thinking" || step.ID == "tools" {
 				continue
 			}
 			if step.ID == "tuning" {

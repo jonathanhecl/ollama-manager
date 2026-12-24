@@ -494,8 +494,8 @@ async function applyStopFix() {
     statusHost.innerHTML = `<span class="stopfix-spinner" aria-hidden="true"></span>${escapeHtml(text)}`;
   };
   setStage(t("autorepair.applying"));
-  const willTuneDraft = tuneDraft && (preview.has_draft || !!draft);
-  if (willTuneDraft && resultHost) initAutoRepairLiveTuning(resultHost);
+  if (resultHost) resultHost.innerHTML = "";
+  stopFixState.liveTuning = null;
   try {
     const body = {
       model,
@@ -514,6 +514,7 @@ async function applyStopFix() {
         const stageKey = `autorepair.stage.${payload.stage}`;
         setStage(t(stageKey) || payload.stage);
       } else if (event === "draft_tuning") {
+        if (!stopFixState.liveTuning && resultHost) initAutoRepairLiveTuning(resultHost);
         if (payload.status === "running") {
           setStage(t("autorepair.tuning_testing", { value: payload.draft_num_predict }));
         }

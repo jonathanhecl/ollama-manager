@@ -794,13 +794,16 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 	tuneEnabled := req.TuneDraft == nil || *req.TuneDraft
 	willHaveDraft := plan.HasDraft || attachDraft
 	doTune := tuneEnabled && willHaveDraft
-	rebuild := setStops || templateChanged || attachDraft || attachProjector
+	// Core repairs (stops/template/projector) are staged before attaching a
+	// draft. If the draft later fails to verify, the repaired core model is
+	// kept instead of throwing away every fix with the draft.
+	coreRebuild := setStops || templateChanged || attachProjector
 
-	if !rebuild && !doTune {
+	if !coreRebuild && !attachDraft && !doTune {
 		return nil, errors.New("auto repair found nothing to change")
 	}
 
-	var projectorHex, draftHex string
+	var projectorHex string
 	if attachProjector {
 		emitProgress(emit, "downloading_projector", 0, 0, 0)
 		projectorHex, err = s.downloadProjector(ctx, strings.TrimSpace(req.Projector), func(done, total int64) {
@@ -810,18 +813,14 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 			return nil, fmt.Errorf("download vision projector: %w", err)
 		}
 	}
-	if attachDraft {
-		emitProgress(emit, "downloading_draft", 0, 0, 0)
-		draftHex, err = s.downloadDraft(ctx, strings.TrimSpace(req.Draft), func(done, total int64) {
-			emitProgress(emit, "downloading_draft", done, total, percentOf(done, total))
-		})
-		if err != nil {
-			return nil, fmt.Errorf("download draft model: %w", err)
-		}
+
+	backup, err := s.writeStopFixBackup(model, show.Modelfile)
+	if err != nil {
+		return nil, err
 	}
 
 	snapshot := ""
-	if rebuild {
+	if coreRebuild {
 		snapshot = autoRepairSnapshotTag(model)
 		_ = s.ollama.Delete(ctx, snapshot)
 		if err := s.ollama.Copy(ctx, model, snapshot); err != nil {
@@ -832,14 +831,9 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 		}()
 	}
 
-	backup, err := s.writeStopFixBackup(model, show.Modelfile)
-	if err != nil {
-		return nil, err
-	}
-
 	warnings := append([]string(nil), preview.Warnings...)
-	if rebuild {
-		createReq, err := s.buildAutoRepairCreateRequest(model, snapshot, show, plan, req, stops, setStops, attachDraft, draftHex, attachProjector, projectorHex)
+	if coreRebuild {
+		createReq, err := s.buildAutoRepairCreateRequest(model, snapshot, show, plan, stops, setStops, attachProjector, projectorHex)
 		if err != nil {
 			return nil, err
 		}
@@ -866,7 +860,7 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 		}
 	}
 
-	// Verification probe after the rebuild (or before tuning an unchanged model).
+	// Verification probe after the core rebuild (or a healthy existing model).
 	verify, verifyErr := s.probeStops(ctx, model, normalizeStopFixPrompt(req.Prompt), nil, false)
 	if verifyErr != nil || verify.Empty {
 		if snapshot != "" {
@@ -883,14 +877,81 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 		return nil, errors.New("the model did not answer after auto repair")
 	}
 
+	// Attach the draft as a second, independent step so a bad or incompatible
+	// draft cannot revert the repaired core model.
+	draftAttached := false
+	if attachDraft {
+		emitProgress(emit, "downloading_draft", 0, 0, 0)
+		draftHex, dlErr := s.downloadDraft(ctx, strings.TrimSpace(req.Draft), func(done, total int64) {
+			emitProgress(emit, "downloading_draft", done, total, percentOf(done, total))
+		})
+		if dlErr != nil {
+			doTune = false
+			if !coreRebuild {
+				return nil, fmt.Errorf("download draft model: %w", dlErr)
+			}
+			warnings = append(warnings, "Draft model could not be downloaded, so it was not attached and tuning was skipped; the core repair was kept: "+dlErr.Error())
+		} else {
+			draftBase := autoRepairDraftSnapshotTag(model)
+			_ = s.ollama.Delete(ctx, draftBase)
+			if copyErr := s.ollama.Copy(ctx, model, draftBase); copyErr != nil {
+				doTune = false
+				if coreRebuild {
+					warnings = append(warnings, "Could not snapshot the repaired model before attaching the draft; tuning was skipped: "+copyErr.Error())
+				} else {
+					return nil, fmt.Errorf("snapshot repaired model before attaching draft: %w", copyErr)
+				}
+			} else {
+				defer func() {
+					_ = s.ollama.Delete(context.WithoutCancel(ctx), draftBase)
+				}()
+				emitProgress(emit, "creating_model", 0, 0, 0)
+				_ = s.ollama.Unload(ctx, model)
+				attachErr := s.ollama.Create(ctx, ollama.CreateRequest{
+					Model:      model,
+					From:       draftBase,
+					DraftFiles: map[string]string{"draft.gguf": "sha256:" + draftHex},
+					Stream:     false,
+				})
+				var draftVerify stopFixProbeResult
+				var draftVerifyErr error
+				if attachErr == nil {
+					draftVerify, draftVerifyErr = s.probeStops(ctx, model, normalizeStopFixPrompt(req.Prompt), nil, false)
+				}
+				if attachErr != nil || draftVerifyErr != nil || draftVerify.Empty {
+					failure := "draft attach failed"
+					if attachErr != nil {
+						failure = fmt.Sprintf("draft attach failed: %v", attachErr)
+					} else if draftVerifyErr != nil {
+						failure = fmt.Sprintf("verification probe with draft failed: %v", draftVerifyErr)
+					} else {
+						failure = "the model did not answer with the draft attached"
+					}
+					restoreErr := s.restoreAutoRepair(ctx, model, draftBase)
+					if restoreErr != nil {
+						return nil, fmt.Errorf("%s; restoring the repaired model without the draft also failed: %v", failure, restoreErr)
+					}
+					doTune = false
+					if !coreRebuild {
+						return nil, fmt.Errorf("%s; the previous model was restored (Modelfile copy saved to %s)", failure, backup)
+					}
+					warnings = append(warnings, failure+"; the repaired model was restored without the draft and draft tuning was skipped.")
+				} else {
+					draftAttached = true
+					verify = draftVerify
+				}
+			}
+		}
+	}
+
 	result := &autoRepairResult{
 		Model:             model,
-		Replaced:          rebuild,
+		Replaced:          coreRebuild || draftAttached,
 		BackupPath:        backup,
 		Stops:             append([]string(nil), stops...),
 		StopFixed:         setStops,
 		TemplateChanged:   templateChanged,
-		DraftAttached:     attachDraft,
+		DraftAttached:     draftAttached,
 		ProjectorAttached: attachProjector,
 		Verify:            verify,
 		Warnings:          warnings,
@@ -1033,7 +1094,16 @@ func (s *Server) persistDraftNumPredict(ctx context.Context, model string, value
 	return nil
 }
 
-func (s *Server) buildAutoRepairCreateRequest(model, snapshot string, show *ollama.ShowResponse, plan *autoRepairPlan, req autoRepairRequest, stops []string, setStops, attachDraft bool, draftHex string, attachProjector bool, projectorHex string) (ollama.CreateRequest, error) {
+func autoRepairDraftSnapshotTag(model string) string {
+	slash := strings.LastIndex(model, "/")
+	colon := strings.LastIndex(model, ":")
+	if colon > slash {
+		return model[:colon] + ":autorepair-draft-src"
+	}
+	return model + ":autorepair-draft-src"
+}
+
+func (s *Server) buildAutoRepairCreateRequest(model, snapshot string, show *ollama.ShowResponse, plan *autoRepairPlan, stops []string, setStops, attachProjector bool, projectorHex string) (ollama.CreateRequest, error) {
 	blobs := extractBlobs(show.Modelfile)
 	if len(blobs) == 0 {
 		return ollama.CreateRequest{}, errors.New("model has no GGUF blob to rebuild from")
@@ -1057,9 +1127,7 @@ func (s *Server) buildAutoRepairCreateRequest(model, snapshot string, show *olla
 			"model.gguf":  mainDigest,
 			"mmproj.gguf": "sha256:" + projectorHex,
 		}
-		if attachDraft {
-			createReq.DraftFiles = map[string]string{"draft.gguf": "sha256:" + draftHex}
-		} else if existingDraft != "" {
+		if existingDraft != "" {
 			createReq.DraftFiles = map[string]string{"draft.gguf": existingDraft}
 		}
 		template := plan.PlannedTemplate
@@ -1081,9 +1149,6 @@ func (s *Server) buildAutoRepairCreateRequest(model, snapshot string, show *olla
 	}
 
 	createReq.From = snapshot
-	if attachDraft {
-		createReq.DraftFiles = map[string]string{"draft.gguf": "sha256:" + draftHex}
-	}
 	// autoRepairParams keeps the inherited stop list unless the repair
 	// explicitly changes it.
 	createReq.Parameters = s.autoRepairParams(show, stops, setStops, nil)

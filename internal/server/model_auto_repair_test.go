@@ -26,16 +26,17 @@ type autoRepairModelState struct {
 }
 
 type autoRepairFake struct {
-	mu               sync.Mutex
-	models           map[string]*autoRepairModelState
-	creates          []map[string]any
-	copies           []map[string]any
-	deletes          []string
-	chatCalls        int
-	tuneTPS          map[int]float64
-	target           string
-	created          bool
-	blankAfterCreate bool
+	mu                    sync.Mutex
+	models                map[string]*autoRepairModelState
+	creates               []map[string]any
+	copies                []map[string]any
+	deletes               []string
+	chatCalls             int
+	tuneTPS               map[int]float64
+	target                string
+	created               bool
+	blankAfterCreate      bool
+	computeErrorWithDraft bool
 }
 
 func newAutoRepairFake(t *testing.T, target string, state *autoRepairModelState) *autoRepairFake {
@@ -268,6 +269,10 @@ func (f *autoRepairFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.chatCalls++
 		s := f.current(req.Model)
+		if f.computeErrorWithDraft && s.hasDraft {
+			http.Error(w, `{"error":"llama-server completion error: Compute error."}`, http.StatusInternalServerError)
+			return
+		}
 		stops := s.stops
 		if override, ok := stopListFromOption(req.Options["stop"]); ok {
 			stops = override
@@ -508,17 +513,78 @@ func TestAutoRepairApplyAttachesDraftAndProjector(t *testing.T) {
 	if !result.DraftAttached || !result.ProjectorAttached {
 		t.Fatalf("result = %+v", result)
 	}
-	created := fake.creates[0]
-	files, _ := created["files"].(map[string]any)
+	if len(fake.creates) != 2 {
+		t.Fatalf("creates = %d, want projector core rebuild plus draft attach", len(fake.creates))
+	}
+	files, _ := fake.creates[0]["files"].(map[string]any)
 	if _, ok := files["model.gguf"]; !ok {
 		t.Fatalf("projector rebuild files = %+v", files)
 	}
 	if _, ok := files["mmproj.gguf"]; !ok {
 		t.Fatalf("projector rebuild missing mmproj: %+v", files)
 	}
-	drafts, _ := created["draft_files"].(map[string]any)
+	drafts, _ := fake.creates[1]["draft_files"].(map[string]any)
 	if _, ok := drafts["draft.gguf"]; !ok {
-		t.Fatalf("draft attach missing draft_files: %+v", created)
+		t.Fatalf("draft attach missing draft_files: %+v", fake.creates[1])
+	}
+	if from, _ := fake.creates[1]["from"].(string); !strings.Contains(from, "autorepair-draft-src") {
+		t.Fatalf("draft attach from = %q, want repaired core snapshot", from)
+	}
+}
+
+func TestAutoRepairKeepsCoreRepairWhenDraftVerificationFails(t *testing.T) {
+	state := autoRepairTestState()
+	state.stops = nil
+	state.template = `<|im_start|>{{ .Prompt }}<|im_end|>{{ if .Tools }}{{ end }}{{ if .Thinking }}{{ end }}`
+	fake := newAutoRepairFake(t, "qwen3:latest", state)
+	fake.computeErrorWithDraft = true
+	srv := newAutoRepairTestClient(t, fake)
+	oldClient := projectorHTTPClient
+	projectorHTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: 4,
+			Body:          io.NopCloser(strings.NewReader("GGUF")),
+			Header:        make(http.Header),
+			Request:       r,
+		}, nil
+	})}
+	t.Cleanup(func() { projectorHTTPClient = oldClient })
+
+	result, err := srv.applyAutoRepair(t.Context(), autoRepairRequest{
+		Model:       "qwen3:latest",
+		Prompt:      "hi",
+		Draft:       "acme/demo/draft.gguf",
+		AttachDraft: true,
+		Confirm:     true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("core repair should be kept despite draft failure: %v", err)
+	}
+	if !result.TemplateChanged {
+		t.Fatalf("template_changed = false, want true: %+v", result)
+	}
+	if result.DraftAttached {
+		t.Fatalf("draft_attached = true, want false: %+v", result)
+	}
+	if len(result.DraftTuning) != 0 {
+		t.Fatalf("tuning ran despite draft failure: %+v", result.DraftTuning)
+	}
+	if len(result.Warnings) == 0 || !strings.Contains(strings.Join(result.Warnings, "\n"), "without the draft") {
+		t.Fatalf("warnings = %+v, want draft failure explanation", result.Warnings)
+	}
+	if !hasCapability(result.Capabilities, "thinking") {
+		t.Fatalf("core thinking repair was lost: %+v", result.Capabilities)
+	}
+	restored := fake.models["qwen3:latest"]
+	if restored == nil {
+		t.Fatal("model missing after core restore")
+	}
+	if restored.hasDraft {
+		t.Fatalf("draft should have been removed on restore: %+v", restored)
+	}
+	if !templateHasThinkingMarker(restored.template) {
+		t.Fatalf("repaired template was lost: %q", restored.template)
 	}
 }
 

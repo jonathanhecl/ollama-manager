@@ -15,7 +15,8 @@ Manual Hugging Face references (`user/repo/file` or a full URL) are also accepte
 ## Safety
 
 - Detection uses runtime/model metadata only (Ollama `/api/show`, template markers, installed reference models, Hugging Face repo files); unknown signals are reported as unsupported instead of guessed from model or architecture names.
-- The model is snapshotted before rebuilding, the previous Modelfile is backed up, and the rebuild is verified with a chat probe. If verification fails, the previous model is restored.
+- The core rebuild (stops, template, projector) is verified with a chat probe before any draft is attached. A draft is attached and verified as a separate step; if the draft probe fails, the repaired core is restored without the draft, tuning is skipped, and a warning explains why. If the core probe fails, the previous model is restored.
+- The model is snapshotted before rebuilding and the previous Modelfile is backed up.
 - Existing manual repair (`:fixed` flow) and the stop-only endpoints remain available.
 
 ## API

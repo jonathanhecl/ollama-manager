@@ -142,7 +142,8 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("repair.stopfix_btn")'));
   assert.ok(detailSrc.includes("openStopFixModal"));
   assert.ok(indexSrc.includes("Auto repair"));
-  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_13"));
+  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_14"));
+  assert.ok(stopfixSrc.includes("setAutoRepairStatusText"));
   assert.ok(stopfixSrc.includes("closeStopFixModal();"));
   assert.ok(stopfixSrc.includes("autorepair.toast_applied_draft"));
   assert.ok(stopfixSrc.includes("autorepair.toast_tuning_breakdown"));

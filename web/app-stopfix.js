@@ -48,12 +48,36 @@ function renderAutoRepairShell(model) {
   return `<div class="repair-card stopfix-card autorepair-card">
     <div class="stopfix-model mono">${escapeHtml(model)}</div>
     <div id="stopfix-status" class="muted stopfix-status">
-      <span class="stopfix-spinner" aria-hidden="true"></span>${escapeHtml(t("autorepair.preview.connecting"))}
+      <span class="stopfix-spinner" aria-hidden="true"></span><span class="stopfix-status-text">${escapeHtml(t("autorepair.preview.connecting"))}</span>
     </div>
     <div id="stopfix-preview-steps" class="autorepair-preview-steps" aria-live="polite"></div>
     <div id="stopfix-apply-result" class="stopfix-apply-result"></div>
     <div id="stopfix-result"></div>
   </div>`;
+}
+
+// Updates the status label in place so the spinner DOM node survives progress
+// events and its CSS animation does not restart on every update.
+function setAutoRepairStatusText(text) {
+  const host = $("stopfix-status");
+  if (!host) return;
+  const value = String(text || "");
+  if (!value) {
+    host.textContent = "";
+    return;
+  }
+  let spinner = host.querySelector(".stopfix-spinner");
+  let label = host.querySelector(".stopfix-status-text");
+  if (!spinner) {
+    host.innerHTML = `<span class="stopfix-spinner" aria-hidden="true"></span><span class="stopfix-status-text"></span>`;
+    spinner = host.querySelector(".stopfix-spinner");
+    label = host.querySelector(".stopfix-status-text");
+  } else if (!label) {
+    label = document.createElement("span");
+    label.className = "stopfix-status-text";
+    host.appendChild(label);
+  }
+  if (label && label.textContent !== value) label.textContent = value;
 }
 
 function renderAutoRepairPreviewStep(payload) {
@@ -740,8 +764,7 @@ async function applyStopFix() {
     btn.textContent = t("autorepair.applying");
   }
   const setStage = (text) => {
-    if (!statusHost) return;
-    statusHost.innerHTML = `<span class="stopfix-spinner" aria-hidden="true"></span>${escapeHtml(text)}`;
+    setAutoRepairStatusText(text);
   };
   setStage(t("autorepair.applying"));
   if (resultHost) resultHost.innerHTML = "";

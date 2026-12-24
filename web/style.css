@@ -17538,3 +17538,7 @@ textarea.rag-entry-aliases.rag-limit-over { border-color: var(--danger, #dc2626)
   transform: scale(0.86);
   transform-origin: right center;
 }
+
+.autorepair-draft-choice:empty { display: none; }
+.autorepair-draft-choice-card { margin-top: 12px; padding: 12px; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; }
+.autorepair-choice-error { margin: 0 0 8px 0; }

@@ -745,6 +745,58 @@ func TestAutoRepairApplyBenchmarksAndPersistsDraftNumPredict(t *testing.T) {
 	}
 }
 
+func TestAutoRepairChooseDraftStopsBeforePersistingAndSavesSelectedValue(t *testing.T) {
+	state := autoRepairTestState()
+	state.stops = nil
+	state.hasDraft = true
+	state.draftDigest = "draft999"
+	fake := newAutoRepairFake(t, "qwen3:latest", state)
+	srv := newAutoRepairTestClient(t, fake)
+
+	result, err := srv.applyAutoRepair(t.Context(), autoRepairRequest{
+		Model:       "qwen3:latest",
+		Prompt:      "hi",
+		ChooseDraft: true,
+		Confirm:     true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.AwaitingDraftChoice {
+		t.Fatalf("awaiting_draft_choice = false, result = %+v", result)
+	}
+	if len(result.DraftTuning) != len(autoRepairTuneCandidates) {
+		t.Fatalf("tuning results = %+v", result.DraftTuning)
+	}
+	if result.DraftNumPredict != 4 {
+		t.Fatalf("recommended draft_num_predict = %d, want 4", result.DraftNumPredict)
+	}
+	if len(fake.creates) != 0 {
+		t.Fatalf("creates after benchmark = %d, want 0 before user choice", len(fake.creates))
+	}
+
+	chosen := 6
+	saved, err := srv.applyAutoRepair(t.Context(), autoRepairRequest{
+		Model:           "qwen3:latest",
+		Prompt:          "hi",
+		DraftNumPredict: &chosen,
+		Confirm:         true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.AwaitingDraftChoice || saved.DraftNumPredict != chosen {
+		t.Fatalf("saved result = %+v, want draft_num_predict=%d", saved, chosen)
+	}
+	if len(fake.creates) != 1 {
+		t.Fatalf("persist creates = %d, want 1", len(fake.creates))
+	}
+	params, _ := fake.creates[0]["parameters"].(map[string]any)
+	if got, _ := params["draft_num_predict"].(float64); int(got) != chosen {
+		t.Fatalf("persisted parameters = %+v, want draft_num_predict=%d", params, chosen)
+	}
+}
+
 func TestAutoRepairApplyAttachesDraftAndProjector(t *testing.T) {
 	state := autoRepairTestState()
 	state.stops = nil

@@ -43,6 +43,17 @@ test("auto repair i18n keys exist in English and Spanish", () => {
     "autorepair.tuning_status_running",
     "autorepair.tuning_status_done",
     "autorepair.stage.downloading_draft",
+    "autorepair.stage.saving_draft",
+    "autorepair.choosing_draft",
+    "autorepair.tuning_choice_status",
+    "autorepair.tuning_choice_title",
+    "autorepair.tuning_choice_hint",
+    "autorepair.tuning_choice_recommended",
+    "autorepair.tuning_choice_save",
+    "autorepair.tuning_choice_saving",
+    "autorepair.tuning_choice_saving_value",
+    "autorepair.tuning_choice_cancel",
+    "autorepair.tuning_choice_error",
     "autorepair.stage.reusing_projector",
     "autorepair.stage.reusing_draft",
     "autorepair.stage.verifying_model",
@@ -142,15 +153,20 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("repair.stopfix_btn")'));
   assert.ok(detailSrc.includes("openStopFixModal"));
   assert.ok(indexSrc.includes("Auto repair"));
-  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_14"));
+  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_15"));
   assert.ok(stopfixSrc.includes("setAutoRepairStatusText"));
   assert.ok(stopfixSrc.includes("closeStopFixModal();"));
+  assert.ok(stopfixSrc.includes("choose_draft: !removeDraft && tuneDraft"));
+  assert.ok(stopfixSrc.includes("awaiting_draft_choice"));
+  assert.ok(stopfixSrc.includes("renderAutoRepairDraftChoice"));
+  assert.ok(stopfixSrc.includes("saveChosenDraftChoice"));
+  assert.ok(stopfixSrc.includes("draft_num_predict: value"));
   assert.ok(stopfixSrc.includes("autorepair.toast_applied_draft"));
   assert.ok(stopfixSrc.includes("autorepair.toast_tuning_breakdown"));
   assert.ok(stopfixSrc.includes("autorepair.toast_applied_tuned"));
   assert.ok(detailSrc.includes('t("detail.draft")'));
   assert.ok(detailSrc.includes("detail.draft_attached_value"));
   assert.ok(indexSrc.includes("/static/app-detail.js?v=20261224_10"));
-  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_15"));
+  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_16"));
   assert.ok(indexSrc.includes("/static/style.css?v=20261224_04"));
 });

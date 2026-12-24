@@ -52,6 +52,7 @@ function renderAutoRepairShell(model) {
     </div>
     <div id="stopfix-preview-steps" class="autorepair-preview-steps" aria-live="polite"></div>
     <div id="stopfix-apply-result" class="stopfix-apply-result"></div>
+    <div id="autorepair-draft-choice" class="autorepair-draft-choice"></div>
     <div id="stopfix-result"></div>
   </div>`;
 }
@@ -431,6 +432,11 @@ function updateAutoRepairApplyState() {
   const preview = stopFixState?.preview;
   const btn = $("stopfix-apply-btn");
   if (!preview || !btn) return;
+  if (stopFixState?.awaitingDraftChoice) {
+    btn.disabled = true;
+    btn.textContent = t("autorepair.choosing_draft");
+    return;
+  }
   const removeDraft = !!preview.can_remove_draft && !!$("autorepair-remove-draft")?.checked;
   const tuneToggle = $("autorepair-tune-toggle");
   if (tuneToggle && preview.can_remove_draft) tuneToggle.disabled = removeDraft;
@@ -719,6 +725,108 @@ function updateAutoRepairLiveTuning(payload) {
   if (summary) summary.textContent = renderAutoRepairLiveTuningSummary();
 }
 
+function renderAutoRepairDraftChoice(result) {
+  const host = $("autorepair-draft-choice");
+  if (!host) return;
+  const tuning = Array.isArray(result.draft_tuning) ? result.draft_tuning : [];
+  const rows = tuning.filter((row) => !row.error).sort((a, b) => Number(b.tokens_per_second || 0) - Number(a.tokens_per_second || 0));
+  if (!rows.length) return;
+  const recommended = Number(result.draft_num_predict ?? rows[0].draft_num_predict);
+  const options = rows.map((row) => {
+    const value = Number(row.draft_num_predict);
+    const tps = Number(row.tokens_per_second || 0).toFixed(2);
+    const best = value === recommended ? ` · ${t("autorepair.tuning_choice_recommended")}` : "";
+    return `<option value="${value}"${value === recommended ? " selected" : ""}>${escapeHtml(`${value} — ${tps} tok/s${best}`)}</option>`;
+  }).join("");
+  host.innerHTML = `<div class="autorepair-section autorepair-draft-choice-card">
+    <h4>${escapeHtml(t("autorepair.tuning_choice_title"))}</h4>
+    <p class="muted">${escapeHtml(t("autorepair.tuning_choice_hint"))}</p>
+    <label class="autorepair-field"><span>${escapeHtml(t("autorepair.tuning_choice_label"))}</span>
+      <select id="autorepair-choice-select" class="autorepair-select">${options}</select>
+    </label>
+    <div class="repair-actions">
+      <button type="button" class="primary" id="autorepair-choice-save">${escapeHtml(t("autorepair.tuning_choice_save"))}</button>
+      <button type="button" class="ghost" id="autorepair-choice-cancel">${escapeHtml(t("autorepair.tuning_choice_cancel"))}</button>
+    </div>
+  </div>`;
+  $("autorepair-choice-save")?.addEventListener("click", () => {
+    const value = Number($("autorepair-choice-select")?.value ?? recommended);
+    void saveChosenDraftChoice(result, value);
+  });
+  $("autorepair-choice-cancel")?.addEventListener("click", () => closeStopFixModal());
+  host.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+async function saveChosenDraftChoice(pending, value) {
+  if (!stopFixState || stopFixState.applying) return;
+  const choiceHost = $("autorepair-draft-choice");
+  const saveBtn = $("autorepair-choice-save");
+  const cancelBtn = $("autorepair-choice-cancel");
+  stopFixState.applying = true;
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = t("autorepair.tuning_choice_saving"); }
+  if (cancelBtn) cancelBtn.disabled = true;
+  setAutoRepairStatusText(t("autorepair.tuning_choice_saving_value", { value }));
+  const restoreButtons = () => {
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = t("autorepair.tuning_choice_save"); }
+    if (cancelBtn) cancelBtn.disabled = false;
+  };
+  try {
+    let result = null;
+    await streamAutoRepairApply({
+      model: pending.model,
+      prompt: stopFixState.prompt || "",
+      confirm: true,
+      draft_num_predict: value,
+      tune_draft: false,
+    }, (event, payload) => {
+      if (event === "progress") {
+        const stageKey = `autorepair.stage.${payload.stage}`;
+        setAutoRepairStatusText(t(stageKey) || payload.stage);
+      } else if (event === "error") {
+        throw new Error(payload?.error || String(payload || ""));
+      } else if (event === "done") {
+        result = payload;
+      }
+    });
+    if (!result) throw new Error("auto repair finished without a result");
+    if (typeof refreshModels === "function") await refreshModels().catch(() => {});
+    const tuning = Array.isArray(pending.draft_tuning) ? pending.draft_tuning : [];
+    const chosen = tuning.find((row) => Number(row.draft_num_predict) === Number(value));
+    const modelName = result.model || pending.model;
+    let message = t("autorepair.toast_applied_tuned", {
+      name: modelName,
+      count: tuning.length || 1,
+      draft: value,
+    });
+    if (chosen && Number(chosen.tokens_per_second) > 0) {
+      message += ` (${Number(chosen.tokens_per_second).toFixed(2)} tok/s)`;
+    }
+    const breakdown = tuning
+      .filter((row) => !row.error)
+      .map((row) => `${row.draft_num_predict}=${Number(row.tokens_per_second || 0).toFixed(2)} tok/s`)
+      .join(" · ");
+    if (breakdown) message += ` · ${t("autorepair.toast_tuning_breakdown", { results: breakdown })}`;
+    const warnings = result.warnings || [];
+    closeStopFixModal();
+    if (typeof toast === "function") {
+      toast(message, "success");
+      if (warnings.length) toast(warnings.join(" "), "warning");
+    }
+  } catch (err) {
+    if (stopFixState) stopFixState.applying = false;
+    if (choiceHost) {
+      const errorHtml = `<p class="stopfix-warning autorepair-error autorepair-choice-error">⚠️ ${escapeHtml(t("state.error_prefix") + (err.message || String(err)))}</p>`;
+      const existing = choiceHost.querySelector(".autorepair-choice-error");
+      if (existing) existing.outerHTML = errorHtml;
+      else choiceHost.insertAdjacentHTML("afterbegin", errorHtml);
+    }
+    setAutoRepairStatusText(t("autorepair.tuning_choice_error"));
+    restoreButtons();
+  } finally {
+    if (stopFixState) stopFixState.applying = false;
+  }
+}
+
 async function applyStopFix() {
   if (!stopFixState || stopFixState.applying) return;
   const model = stopFixState.model;
@@ -768,8 +876,12 @@ async function applyStopFix() {
   };
   setStage(t("autorepair.applying"));
   if (resultHost) resultHost.innerHTML = "";
+  const choiceHost = $("autorepair-draft-choice");
+  if (choiceHost) choiceHost.innerHTML = "";
   if (resultHost) resultHost.scrollIntoView({ block: "nearest", behavior: "smooth" });
   stopFixState.liveTuning = null;
+  stopFixState.awaitingDraftChoice = false;
+  stopFixState.pendingDraftChoice = null;
   try {
     const body = {
       model,
@@ -779,6 +891,7 @@ async function applyStopFix() {
       attach_draft: !removeDraft && !!draft,
       attach_projector: !removeDraft && !!projector,
       tune_draft: tuneDraft,
+      choose_draft: !removeDraft && tuneDraft,
       confirm: true,
     };
     if (removeDraft) body.remove_draft = true;
@@ -799,6 +912,14 @@ async function applyStopFix() {
       }
     });
     if (!result) throw new Error("auto repair finished without a result");
+    if (result.awaiting_draft_choice) {
+      if (typeof refreshModels === "function") await refreshModels().catch(() => {});
+      stopFixState.awaitingDraftChoice = true;
+      stopFixState.pendingDraftChoice = result;
+      setAutoRepairStatusText(t("autorepair.tuning_choice_status"));
+      renderAutoRepairDraftChoice(result);
+      return;
+    }
     if (typeof refreshModels === "function") await refreshModels().catch(() => {});
     const tuning = Array.isArray(result.draft_tuning) ? result.draft_tuning : [];
     const draftValue = Number(result.draft_num_predict ?? 0);
@@ -862,7 +983,7 @@ function openStopFixModal(model, prompt = "", msgId = "") {
   if (!modal) return;
   const name = String(model || "").trim();
   if (!name) return;
-  stopFixState = { model: name, prompt: prompt || "", msgId: msgId || "", preview: null, applying: false };
+  stopFixState = { model: name, prompt: prompt || "", msgId: msgId || "", preview: null, applying: false, awaitingDraftChoice: false, pendingDraftChoice: null };
   $("stopfix-modal-title").textContent = `${t("stopfix.title")} · ${name}`;
   $("stopfix-modal-body").innerHTML = renderAutoRepairShell(name);
   modal.hidden = false;

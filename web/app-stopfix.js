@@ -48,10 +48,33 @@ function renderAutoRepairShell(model) {
   return `<div class="repair-card stopfix-card autorepair-card">
     <div class="stopfix-model mono">${escapeHtml(model)}</div>
     <div id="stopfix-status" class="muted stopfix-status">
-      <span class="stopfix-spinner" aria-hidden="true"></span>${escapeHtml(t("autorepair.running"))}
+      <span class="stopfix-spinner" aria-hidden="true"></span>${escapeHtml(t("autorepair.preview.connecting"))}
     </div>
+    <div id="stopfix-preview-steps" class="autorepair-preview-steps" aria-live="polite"></div>
     <div id="stopfix-result"></div>
   </div>`;
+}
+
+function renderAutoRepairPreviewStep(payload) {
+  const host = $("stopfix-preview-steps");
+  if (!host || !payload || !payload.id) return;
+  let row = Array.from(host.children).find((el) => el.dataset.previewStep === payload.id);
+  if (!row) {
+    row = document.createElement("div");
+    row.dataset.previewStep = payload.id;
+    host.appendChild(row);
+  }
+  const status = payload.status || "running";
+  row.className = `autorepair-preview-step is-${status}`;
+  const label = t(`autorepair.preview.${payload.id}`) || payload.id;
+  const icon = status === "running"
+    ? '<span class="stopfix-spinner" aria-hidden="true"></span>'
+    : status === "error" ? "⚠️" : "✓";
+  row.innerHTML = `<span class="autorepair-preview-icon">${icon}</span>
+    <div class="autorepair-preview-body">
+      <strong>${escapeHtml(label)}</strong>
+      ${payload.detail ? `<span class="muted">${escapeHtml(payload.detail)}</span>` : ""}
+    </div>`;
 }
 
 function renderCompanionSelect(id, companions, noneLabel) {
@@ -70,6 +93,8 @@ function renderAutoRepairPreview(preview) {
   if (!host) return;
   const status = $("stopfix-status");
   if (status) status.textContent = "";
+  const progress = $("stopfix-preview-steps");
+  if (progress) progress.innerHTML = "";
 
   const stopFix = preview.stop_fix || null;
   const notes = (preview.notes || []).map((n) => `<p class="stopfix-note">${escapeHtml(n)}</p>`).join("");
@@ -247,16 +272,70 @@ function updateAutoRepairApplyState() {
 async function runStopFixPreview() {
   if (!stopFixState) return;
   const status = $("stopfix-status");
+  const steps = $("stopfix-preview-steps");
+  if (status) status.textContent = t("autorepair.preview.connecting");
+  if (steps) steps.innerHTML = "";
+  let preview = null;
   try {
-    const preview = await api("/api/model-auto-repair/preview", {
-      method: "POST",
-      body: { model: stopFixState.model, prompt: stopFixState.prompt || "" },
-    });
-    if (!stopFixState) return;
+    await streamAutoRepairPreview(
+      { model: stopFixState.model, prompt: stopFixState.prompt || "" },
+      (event, payload) => {
+        if (!stopFixState) return;
+        if (event === "preview_progress") {
+          if (status) status.textContent = "";
+          renderAutoRepairPreviewStep(payload);
+        } else if (event === "done") {
+          preview = payload;
+        }
+      },
+    );
+    if (!stopFixState || !preview) return;
     stopFixState.preview = preview;
     renderAutoRepairPreview(preview);
   } catch (err) {
     if (status) status.textContent = t("state.error_prefix") + (err.message || String(err));
+  }
+}
+
+async function streamAutoRepairPreview(body, onEvent) {
+  const res = await fetch("/api/model-auto-repair/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    let message = text;
+    try {
+      const parsed = JSON.parse(text);
+      message = parsed.error || text;
+    } catch { /* keep text */ }
+    throw new Error(message || `HTTP ${res.status}`);
+  }
+  if (!res.body) throw new Error("streaming response unavailable");
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buffer.indexOf("\n\n")) >= 0) {
+      const block = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      let event = "message";
+      let data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (!data) continue;
+      let payload;
+      try { payload = JSON.parse(data); } catch { continue; }
+      onEvent(event, payload);
+      if (event === "error") throw new Error(payload?.error || "auto repair preview failed");
+    }
   }
 }
 

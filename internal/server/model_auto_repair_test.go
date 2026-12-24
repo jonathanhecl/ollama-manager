@@ -361,6 +361,45 @@ func TestAutoRepairPreviewDetectsStopAndTemplateCapabilities(t *testing.T) {
 	}
 }
 
+func TestAutoRepairPreviewStreamsProgressEvents(t *testing.T) {
+	state := autoRepairTestState()
+	state.template = `<|im_start|>{{ .Prompt }}<|im_end|>{{ if .Tools }}{{ end }}{{ if .Thinking }}{{ end }}`
+	fake := newAutoRepairFake(t, "hf.co/acme/demo:Q4_K_M", state)
+	srv := newAutoRepairTestClient(t, fake)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/model-auto-repair/preview", strings.NewReader(`{"model":"hf.co/acme/demo:Q4_K_M","prompt":"hi"}`))
+	req.Header.Set("Accept", "text/event-stream")
+	rec := httptest.NewRecorder()
+	srv.handleAutoRepairPreview(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Fatalf("content-type = %q", ct)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"event: preview_progress",
+		`"id":"read_model"`,
+		`"id":"probe_current"`,
+		`"id":"probe_no_stops"`,
+		`"id":"evaluate_stops"`,
+		`"id":"check_capabilities"`,
+		`"id":"check_companions"`,
+		`"id":"build_plan"`,
+		"event: done",
+		`"template_changed":true`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("SSE body missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Count(body, `"id":"read_model"`) != 2 {
+		t.Fatalf("expected running+done for read_model:\n%s", body)
+	}
+}
+
 func TestAutoRepairApplyRebuildsSameModelInPlace(t *testing.T) {
 	state := autoRepairTestState()
 	state.template = `<|im_start|>{{ .Prompt }}<|im_end|>{{ if .Tools }}{{ end }}{{ if .Thinking }}{{ end }}`

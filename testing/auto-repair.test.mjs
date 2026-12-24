@@ -17,6 +17,14 @@ test("auto repair i18n keys exist in English and Spanish", () => {
     "repair.stopfix_note",
     "stopfix.title",
     "autorepair.running",
+    "autorepair.preview.connecting",
+    "autorepair.preview.read_model",
+    "autorepair.preview.probe_current",
+    "autorepair.preview.probe_no_stops",
+    "autorepair.preview.evaluate_stops",
+    "autorepair.preview.check_capabilities",
+    "autorepair.preview.check_companions",
+    "autorepair.preview.build_plan",
     "autorepair.badge_repairable",
     "autorepair.section_companions",
     "autorepair.draft_label",
@@ -63,11 +71,15 @@ test("auto repair frontend talks to the new preview/apply endpoints and streams 
   assert.ok(stopfixSrc.includes("initAutoRepairLiveTuning"));
   assert.ok(stopfixSrc.includes("updateAutoRepairLiveTuning"));
   assert.ok(stopfixSrc.includes("autorepair-live-tuning-body"));
+  assert.ok(stopfixSrc.includes("streamAutoRepairPreview"));
+  assert.ok(stopfixSrc.includes("preview_progress"));
+  assert.ok(stopfixSrc.includes("renderAutoRepairPreviewStep"));
+  assert.ok(stopfixSrc.includes("stopfix-preview-steps"));
 });
 
 test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("repair.stopfix_btn")'));
   assert.ok(detailSrc.includes("openStopFixModal"));
   assert.ok(indexSrc.includes("Auto repair"));
-  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_02"));
+  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_03"));
 });

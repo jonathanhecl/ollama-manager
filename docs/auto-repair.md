@@ -21,5 +21,5 @@ Manual Hugging Face references (`user/repo/file` or a full URL) are also accepte
 
 ## API
 
-- `POST /api/model-auto-repair/preview` — returns the diagnosis steps, stop-fix details, companion candidates, and the planned template/capability changes.
+- `POST /api/model-auto-repair/preview` — returns the diagnosis steps, stop-fix details, companion candidates, and the planned template/capability changes. With `Accept: text/event-stream` it streams `preview_progress` events for each diagnostic step (`read_model`, `probe_current`, `probe_no_stops`, `evaluate_stops`, `check_capabilities`, `check_companions`, `build_plan`) followed by `done` with the preview or `error`.
 - `POST /api/model-auto-repair/apply` — streams SSE progress events (`progress`, `done`, `error`) and rebuilds the model in place. Request fields: `model`, `prompt`, optional `stops`, optional `draft`, `projector`, `tune_draft`, and `confirm: true`.

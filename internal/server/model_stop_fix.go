@@ -291,13 +291,30 @@ func classifyStopCandidate(base, probe stopFixProbeResult) (string, string) {
 // Preview
 // ---------------------------------------------------------------------------
 
+func emitStopFixPreviewProgress(emit func(event string, payload any), id, status, detail string) {
+	if emit == nil {
+		return
+	}
+	emit("preview_progress", map[string]any{
+		"id":     id,
+		"status": status,
+		"detail": detail,
+	})
+}
+
 func (s *Server) buildStopFixPreview(ctx context.Context, model, prompt string) (*stopFixPreview, *ollama.ShowResponse, error) {
+	return s.buildStopFixPreviewWithProgress(ctx, model, prompt, nil)
+}
+
+func (s *Server) buildStopFixPreviewWithProgress(ctx context.Context, model, prompt string, emit func(event string, payload any)) (*stopFixPreview, *ollama.ShowResponse, error) {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return nil, nil, errors.New("missing model name")
 	}
+	emitStopFixPreviewProgress(emit, "read_model", "running", "")
 	show, err := s.ollama.Show(ctx, model)
 	if err != nil {
+		emitStopFixPreviewProgress(emit, "read_model", "error", err.Error())
 		return nil, nil, fmt.Errorf("read model: %w", err)
 	}
 	if show == nil {
@@ -305,8 +322,11 @@ func (s *Server) buildStopFixPreview(ctx context.Context, model, prompt string) 
 	}
 	if caps := show.Capabilities; len(caps) > 0 &&
 		slices.Contains(caps, "embedding") && !slices.Contains(caps, "completion") {
-		return nil, nil, fmt.Errorf("%s is an embedding model and cannot chat", model)
+		err := fmt.Errorf("%s is an embedding model and cannot chat", model)
+		emitStopFixPreviewProgress(emit, "read_model", "error", err.Error())
+		return nil, nil, err
 	}
+	emitStopFixPreviewProgress(emit, "read_model", "done", "Loaded model metadata.")
 
 	_, currentStops := parseShowParameters(show.Parameters)
 	prompt = normalizeStopFixPrompt(prompt)
@@ -327,25 +347,47 @@ func (s *Server) buildStopFixPreview(ctx context.Context, model, prompt string) 
 			preview.Notes = append(preview.Notes, localErr.Error()+"; the stop fix only works on local GGUF models.")
 		}
 		preview.Modelfile = displayModelfile(show.Modelfile, currentStops)
+		emitStopFixPreviewProgress(emit, "evaluate_stops", "done", "Stop probing is not supported for this model.")
 		return preview, show, nil
 	}
 
+	emitStopFixPreviewProgress(emit, "probe_current", "running", "")
 	current, err := s.probeStops(ctx, model, prompt, nil, false)
 	if err != nil {
+		emitStopFixPreviewProgress(emit, "probe_current", "error", err.Error())
 		return nil, nil, err
 	}
 	preview.CurrentProbe = current
+	currentDetail := fmt.Sprintf("Answered with the current stop tokens (%d tokens).", current.EvalCount)
+	if current.Empty {
+		currentDetail = "Blank reply with the current stop tokens."
+		if current.Reasoning {
+			currentDetail = "Only reasoning within the probe budget; no visible answer."
+		}
+	}
+	emitStopFixPreviewProgress(emit, "probe_current", "done", currentDetail)
 	if !current.Empty {
 		preview.Notes = append(preview.Notes, "The model answered with its current stop tokens, so there is nothing to fix.")
 		preview.Modelfile = displayModelfile(show.Modelfile, currentStops)
+		emitStopFixPreviewProgress(emit, "evaluate_stops", "done", "Nothing to fix: the model answers with its current stop tokens.")
 		return preview, show, nil
 	}
 
+	emitStopFixPreviewProgress(emit, "probe_no_stops", "running", "")
 	plain, err := s.probeStops(ctx, model, prompt, nil, true)
 	if err != nil {
+		emitStopFixPreviewProgress(emit, "probe_no_stops", "error", err.Error())
 		return nil, nil, err
 	}
 	preview.NoStopProbe = plain
+	plainDetail := fmt.Sprintf("Answered with every stop disabled (%d tokens).", plain.EvalCount)
+	if plain.Empty {
+		plainDetail = "Still blank with every stop disabled."
+		if plain.Reasoning {
+			plainDetail = "Only reasoning within the probe budget; no visible answer."
+		}
+	}
+	emitStopFixPreviewProgress(emit, "probe_no_stops", "done", plainDetail)
 	if plain.Empty {
 		preview.Diagnosis = stopFixDiagnosisTemplate
 		if plain.Reasoning {
@@ -355,6 +397,7 @@ func (s *Server) buildStopFixPreview(ctx context.Context, model, prompt string) 
 		}
 		preview.Warnings = append(preview.Warnings, "This looks like a template, renderer or prompt-format problem. Fix the template from Repair options instead of the stop tokens.")
 		preview.Modelfile = displayModelfile(show.Modelfile, currentStops)
+		emitStopFixPreviewProgress(emit, "evaluate_stops", "done", "Not a stop problem: blank even with every stop disabled.")
 		return preview, show, nil
 	}
 
@@ -387,10 +430,12 @@ func (s *Server) buildStopFixPreview(ctx context.Context, model, prompt string) 
 		addCandidate(stop, "template")
 	}
 
+	emitStopFixPreviewProgress(emit, "evaluate_stops", "running", fmt.Sprintf("Testing %d candidate stop token(s).", len(candidates)))
 	verdicts := make(map[string]string, len(candidates))
 	for _, stop := range candidates {
 		probe, err := s.probeStops(ctx, model, prompt, []string{stop}, false)
 		if err != nil {
+			emitStopFixPreviewProgress(emit, "evaluate_stops", "error", err.Error())
 			return nil, nil, err
 		}
 		verdict, evidence := classifyStopCandidate(plain, probe)
@@ -437,6 +482,7 @@ func (s *Server) buildStopFixPreview(ctx context.Context, model, prompt string) 
 	if plain.DoneReason == "length" && len(proposed) == 0 {
 		preview.Warnings = append(preview.Warnings, "Without any stop the model runs to the token limit: add the right terminator by hand if the answer is cut at the end.")
 	}
+	emitStopFixPreviewProgress(emit, "evaluate_stops", "done", fmt.Sprintf("Evaluated %d candidate stop token(s); proposed %d stop token(s).", len(candidates), len(proposed)))
 	return preview, show, nil
 }
 

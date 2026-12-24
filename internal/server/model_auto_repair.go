@@ -444,10 +444,11 @@ func autoRepairPinnedURL(repo, revision, filename string) string {
 }
 
 // autoRepairPlanFromShow builds the non-destructive diagnosis/plan for a model.
-func (s *Server) autoRepairPlanFromShow(ctx context.Context, model, prompt string, show *ollama.ShowResponse, stopPreview *stopFixPreview) *autoRepairPlan {
+func (s *Server) autoRepairPlanFromShow(ctx context.Context, model, prompt string, show *ollama.ShowResponse, stopPreview *stopFixPreview, emit func(event string, payload any)) *autoRepairPlan {
 	if show == nil {
 		show = &ollama.ShowResponse{}
 	}
+	emitStopFixPreviewProgress(emit, "check_capabilities", "running", "")
 	plan := &autoRepairPlan{
 		Supported:           stopPreview != nil && stopPreview.Supported,
 		HasProjector:        len(show.ProjectorInfo) > 0,
@@ -526,6 +527,7 @@ func (s *Server) autoRepairPlanFromShow(ctx context.Context, model, prompt strin
 			plan.Warnings = append(plan.Warnings, "The chat template will be regenerated to add the missing capability tags; inspect the verification reply after applying.")
 		}
 	}
+	emitStopFixPreviewProgress(emit, "check_capabilities", "done", autoRepairCapabilityProgressDetail(plan))
 
 	// Stop step derived from the existing stop-fix preview.
 	stopStep := autoRepairStep{ID: "stops", Status: autoRepairStatusOK, Detail: "the model answered with its current stops"}
@@ -541,6 +543,7 @@ func (s *Server) autoRepairPlanFromShow(ctx context.Context, model, prompt strin
 	}
 
 	// Hugging Face companion lookup (best effort, bounded).
+	emitStopFixPreviewProgress(emit, "check_companions", "running", "")
 	if repoName, tag, ok := parseHFJobName(model); ok {
 		plan.SourceRepo = repoName
 		if !plan.HasDraft || !plan.HasProjector {
@@ -551,6 +554,7 @@ func (s *Server) autoRepairPlanFromShow(ctx context.Context, model, prompt strin
 				if !plan.HasDraft || !plan.HasProjector {
 					plan.Notes = append(plan.Notes, "Could not read the Hugging Face repo for companion files: "+sanitizeHFErr(err).Error())
 				}
+				emitStopFixPreviewProgress(emit, "check_companions", "done", fmt.Sprintf("Could not read companion files from %s: %v", repoName, sanitizeHFErr(err)))
 			} else {
 				mainQuant := show.Details.QuantizationLevel
 				var suggestedDraft string
@@ -575,8 +579,13 @@ func (s *Server) autoRepairPlanFromShow(ctx context.Context, model, prompt strin
 						Suggested: len(plan.ProjectorCompanions) == 0,
 					})
 				}
+				emitStopFixPreviewProgress(emit, "check_companions", "done", fmt.Sprintf("Found %d draft candidate(s) and %d vision projector(s) in the source repo.", len(plan.DraftCompanions), len(plan.ProjectorCompanions)))
 			}
+		} else {
+			emitStopFixPreviewProgress(emit, "check_companions", "done", "Draft and vision projector are already attached.")
 		}
+	} else {
+		emitStopFixPreviewProgress(emit, "check_companions", "done", "Not a Hugging Face model; companion lookup skipped.")
 	}
 
 	// Draft step.
@@ -615,6 +624,20 @@ func (s *Server) autoRepairPlanFromShow(ctx context.Context, model, prompt strin
 	return plan
 }
 
+func autoRepairCapabilityProgressDetail(plan *autoRepairPlan) string {
+	word := func(has, need bool) string {
+		switch {
+		case has:
+			return "ok"
+		case need:
+			return "add"
+		default:
+			return "not detected"
+		}
+	}
+	return fmt.Sprintf("thinking: %s; tools: %s.", word(plan.HasThinking, plan.NeedsThinking), word(plan.HasTools, plan.NeedsTools))
+}
+
 func appendUniqueFold(list []string, value string) []string {
 	if hasCapability(list, value) {
 		return list
@@ -636,18 +659,23 @@ func firstNonEmpty(values ...string) string {
 // ---------------------------------------------------------------------------
 
 func (s *Server) buildAutoRepairPreview(ctx context.Context, model, prompt string) (*autoRepairPreview, *ollama.ShowResponse, *autoRepairPlan, error) {
+	return s.buildAutoRepairPreviewWithProgress(ctx, model, prompt, nil)
+}
+
+func (s *Server) buildAutoRepairPreviewWithProgress(ctx context.Context, model, prompt string, emit func(event string, payload any)) (*autoRepairPreview, *ollama.ShowResponse, *autoRepairPlan, error) {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return nil, nil, nil, errors.New("missing model name")
 	}
-	stopPreview, show, err := s.buildStopFixPreview(ctx, model, prompt)
+	stopPreview, show, err := s.buildStopFixPreviewWithProgress(ctx, model, prompt, emit)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if show == nil {
 		show = &ollama.ShowResponse{}
 	}
-	plan := s.autoRepairPlanFromShow(ctx, model, prompt, show, stopPreview)
+	plan := s.autoRepairPlanFromShow(ctx, model, prompt, show, stopPreview, emit)
+	emitStopFixPreviewProgress(emit, "build_plan", "running", "")
 	tuneDefault := plan.HasDraft || len(plan.DraftCompanions) > 0
 	candidates := append([]int(nil), autoRepairTuneCandidates...)
 	if plan.CurrentDraftPredict > 0 && !slices.Contains(candidates, plan.CurrentDraftPredict) {
@@ -691,6 +719,12 @@ func (s *Server) buildAutoRepairPreview(ctx context.Context, model, prompt strin
 		preview.Warnings = append(preview.Warnings, stopPreview.Warnings...)
 	}
 	preview.HasActions = preview.NeedsFix || len(preview.DraftCompanions) > 0 || len(preview.ProjectorCompanions) > 0
+	actions := len(preview.MissingCapabilities)
+	if preview.StopFix != nil && preview.StopFix.NeedsFix {
+		actions++
+	}
+	actions += len(preview.DraftCompanions) + len(preview.ProjectorCompanions)
+	emitStopFixPreviewProgress(emit, "build_plan", "done", fmt.Sprintf("Repair plan ready (%d step(s), %d optional action(s)).", len(preview.Steps), actions))
 	return preview, show, plan, nil
 }
 
@@ -1198,9 +1232,41 @@ func (s *Server) handleAutoRepairPreview(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid body: %w", err))
 		return
 	}
-	preview, _, _, err := s.buildAutoRepairPreview(r.Context(), body.Model, body.Prompt)
+	isStream := strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+	var flusher http.Flusher
+	var emit func(event string, payload any)
+	if isStream {
+		if f, ok := w.(http.Flusher); ok {
+			flusher = f
+		} else {
+			isStream = false
+		}
+	}
+	if isStream {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+		emit = func(event string, payload any) {
+			buf, _ := json.Marshal(payload)
+			if event != "" {
+				fmt.Fprintf(w, "event: %s\n", event)
+			}
+			fmt.Fprintf(w, "data: %s\n\n", buf)
+			flusher.Flush()
+		}
+	}
+	preview, _, _, err := s.buildAutoRepairPreviewWithProgress(r.Context(), body.Model, body.Prompt, emit)
 	if err != nil {
+		if isStream {
+			emit("error", map[string]any{"error": err.Error()})
+			return
+		}
 		writeStopFixError(w, err)
+		return
+	}
+	if isStream {
+		emit("done", preview)
 		return
 	}
 	writeJSON(w, http.StatusOK, preview)

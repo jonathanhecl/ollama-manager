@@ -3661,6 +3661,42 @@ button.chat-edit-attach-thumb-wrap:hover {
   border-color: rgba(96, 165, 250, 0.35);
   background: rgba(96, 165, 250, 0.08);
 }
+.autorepair-preview-steps {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+.autorepair-preview-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border, #2a2a2a);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.autorepair-preview-step.is-done {
+  opacity: 0.85;
+}
+.autorepair-preview-step.is-error {
+  border-color: var(--danger, #e05252);
+}
+.autorepair-preview-icon {
+  width: 18px;
+  min-width: 18px;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  line-height: 1.4;
+}
+.autorepair-preview-body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.autorepair-preview-body .muted {
+  font-size: 12px;
+}
 .autorepair-steps {
   display: flex;
   flex-direction: column;

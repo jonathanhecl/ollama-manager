@@ -1293,6 +1293,7 @@ func (k *sessionSink) applyLocked(event string, payload any, msg *SessionMessage
 			msg.ResearchProgress = rp
 		}
 	case "done":
+		k.promoteUnclosedThinkLocked(sessionDoneReason(payload))
 		k.closeThinkLocked()
 		k.applyDoneLocked(payload, msg)
 		msg.Pending = false
@@ -1353,6 +1354,73 @@ func (k *sessionSink) appendThinkTextLocked(think string) {
 	}
 	k.raw += think
 	k.think += think
+}
+
+// splitUnclosedOpenThink finds an open think tag left without a matching close
+// tag. It mirrors the browser splitter so a turn that ended inside a think block
+// can be normalized before it is stored.
+func splitUnclosedOpenThink(s string) (thinkPart, answerPart string, ok bool) {
+	openLoc := reSessionThinkOpenTag.FindStringIndex(s)
+	if openLoc == nil {
+		return "", s, false
+	}
+	if reSessionThinkCloseTag.FindStringIndex(s[openLoc[1]:]) != nil {
+		return "", s, false
+	}
+	return s[openLoc[1]:], s[:openLoc[0]], true
+}
+
+func sessionDoneReason(payload any) string {
+	switch v := payload.(type) {
+	case map[string]any:
+		s, _ := v["done_reason"].(string)
+		return s
+	case json.RawMessage:
+		var decoded struct {
+			DoneReason string `json:"done_reason"`
+		}
+		if json.Unmarshal(v, &decoded) == nil {
+			return decoded.DoneReason
+		}
+	}
+	return ""
+}
+
+// promoteUnclosedThinkLocked surfaces an unfinished think block as the answer
+// when the model stopped without closing it. Some models are fine-tuned to
+// write plain output but still inherit a chat template that opens a think block
+// when thinking is enabled; they emit the final text inside it and never close
+// it. Treating that text as thinking leaves the reply blank. Only a clean stop
+// qualifies, so cut-off reasoning is not leaked as an answer.
+func (k *sessionSink) promoteUnclosedThinkLocked(doneReason string) {
+	if len(k.tools) > 0 {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(doneReason)) {
+	case "", "stop":
+	default:
+		return
+	}
+	answer := ""
+	switch {
+	case strings.TrimSpace(k.answer) == "" && k.thinkOpen && !k.thinkShut && strings.TrimSpace(k.think) != "":
+		answer = strings.TrimSpace(k.think)
+	case strings.TrimSpace(k.think) == "":
+		thinkPart, answerPart, ok := splitUnclosedOpenThink(k.raw)
+		if ok && strings.TrimSpace(answerPart) == "" && strings.TrimSpace(thinkPart) != "" {
+			answer = strings.TrimSpace(thinkPart)
+		}
+	}
+	if answer == "" {
+		return
+	}
+	k.raw = answer
+	k.answer = answer
+	k.think = ""
+	k.thinkOpen = false
+	k.thinkShut = false
+	k.thinkSpent = 0
+	k.thinkSince = time.Time{}
 }
 
 // applyChunkLocked accumulates the raw stream text. Storing the raw text (with

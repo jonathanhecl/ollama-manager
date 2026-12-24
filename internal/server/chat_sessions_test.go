@@ -2753,6 +2753,100 @@ func TestSessionSinkClosesThinkOnToolAndHandlesUnpairedCloseTag(t *testing.T) {
 	})
 }
 
+func TestSessionSinkPromotesUnclosedThinkOnlyStopToAnswer(t *testing.T) {
+	newSink := func(t *testing.T) (*sessionSink, *chatSessionStore, string) {
+		t.Helper()
+		st := newTestSessionStore(t)
+		srv := &Server{chatSessions: st}
+		sess := st.Create("model-a", defaultSessionSettings())
+		srv.beginTurn(sess.ID, time.Now())
+		sink := &sessionSink{srv: srv, id: sess.ID, started: time.Now()}
+		return sink, st, sess.ID
+	}
+	lastMessage := func(t *testing.T, st *chatSessionStore, id string) SessionMessage {
+		t.Helper()
+		msgs := st.Get(id).Messages
+		return msgs[len(msgs)-1]
+	}
+
+	t.Run("thinking field left open is stored as the answer", func(t *testing.T) {
+		sink, st, id := newSink(t)
+		sink.Send("chunk", ollama.ChatChunk{Message: ollama.ChatMessage{
+			Role: "assistant", Thinking: "bright white headlights",
+		}})
+		sink.Send("chunk", ollama.ChatChunk{Message: ollama.ChatMessage{
+			Role: "assistant", Thinking: " on a dark city street.",
+		}})
+		sink.Send("done", map[string]any{"elapsed_ms": 600, "done_reason": "stop"})
+
+		last := lastMessage(t, st, id)
+		want := "bright white headlights on a dark city street."
+		if last.Content != want {
+			t.Fatalf("Content = %q, want %q", last.Content, want)
+		}
+		if last.Think != "" {
+			t.Fatalf("Think = %q, want empty after promotion", last.Think)
+		}
+		if last.Raw != want {
+			t.Fatalf("Raw = %q, want clean answer %q", last.Raw, want)
+		}
+		if last.ThinkMs != 0 {
+			t.Fatalf("ThinkMs = %d, want 0 after promotion", last.ThinkMs)
+		}
+		if last.DoneReason != "stop" {
+			t.Fatalf("DoneReason = %q, want stop", last.DoneReason)
+		}
+	})
+
+	t.Run("unclosed open tag in content is stored as the answer", func(t *testing.T) {
+		sink, st, id := newSink(t)
+		sink.Send("chunk", ollama.ChatChunk{Message: ollama.ChatMessage{
+			Role: "assistant", Content: "bright white headlights on a dark city street.",
+		}})
+		sink.Send("done", map[string]any{"done_reason": "stop"})
+
+		last := lastMessage(t, st, id)
+		want := "bright white headlights on a dark city street."
+		if last.Content != want || last.Raw != want || last.Think != "" {
+			t.Fatalf("got Content=%q Raw=%q Think=%q, want clean answer %q", last.Content, last.Raw, last.Think, want)
+		}
+		if strings.Contains(last.Raw, "<think") {
+			t.Fatalf("Raw = %q, want think tag stripped", last.Raw)
+		}
+	})
+
+	t.Run("closed think block is not promoted", func(t *testing.T) {
+		sink, st, id := newSink(t)
+		sink.Send("chunk", ollama.ChatChunk{Message: ollama.ChatMessage{
+			Role: "assistant", Content: "hidden reasoning\n</think>\nvisible answer",
+		}})
+		sink.Send("done", map[string]any{"done_reason": "stop"})
+
+		last := lastMessage(t, st, id)
+		if last.Think != "hidden reasoning" || last.Content != "visible answer" {
+			t.Fatalf("got Think=%q Content=%q, want split preserved", last.Think, last.Content)
+		}
+	})
+
+	t.Run("aborted or truncated thinking is not promoted", func(t *testing.T) {
+		for _, reason := range []string{"aborted", "length"} {
+			sink, st, id := newSink(t)
+			sink.Send("chunk", ollama.ChatChunk{Message: ollama.ChatMessage{
+				Role: "assistant", Thinking: "partial reasoning",
+			}})
+			sink.Send("done", map[string]any{"done_reason": reason})
+
+			last := lastMessage(t, st, id)
+			if last.Content != "" {
+				t.Fatalf("reason %q: Content = %q, want empty", reason, last.Content)
+			}
+			if last.Think != "partial reasoning" {
+				t.Fatalf("reason %q: Think = %q, want reasoning kept", reason, last.Think)
+			}
+		}
+	})
+}
+
 func TestDrainQueuedForSteeringConsumesQueueAndBroadcasts(t *testing.T) {
 	st := newTestSessionStore(t)
 	sess := st.Create("model-a", defaultSessionSettings())

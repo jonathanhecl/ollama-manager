@@ -6213,11 +6213,36 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
     throw new Error(data?.error || "stream error");
   } else if (event === "done") {
     stopStreamTicker();
-    if (assistantMsg.thinkBlockStarted && !assistantMsg.thinkBlockClosed) {
+    const preParts = splitThink(ctx.raw);
+    const doneReason = String(data?.done_reason || assistantMsg.doneReason || "").trim().toLowerCase();
+    const rawHasClosedThink = /<\s*\/\s*(?:think|thinking|stitching|throat)\s*>/i.test(ctx.raw);
+    const canPromoteUnclosedThink =
+      (doneReason === "" || doneReason === "stop") &&
+      !rawHasClosedThink &&
+      (!assistantMsg.timeline || assistantMsg.timeline.length === 0) &&
+      (Number(assistantMsg.segmentFlushIndex) || 0) === 0 &&
+      !(assistantMsg.toolLog && assistantMsg.toolLog.length > 0) &&
+      preParts.inThink &&
+      Boolean(String(preParts.think || "").trim()) &&
+      !Boolean(String(preParts.answer || "").trim());
+    if (!canPromoteUnclosedThink && assistantMsg.thinkBlockStarted && !assistantMsg.thinkBlockClosed) {
       ctx.raw += "\n</think>\n";
       assistantMsg.thinkBlockClosed = true;
     }
     const p2 = splitThink(ctx.raw);
+    if (canPromoteUnclosedThink) {
+      // The model stopped while a think block was still open and emitted no
+      // answer. Surface that text as the reply instead of discarding it as
+      // hidden reasoning.
+      const promoted = String(preParts.think || "").trim();
+      ctx.raw = promoted;
+      assistantMsg.thinkBlockStarted = false;
+      assistantMsg.thinkBlockClosed = false;
+      assistantMsg._lastSegInThink = false;
+      p2.think = "";
+      p2.answer = promoted;
+      p2.inThink = false;
+    }
     assistantMsg.thinkContent = p2.think;
     assistantMsg.content = p2.answer;
     assistantMsg.inThink = p2.inThink;

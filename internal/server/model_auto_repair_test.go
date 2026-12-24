@@ -24,6 +24,9 @@ type autoRepairModelState struct {
 	draftDigest string
 	draftNum    int
 	hasProj     bool
+	// projectorBlob models how Ollama prints projector layers as a second FROM
+	// line in the /api/show Modelfile.
+	projectorBlob string
 	// omitDraftDirective simulates Ollama builds whose /api/show Modelfile
 	// does not print the DRAFT directive even though the layer is attached.
 	omitDraftDirective bool
@@ -77,6 +80,9 @@ func (f *autoRepairFake) showPayload(s *autoRepairModelState) map[string]any {
 	}
 	if s.hasDraft && !s.omitDraftDirective {
 		modelfile += "DRAFT C:\\\\Ollama\\\\blobs\\\\sha256-" + s.draftDigest + "\n"
+	}
+	if s.hasProj && s.projectorBlob != "" {
+		modelfile += "FROM C:\\\\Ollama\\\\blobs\\\\sha256-" + s.projectorBlob + "\n"
 	}
 	params := ""
 	for k, v := range s.params {
@@ -956,6 +962,66 @@ func TestAutoRepairCanRemoveDraftCausingComputeError(t *testing.T) {
 	}
 	if _, ok := rebuilt.params["draft_num_predict"]; ok {
 		t.Fatalf("draft_num_predict was not removed: %+v", rebuilt.params)
+	}
+	if _, ok := srv.customModels.GetDraft("qwen3:latest"); ok {
+		t.Fatal("stored draft metadata was not cleared")
+	}
+}
+
+func TestAutoRepairRemoveDraftKeepsProjectorWithMultipleFromBlobs(t *testing.T) {
+	state := autoRepairTestState()
+	state.stops = nil
+	state.hasDraft = true
+	state.draftDigest = "draft999"
+	state.omitDraftDirective = true
+	projBlob := strings.Repeat("b", 64)
+	state.hasProj = true
+	state.projectorBlob = projBlob
+	state.params["draft_num_predict"] = 5
+	fake := newAutoRepairFake(t, "qwen3:latest", state)
+	fake.existingBlobs = map[string]bool{"sha256:draft999": true}
+	fake.computeErrorWithDraft = true
+	srv := newAutoRepairTestClient(t, fake)
+	if err := srv.customModels.SetDraft("qwen3:latest", "draft999", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+
+	preview, _, _, err := srv.buildAutoRepairPreview(t.Context(), "qwen3:latest", "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preview.CanRemoveDraft || !preview.RemoveDraftRecommended {
+		t.Fatalf("preview = %+v, want remove-draft recovery option", preview)
+	}
+
+	result, err := srv.applyAutoRepair(t.Context(), autoRepairRequest{
+		Model:       "qwen3:latest",
+		Prompt:      "hi",
+		RemoveDraft: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.DraftRemoved || result.DraftAttached || !result.Replaced {
+		t.Fatalf("result = %+v", result)
+	}
+	rebuilt := fake.models["qwen3:latest"]
+	if rebuilt == nil || rebuilt.hasDraft || !rebuilt.hasProj {
+		t.Fatalf("rebuilt model = %+v, want draft removed and projector kept", rebuilt)
+	}
+	if _, ok := rebuilt.params["draft_num_predict"]; ok {
+		t.Fatalf("draft_num_predict was not removed: %+v", rebuilt.params)
+	}
+	if len(fake.creates) == 0 {
+		t.Fatal("no create request recorded")
+	}
+	last := fake.creates[len(fake.creates)-1]
+	files, _ := last["files"].(map[string]any)
+	if files["model.gguf"] != "sha256:modelblob" {
+		t.Fatalf("files = %+v, want main model.gguf", files)
+	}
+	if files["mmproj.gguf"] != "sha256:"+projBlob {
+		t.Fatalf("files = %+v, want preserved mmproj.gguf", files)
 	}
 	if _, ok := srv.customModels.GetDraft("qwen3:latest"); ok {
 		t.Fatal("stored draft metadata was not cleared")

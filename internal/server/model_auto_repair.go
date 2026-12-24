@@ -1416,7 +1416,55 @@ func autoRepairProjectorDigest(show *ollama.ShowResponse) string {
 			}
 		}
 	}
+	for _, projector := range parseAutoRepairModelfileBlobs(show.Modelfile).Projectors {
+		if d := autoRepairDigestFromText(projector); d != "" {
+			return d
+		}
+	}
 	return ""
+}
+
+type autoRepairModelfileBlobs struct {
+	Main       string
+	Projectors []string
+	Adapters   []string
+	Draft      string
+}
+
+// parseAutoRepairModelfileBlobs separates the base model blob from projector
+// and adapter blobs. Ollama emits projector layers as additional FROM lines in
+// /api/show (model, adapters, draft, then projectors), so a model with vision
+// legitimately has more than one FROM blob.
+func parseAutoRepairModelfileBlobs(modelfile string) autoRepairModelfileBlobs {
+	var out autoRepairModelfileBlobs
+	for _, line := range strings.Split(modelfile, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.SplitN(line, " ", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		directive := strings.ToUpper(strings.TrimSpace(parts[0]))
+		val := strings.TrimSpace(strings.Trim(parts[1], `"`))
+		if !strings.Contains(val, "sha256-") && !strings.Contains(val, "sha256:") {
+			continue
+		}
+		switch directive {
+		case "FROM":
+			if out.Main == "" {
+				out.Main = val
+			} else {
+				out.Projectors = append(out.Projectors, val)
+			}
+		case "ADAPTER":
+			out.Adapters = append(out.Adapters, val)
+		case "DRAFT":
+			out.Draft = val
+		}
+	}
+	return out
 }
 
 func (s *Server) removeAutoRepairDraft(ctx context.Context, model, prompt string, emit func(string, any)) (*autoRepairResult, error) {
@@ -1427,19 +1475,22 @@ func (s *Server) removeAutoRepairDraft(ctx context.Context, model, prompt string
 	if show == nil {
 		return nil, errors.New("model disappeared before removing the draft")
 	}
-	blobs := extractBlobs(show.Modelfile)
-	if len(blobs) == 0 {
+	parsed := parseAutoRepairModelfileBlobs(show.Modelfile)
+	if parsed.Main == "" {
 		return nil, errors.New("cannot remove the draft: the model has no local GGUF blob to rebuild from")
 	}
-	if len(blobs) > 1 {
-		return nil, errors.New("cannot remove the draft safely: the model uses multiple GGUF blobs")
+	if len(parsed.Adapters) > 0 {
+		return nil, errors.New("cannot remove the draft safely: the model uses adapter GGUF blobs")
 	}
-	mainDigest := blobDigest(blobs[0])
+	mainDigest := blobDigest(parsed.Main)
 	if mainDigest == "" {
 		return nil, errors.New("cannot remove the draft: the model blob digest was not recognized")
 	}
 	files := map[string]string{"model.gguf": mainDigest}
 	projHex := autoRepairProjectorDigest(show)
+	if len(parsed.Projectors) > 1 {
+		return nil, errors.New("cannot remove the draft safely: the model uses multiple vision projector blobs")
+	}
 	if len(show.ProjectorInfo) > 0 && projHex == "" {
 		return nil, errors.New("cannot remove the draft safely: the attached vision projector could not be identified")
 	}

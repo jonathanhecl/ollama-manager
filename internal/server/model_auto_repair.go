@@ -43,6 +43,8 @@ type autoRepairRequest struct {
 	AttachProjector bool      `json:"attach_projector,omitempty"`
 	TuneDraft       *bool     `json:"tune_draft,omitempty"`
 	RemoveDraft     bool      `json:"remove_draft,omitempty"`
+	ChooseDraft     bool      `json:"choose_draft,omitempty"`
+	DraftNumPredict *int      `json:"draft_num_predict,omitempty"`
 	Confirm         bool      `json:"confirm,omitempty"`
 }
 
@@ -143,24 +145,25 @@ type autoRepairDraftTune struct {
 }
 
 type autoRepairResult struct {
-	Model              string                `json:"model"`
-	Replaced           bool                  `json:"replaced"`
-	BackupPath         string                `json:"backup_path,omitempty"`
-	Stops              []string              `json:"stops,omitempty"`
-	StopFixed          bool                  `json:"stop_fixed"`
-	TemplateChanged    bool                  `json:"template_changed"`
-	AddedCapabilities  []string              `json:"added_capabilities,omitempty"`
-	Capabilities       []string              `json:"capabilities,omitempty"`
-	DraftAttached      bool                  `json:"draft_attached"`
-	DraftRemoved       bool                  `json:"draft_removed,omitempty"`
-	ProjectorAttached  bool                  `json:"projector_attached"`
-	DraftNumPredict    int                   `json:"draft_num_predict"`
-	DraftTuning        []autoRepairDraftTune `json:"draft_tuning,omitempty"`
-	Verify             stopFixProbeResult    `json:"verify"`
-	Warnings           []string              `json:"warnings,omitempty"`
-	Steps              []autoRepairStep      `json:"steps,omitempty"`
-	CompanionRefs      map[string]string     `json:"-"`
-	ExtraAlertMessages []string              `json:"-"`
+	Model               string                `json:"model"`
+	Replaced            bool                  `json:"replaced"`
+	BackupPath          string                `json:"backup_path,omitempty"`
+	Stops               []string              `json:"stops,omitempty"`
+	StopFixed           bool                  `json:"stop_fixed"`
+	TemplateChanged     bool                  `json:"template_changed"`
+	AddedCapabilities   []string              `json:"added_capabilities,omitempty"`
+	Capabilities        []string              `json:"capabilities,omitempty"`
+	DraftAttached       bool                  `json:"draft_attached"`
+	DraftRemoved        bool                  `json:"draft_removed,omitempty"`
+	ProjectorAttached   bool                  `json:"projector_attached"`
+	DraftNumPredict     int                   `json:"draft_num_predict"`
+	AwaitingDraftChoice bool                  `json:"awaiting_draft_choice,omitempty"`
+	DraftTuning         []autoRepairDraftTune `json:"draft_tuning,omitempty"`
+	Verify              stopFixProbeResult    `json:"verify"`
+	Warnings            []string              `json:"warnings,omitempty"`
+	Steps               []autoRepairStep      `json:"steps,omitempty"`
+	CompanionRefs       map[string]string     `json:"-"`
+	ExtraAlertMessages  []string              `json:"-"`
 }
 
 // ---------------------------------------------------------------------------
@@ -924,10 +927,60 @@ func (s *Server) benchDraftNumPredict(ctx context.Context, model string, draftNu
 	return tps, resp.EvalCount, nil
 }
 
+// applyAutoRepairChosenDraftNumPredict persists the draft_num_predict value the
+// user selected after the tuning benchmark, verifying it and restoring the
+// previous value if the model stops answering.
+func (s *Server) applyAutoRepairChosenDraftNumPredict(ctx context.Context, model string, value int, prompt string, emit func(string, any)) (*autoRepairResult, error) {
+	if value < 0 {
+		return nil, errors.New("draft_num_predict must be 0 or greater")
+	}
+	show, err := s.ollama.Show(ctx, model)
+	if err != nil {
+		return nil, fmt.Errorf("show model before saving draft setting: %w", err)
+	}
+	if show == nil {
+		return nil, errors.New("model disappeared before saving draft setting")
+	}
+	knownHex := ""
+	if digest := repairExistingDraftDigest(show.Modelfile); strings.HasPrefix(digest, "sha256:") {
+		knownHex = strings.TrimPrefix(digest, "sha256:")
+	}
+	if knownHex == "" {
+		if hex, ok := s.autoRepairStoredDraftHex(ctx, model, show); ok {
+			knownHex = hex
+		}
+	}
+	emitProgress(emit, "saving_draft", 0, 0, 0)
+	if err := s.persistDraftNumPredict(ctx, model, value, "", "", prompt); err != nil {
+		return nil, fmt.Errorf("draft_num_predict=%d could not be saved: %w", value, err)
+	}
+	result := &autoRepairResult{Model: model, Replaced: true, DraftNumPredict: value}
+	finalShow, err := s.ollama.Show(ctx, model)
+	if err == nil && finalShow != nil {
+		result.Capabilities = withoutProjectorCaps(append([]string(nil), finalShow.Capabilities...), len(finalShow.ProjectorInfo) > 0, finalShow.Details.Format)
+		if n, ok := autoRepairParseDraftNumPredict(finalShow); ok {
+			result.DraftNumPredict = n
+		}
+		if digest := repairExistingDraftDigest(finalShow.Modelfile); strings.HasPrefix(digest, "sha256:") {
+			knownHex = strings.TrimPrefix(digest, "sha256:")
+		}
+		if knownHex != "" {
+			result.DraftAttached = true
+			if s.customModels != nil {
+				_ = s.customModels.SetDraft(model, knownHex, finalShow.ModifiedAt)
+			}
+		}
+	}
+	return result, nil
+}
+
 func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emit func(event string, payload any)) (*autoRepairResult, error) {
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
 		return nil, errors.New("missing model name")
+	}
+	if req.DraftNumPredict != nil {
+		return s.applyAutoRepairChosenDraftNumPredict(ctx, model, *req.DraftNumPredict, req.Prompt, emit)
 	}
 	preview, show, plan, err := s.buildAutoRepairPreview(ctx, model, req.Prompt)
 	if err != nil {
@@ -1238,47 +1291,55 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 			}
 		}
 		sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].tps > ranked[j].tps })
-		persistedValue := -1
-		for _, cand := range ranked {
-			if err := s.persistDraftNumPredict(ctx, model, cand.value, draftBaseSnapshot, activeDraftHex, req.Prompt); err != nil {
-				failure := "verification failed: " + err.Error()
-				tuneResults[cand.index].Error = failure
-				result.DraftTuning = tuneResults
-				warnings = append(warnings, fmt.Sprintf("draft_num_predict=%d was rejected after benchmarking: %v", cand.value, err))
+		if req.ChooseDraft && len(ranked) > 0 {
+			// Leave the final choice to the user: recommend the fastest
+			// benchmarked value without persisting it yet.
+			result.AwaitingDraftChoice = true
+			result.DraftNumPredict = ranked[0].value
+			result.DraftTuning = tuneResults
+		} else {
+			persistedValue := -1
+			for _, cand := range ranked {
+				if err := s.persistDraftNumPredict(ctx, model, cand.value, draftBaseSnapshot, activeDraftHex, req.Prompt); err != nil {
+					failure := "verification failed: " + err.Error()
+					tuneResults[cand.index].Error = failure
+					result.DraftTuning = tuneResults
+					warnings = append(warnings, fmt.Sprintf("draft_num_predict=%d was rejected after benchmarking: %v", cand.value, err))
+					if emit != nil {
+						emit("draft_tuning", map[string]any{
+							"status":            "done",
+							"draft_num_predict": cand.value,
+							"index":             cand.index,
+							"total":             len(candidates),
+							"tokens_per_second": cand.tps,
+							"eval_count":        tuneResults[cand.index].EvalCount,
+							"error":             failure,
+						})
+					}
+					continue
+				}
+				persistedValue = cand.value
 				if emit != nil {
 					emit("draft_tuning", map[string]any{
-						"status":            "done",
-						"draft_num_predict": cand.value,
-						"index":             cand.index,
-						"total":             len(candidates),
-						"tokens_per_second": cand.tps,
-						"eval_count":        tuneResults[cand.index].EvalCount,
-						"error":             failure,
+						"status":                 "done",
+						"draft_num_predict":      cand.value,
+						"index":                  cand.index,
+						"total":                  len(candidates),
+						"tokens_per_second":      cand.tps,
+						"eval_count":             tuneResults[cand.index].EvalCount,
+						"best":                   cand.value,
+						"best_tokens_per_second": cand.tps,
 					})
 				}
-				continue
+				break
 			}
-			persistedValue = cand.value
-			if emit != nil {
-				emit("draft_tuning", map[string]any{
-					"status":                 "done",
-					"draft_num_predict":      cand.value,
-					"index":                  cand.index,
-					"total":                  len(candidates),
-					"tokens_per_second":      cand.tps,
-					"eval_count":             tuneResults[cand.index].EvalCount,
-					"best":                   cand.value,
-					"best_tokens_per_second": cand.tps,
-				})
+			if persistedValue >= 0 {
+				result.DraftNumPredict = persistedValue
+			} else if len(ranked) == 0 {
+				warnings = append(warnings, "Draft tuning returned no valid timing; the current draft_num_predict was kept.")
+			} else {
+				warnings = append(warnings, "Draft tuning found no draft_num_predict value that passed verification; the current setting was kept.")
 			}
-			break
-		}
-		if persistedValue >= 0 {
-			result.DraftNumPredict = persistedValue
-		} else if len(ranked) == 0 {
-			warnings = append(warnings, "Draft tuning returned no valid timing; the current draft_num_predict was kept.")
-		} else {
-			warnings = append(warnings, "Draft tuning found no draft_num_predict value that passed verification; the current setting was kept.")
 		}
 		result.Warnings = warnings
 	}
@@ -1293,7 +1354,7 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 				warnings = append(warnings, fmt.Sprintf("Ollama did not report the %s capability after the rebuild. Check the model metadata or pick a different template.", want))
 			}
 		}
-		if n, ok := autoRepairParseDraftNumPredict(finalShow); ok {
+		if n, ok := autoRepairParseDraftNumPredict(finalShow); ok && !result.AwaitingDraftChoice {
 			result.DraftNumPredict = n
 		}
 		if result.DraftNumPredict == 0 && !plan.HasDraft && !attachDraft {

@@ -419,6 +419,31 @@ func (s *Server) autoRepairReferences(ctx context.Context, show *ollama.ShowResp
 	return
 }
 
+func (s *Server) autoRepairStoredDraftHex(ctx context.Context, model string, show *ollama.ShowResponse) (string, bool) {
+	if s == nil || s.customModels == nil {
+		return "", false
+	}
+	rec, ok := s.customModels.GetDraft(model)
+	if !ok {
+		return "", false
+	}
+	digest := strings.ToLower(strings.TrimSpace(rec.Digest))
+	digest = strings.TrimPrefix(digest, "sha256:")
+	if !hfSHA256Regex.MatchString(digest) {
+		return "", false
+	}
+	if !rec.ModelModifiedAt.IsZero() && show != nil && !show.ModifiedAt.IsZero() && !rec.ModelModifiedAt.Equal(show.ModifiedAt) {
+		return "", false
+	}
+	if s.ollama != nil {
+		exists, err := s.ollama.HeadBlob(ctx, "sha256:"+digest)
+		if err == nil && !exists {
+			return "", false
+		}
+	}
+	return digest, true
+}
+
 func autoRepairParseDraftNumPredict(show *ollama.ShowResponse) (int, bool) {
 	params, _ := parseShowParameters(show.Parameters)
 	v, ok := params["draft_num_predict"]
@@ -460,8 +485,15 @@ func (s *Server) autoRepairPlanFromShow(ctx context.Context, model, prompt strin
 	plan.VisionSupported = hasCapability(show.Capabilities, "vision") || len(show.ProjectorInfo) > 0
 	plan.DraftDigest = repairExistingDraftDigest(show.Modelfile)
 	plan.HasDraft = plan.DraftDigest != ""
-	if n, ok := autoRepairParseDraftNumPredict(show); ok {
-		plan.CurrentDraftPredict = n
+	if !plan.HasDraft {
+		if hex, ok := s.autoRepairStoredDraftHex(ctx, model, show); ok {
+			plan.DraftDigest = "sha256:" + hex
+			plan.HasDraft = true
+		}
+	}
+	draftPredict, draftPredictSet := autoRepairParseDraftNumPredict(show)
+	if draftPredictSet {
+		plan.CurrentDraftPredict = draftPredict
 	} else if plan.HasDraft {
 		plan.CurrentDraftPredict = 4
 	}
@@ -586,6 +618,27 @@ func (s *Server) autoRepairPlanFromShow(ctx context.Context, model, prompt strin
 		}
 	} else {
 		emitStopFixPreviewProgress(emit, "check_companions", "done", "Not a Hugging Face model; companion lookup skipped.")
+	}
+
+	if !plan.HasDraft && draftPredictSet {
+		// A persisted draft_num_predict parameter is written by auto repair only
+		// after a draft has been attached. If the Ollama build omits DRAFT from
+		// /api/show, use a matching companion blob or the parameter itself to
+		// avoid downloading and re-attaching the same draft on every run.
+		for _, companion := range plan.DraftCompanions {
+			digest := strings.ToLower(strings.TrimSpace(companion.Digest))
+			if !hfSHA256Regex.MatchString(digest) {
+				continue
+			}
+			if exists, err := s.ollama.HeadBlob(ctx, "sha256:"+digest); err == nil && exists {
+				plan.DraftDigest = "sha256:" + digest
+				plan.HasDraft = true
+				break
+			}
+		}
+		if !plan.HasDraft {
+			plan.HasDraft = true
+		}
 	}
 
 	// Draft step.
@@ -875,7 +928,7 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 		var reused bool
 		projectorHex, reused = s.autoRepairExistingBlob(ctx, plan.ProjectorCompanions, projectorRef)
 		if reused {
-			emitProgress(emit, "downloading_projector", 1, 1, 100)
+			emitProgress(emit, "reusing_projector", 1, 1, 100)
 		} else {
 			emitProgress(emit, "downloading_projector", 0, 0, 0)
 			projectorHex, err = s.downloadProjector(ctx, projectorRef, func(done, total int64) {
@@ -952,12 +1005,17 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 	// Attach the draft as a second, independent step so a bad or incompatible
 	// draft cannot revert the repaired core model.
 	draftAttached := false
+	var draftBaseSnapshot string
+	activeDraftHex := ""
+	if plan.HasDraft && strings.HasPrefix(plan.DraftDigest, "sha256:") {
+		activeDraftHex = strings.TrimPrefix(plan.DraftDigest, "sha256:")
+	}
 	if attachDraft {
 		draftRef := strings.TrimSpace(req.Draft)
 		draftHex, reused := s.autoRepairExistingBlob(ctx, plan.DraftCompanions, draftRef)
 		var dlErr error
 		if reused {
-			emitProgress(emit, "downloading_draft", 1, 1, 100)
+			emitProgress(emit, "reusing_draft", 1, 1, 100)
 		} else {
 			emitProgress(emit, "downloading_draft", 0, 0, 0)
 			draftHex, dlErr = s.downloadDraft(ctx, draftRef, func(done, total int64) {
@@ -1018,6 +1076,8 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 					warnings = append(warnings, failure+"; the repaired model was restored without the draft and draft tuning was skipped.")
 				} else {
 					draftAttached = true
+					draftBaseSnapshot = draftBase
+					activeDraftHex = draftHex
 					verify = draftVerify
 				}
 			}
@@ -1086,7 +1146,7 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 		result.DraftTuning = tuneResults
 		if bestVal >= 0 {
 			result.DraftNumPredict = bestVal
-			if err := s.persistDraftNumPredict(ctx, model, bestVal); err != nil {
+			if err := s.persistDraftNumPredict(ctx, model, bestVal, draftBaseSnapshot, activeDraftHex); err != nil {
 				warnings = append(warnings, "Could not persist draft_num_predict="+fmt.Sprint(bestVal)+": "+err.Error())
 			}
 		} else {
@@ -1110,6 +1170,22 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 		}
 		if result.DraftNumPredict == 0 && !plan.HasDraft && !attachDraft {
 			result.DraftNumPredict = 0
+		}
+		if draftAttached || plan.HasDraft {
+			knownDraftHex := activeDraftHex
+			if knownDraftHex == "" {
+				if draftDigest := repairExistingDraftDigest(finalShow.Modelfile); strings.HasPrefix(draftDigest, "sha256:") {
+					knownDraftHex = strings.TrimPrefix(draftDigest, "sha256:")
+				}
+			}
+			if knownDraftHex == "" {
+				if hex, ok := s.autoRepairStoredDraftHex(ctx, model, finalShow); ok {
+					knownDraftHex = hex
+				}
+			}
+			if knownDraftHex != "" && s.customModels != nil {
+				_ = s.customModels.SetDraft(model, knownDraftHex, finalShow.ModifiedAt)
+			}
 		}
 	}
 	result.Warnings = warnings
@@ -1213,7 +1289,7 @@ func (s *Server) restoreAutoRepair(ctx context.Context, model, snapshot string) 
 	})
 }
 
-func (s *Server) persistDraftNumPredict(ctx context.Context, model string, value int) error {
+func (s *Server) persistDraftNumPredict(ctx context.Context, model string, value int, draftBase, draftHex string) error {
 	show, err := s.ollama.Show(ctx, model)
 	if err != nil {
 		return err
@@ -1236,6 +1312,13 @@ func (s *Server) persistDraftNumPredict(ctx context.Context, model string, value
 		From:       tuneSnapshot,
 		Parameters: params,
 		Stream:     false,
+	}
+	// When auto repair just attached the draft, rebuild explicitly from the
+	// pre-draft snapshot + DraftFiles so the tuning parameter cannot drop the
+	// draft layer on Ollama builds that lose it during a From-snapshot rebuild.
+	if draftBase != "" && draftHex != "" {
+		req.From = draftBase
+		req.DraftFiles = map[string]string{"draft.gguf": "sha256:" + draftHex}
 	}
 	_ = s.ollama.Unload(ctx, model)
 	if err := s.ollama.Create(ctx, req); err != nil {
@@ -1262,6 +1345,12 @@ func (s *Server) buildAutoRepairCreateRequest(model, snapshot string, show *olla
 		return ollama.CreateRequest{}, errors.New("model has no GGUF blob to rebuild from")
 	}
 	existingDraft := repairExistingDraftDigest(show.Modelfile)
+	if existingDraft == "" && plan != nil && strings.HasPrefix(plan.DraftDigest, "sha256:") {
+		existingDraft = plan.DraftDigest
+	}
+	if attachProjector && plan != nil && plan.HasDraft && existingDraft == "" {
+		return ollama.CreateRequest{}, errors.New("cannot attach a vision projector: the draft digest is unknown, so rebuilding from files would drop the draft")
+	}
 
 	createReq := ollama.CreateRequest{
 		Model:  model,

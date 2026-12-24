@@ -43,6 +43,8 @@ test("auto repair i18n keys exist in English and Spanish", () => {
     "autorepair.tuning_status_running",
     "autorepair.tuning_status_done",
     "autorepair.stage.downloading_draft",
+    "autorepair.stage.reusing_projector",
+    "autorepair.stage.reusing_draft",
     "autorepair.stage.verifying_model",
     "autorepair.stage.verifying_draft",
     "autorepair.stage.tuning_draft",
@@ -133,6 +135,6 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("detail.draft")'));
   assert.ok(detailSrc.includes("detail.draft_attached_value"));
   assert.ok(indexSrc.includes("/static/app-detail.js?v=20261224_10"));
-  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_10"));
+  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_11"));
   assert.ok(indexSrc.includes("/static/style.css?v=20261224_04"));
 });

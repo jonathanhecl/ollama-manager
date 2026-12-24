@@ -1765,10 +1765,16 @@ func (s *Server) handleShowModel(w http.ResponseWriter, r *http.Request) {
 		BaseModel:    baseModel,
 	}
 	draftDigest := repairExistingDraftDigest(show.Modelfile)
-	detail.DraftAttached = draftDigest != ""
+	if draftDigest == "" && s != nil {
+		if hex, ok := s.autoRepairStoredDraftHex(r.Context(), name, show); ok {
+			draftDigest = "sha256:" + hex
+		}
+	}
+	draftPredict, draftPredictSet := autoRepairParseDraftNumPredict(show)
+	detail.DraftAttached = draftDigest != "" || draftPredictSet
 	if detail.DraftAttached {
-		if n, ok := autoRepairParseDraftNumPredict(show); ok {
-			detail.DraftNumPredict = n
+		if draftPredictSet {
+			detail.DraftNumPredict = draftPredict
 		} else {
 			detail.DraftNumPredict = 4
 		}

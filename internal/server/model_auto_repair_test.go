@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type autoRepairModelState struct {
@@ -23,6 +24,9 @@ type autoRepairModelState struct {
 	draftDigest string
 	draftNum    int
 	hasProj     bool
+	// omitDraftDirective simulates Ollama builds whose /api/show Modelfile
+	// does not print the DRAFT directive even though the layer is attached.
+	omitDraftDirective bool
 }
 
 type autoRepairFake struct {
@@ -71,7 +75,7 @@ func (f *autoRepairFake) showPayload(s *autoRepairModelState) map[string]any {
 	if s.template != "" {
 		modelfile += "TEMPLATE \"\"\"" + s.template + "\"\"\"\n"
 	}
-	if s.hasDraft {
+	if s.hasDraft && !s.omitDraftDirective {
 		modelfile += "DRAFT C:\\\\Ollama\\\\blobs\\\\sha256-" + s.draftDigest + "\n"
 	}
 	params := ""
@@ -238,6 +242,10 @@ func (f *autoRepairFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if len(draftFiles) > 0 {
 			base.hasDraft = true
 			base.draftDigest = "draft999"
+			if f.existingBlobs == nil {
+				f.existingBlobs = map[string]bool{}
+			}
+			f.existingBlobs["sha256:"+base.draftDigest] = true
 		}
 		if params, ok := raw["parameters"].(map[string]any); ok {
 			if rawStop, exists := params["stop"]; exists {
@@ -333,6 +341,159 @@ func autoRepairTestState() *autoRepairModelState {
 		template: "{{ .Prompt }}",
 		params:   map[string]any{"temperature": 0.7},
 		stops:    []string{"<bad>"},
+	}
+}
+
+func TestAutoRepairDetectsDraftWithoutDraftDirective(t *testing.T) {
+	state := autoRepairTestState()
+	state.stops = nil
+	state.hasDraft = true
+	state.draftDigest = "draft999"
+	state.omitDraftDirective = true
+	state.params["draft_num_predict"] = 4
+	fake := newAutoRepairFake(t, "qwen3:latest", state)
+	fake.existingBlobs = map[string]bool{"sha256:draft999": true}
+	srv := newAutoRepairTestClient(t, fake)
+	if err := srv.customModels.SetDraft("qwen3:latest", "draft999", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+
+	preview, _, _, err := srv.buildAutoRepairPreview(t.Context(), "qwen3:latest", "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preview.HasDraft {
+		t.Fatal("preview did not detect the stored draft without a DRAFT directive")
+	}
+	statuses := map[string]string{}
+	for _, step := range preview.Steps {
+		statuses[step.ID] = step.Status
+	}
+	if statuses["draft"] != autoRepairStatusOK || statuses["tuning"] != autoRepairStatusOK {
+		t.Fatalf("steps = %+v", statuses)
+	}
+
+	// Even without stored metadata, a persisted draft_num_predict parameter
+	// proves a draft was attached and avoids re-attaching/re-downloading it.
+	state2 := autoRepairTestState()
+	state2.stops = nil
+	state2.hasDraft = true
+	state2.draftDigest = "draft999"
+	state2.omitDraftDirective = true
+	state2.params["draft_num_predict"] = 4
+	fake2 := newAutoRepairFake(t, "qwen3:latest", state2)
+	srv2 := newAutoRepairTestClient(t, fake2)
+	preview2, _, _, err := srv2.buildAutoRepairPreview(t.Context(), "qwen3:latest", "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preview2.HasDraft {
+		t.Fatal("parameter fallback did not mark the draft attached")
+	}
+}
+
+func TestAutoRepairSecondRunTunesExistingDraftWithoutDownloading(t *testing.T) {
+	state := autoRepairTestState()
+	state.stops = nil
+	state.hasDraft = true
+	state.draftDigest = "draft999"
+	state.omitDraftDirective = true
+	state.params["draft_num_predict"] = 4
+	fake := newAutoRepairFake(t, "qwen3:latest", state)
+	fake.existingBlobs = map[string]bool{"sha256:draft999": true}
+	srv := newAutoRepairTestClient(t, fake)
+	if err := srv.customModels.SetDraft("qwen3:latest", "draft999", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+
+	oldClient := projectorHTTPClient
+	projectorHTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("unexpected download %s", r.URL)
+	})}
+	t.Cleanup(func() { projectorHTTPClient = oldClient })
+
+	var draftStages []string
+	result, err := srv.applyAutoRepair(t.Context(), autoRepairRequest{
+		Model:   "qwen3:latest",
+		Prompt:  "hi",
+		Confirm: true,
+	}, func(event string, payload any) {
+		if event != "progress" {
+			return
+		}
+		body, _ := payload.(map[string]any)
+		stage, _ := body["stage"].(string)
+		if strings.Contains(stage, "draft") {
+			draftStages = append(draftStages, stage)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(draftStages) != 0 {
+		t.Fatalf("unexpected draft download/reuse stages: %v", draftStages)
+	}
+	if len(fake.creates) != 1 {
+		t.Fatalf("creates = %d, want 1 persistence rebuild", len(fake.creates))
+	}
+	if result.DraftNumPredict != 4 {
+		t.Fatalf("draft_num_predict = %d, want 4", result.DraftNumPredict)
+	}
+	params, _ := fake.creates[0]["parameters"].(map[string]any)
+	if got, _ := params["draft_num_predict"].(float64); int(got) != 4 {
+		t.Fatalf("persisted parameters = %+v", params)
+	}
+}
+
+func TestAutoRepairNewlyAttachedDraftPersistsWithDraftFiles(t *testing.T) {
+	state := autoRepairTestState()
+	state.stops = nil
+	fake := newAutoRepairFake(t, "qwen3:latest", state)
+	srv := newAutoRepairTestClient(t, fake)
+
+	oldClient := projectorHTTPClient
+	projectorHTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: 4,
+			Body:          io.NopCloser(strings.NewReader("GGUF")),
+			Header:        make(http.Header),
+			Request:       r,
+		}, nil
+	})}
+	t.Cleanup(func() { projectorHTTPClient = oldClient })
+
+	result, err := srv.applyAutoRepair(t.Context(), autoRepairRequest{
+		Model:       "qwen3:latest",
+		Prompt:      "hi",
+		Draft:       "acme/demo/draft.gguf",
+		AttachDraft: true,
+		Confirm:     true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.DraftAttached || result.DraftNumPredict != 4 {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(fake.creates) != 2 {
+		t.Fatalf("creates = %d, want attach + persistence rebuild", len(fake.creates))
+	}
+	last := fake.creates[1]
+	if from, _ := last["from"].(string); !strings.Contains(from, "autorepair-draft-src") {
+		t.Fatalf("persist from = %q, want draft base snapshot", from)
+	}
+	drafts, _ := last["draft_files"].(map[string]any)
+	if _, ok := drafts["draft.gguf"]; !ok {
+		t.Fatalf("persist create must carry DraftFiles: %+v", last)
+	}
+	params, _ := last["parameters"].(map[string]any)
+	if got, _ := params["draft_num_predict"].(float64); int(got) != 4 {
+		t.Fatalf("persisted parameters = %+v", params)
+	}
+	rec, ok := srv.customModels.GetDraft("qwen3:latest")
+	if !ok || len(rec.Digest) != 64 {
+		t.Fatalf("draft metadata not stored: %+v ok=%v", rec, ok)
 	}
 }
 

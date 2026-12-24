@@ -3697,6 +3697,31 @@ button.chat-edit-attach-thumb-wrap:hover {
 .autorepair-preview-body .muted {
   font-size: 12px;
 }
+.autorepair-outcome-caps {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.autorepair-outcome-pills {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.autorepair-outcome-note {
+  margin: 0;
+  font-size: 12px;
+}
+.autorepair-outcome-list {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+}
+.autorepair-outcome-list strong {
+  font-weight: 600;
+}
 .autorepair-steps {
   display: flex;
   flex-direction: column;

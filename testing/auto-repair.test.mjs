@@ -51,6 +51,32 @@ test("auto repair i18n keys exist in English and Spanish", () => {
     "autorepair.step.vision",
     "autorepair.status.fix",
     "autorepair.status.available",
+    "autorepair.outcome.title",
+    "autorepair.outcome.same_name",
+    "autorepair.outcome.capabilities",
+    "autorepair.outcome.capabilities_note",
+    "autorepair.outcome.caps_none",
+    "autorepair.outcome.template_label",
+    "autorepair.outcome.template_regenerated",
+    "autorepair.outcome.template_unchanged",
+    "autorepair.outcome.stops_label",
+    "autorepair.outcome.stops_unchanged",
+    "autorepair.outcome.stops_updated",
+    "autorepair.outcome.stops_cleared",
+    "autorepair.outcome.draft_label",
+    "autorepair.outcome.draft_attached",
+    "autorepair.outcome.draft_will_attach",
+    "autorepair.outcome.draft_none_selected",
+    "autorepair.outcome.vision_label",
+    "autorepair.outcome.projector_attached",
+    "autorepair.outcome.projector_will_attach",
+    "autorepair.outcome.projector_none_selected",
+    "autorepair.outcome.tuning_label",
+    "autorepair.outcome.tuning_yes",
+    "autorepair.outcome.tuning_short",
+    "autorepair.outcome.tuning_no",
+    "autorepair.outcome.no_changes",
+    "autorepair.applied_final_caps",
   ];
   for (const key of keys) {
     const matches = i18nSrc.match(new RegExp(`"${key.replace(".", "\\.")}"`, "g")) || [];
@@ -78,11 +104,18 @@ test("auto repair frontend talks to the new preview/apply endpoints and streams 
   assert.ok(stopfixSrc.includes("preview_progress"));
   assert.ok(stopfixSrc.includes("renderAutoRepairPreviewStep"));
   assert.ok(stopfixSrc.includes("stopfix-preview-steps"));
+  assert.ok(stopfixSrc.includes("autorepair-outcome"));
+  assert.ok(stopfixSrc.includes("renderAutoRepairOutcome"));
+  assert.ok(stopfixSrc.includes("autoRepairOutcomeState"));
+  assert.ok(stopfixSrc.includes("autorepair.outcome.capabilities"));
+  assert.ok(stopfixSrc.includes("outcome.capsText"));
+  assert.ok(stopfixSrc.includes("outcome.changesText"));
 });
 
 test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("repair.stopfix_btn")'));
   assert.ok(detailSrc.includes("openStopFixModal"));
   assert.ok(indexSrc.includes("Auto repair"));
-  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_04"));
+  assert.ok(indexSrc.includes("/static/app-stopfix.js?v=20261224_05"));
+  assert.ok(indexSrc.includes("/static/style.css?v=20261224_03"));
 });

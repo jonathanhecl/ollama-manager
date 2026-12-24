@@ -95,6 +95,131 @@ function renderCompanionSelect(id, companions, noneLabel, preselectSuggested = f
   return `<select id="${id}" class="autorepair-select">${options.join("")}</select>`;
 }
 
+function autoRepairCompanionName(preview, kind, ref) {
+  const list = kind === "draft" ? preview.draft_companions : preview.projector_companions;
+  const found = (list || []).find((item) => String(item.ref) === String(ref));
+  return found?.filename || ref;
+}
+
+function autoRepairSameStops(a, b) {
+  const left = (a || []).map((s) => String(s).trim()).filter(Boolean).sort();
+  const right = (b || []).map((s) => String(s).trim()).filter(Boolean).sort();
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function autoRepairOutcomeState(preview) {
+  const draftRef = !preview.has_draft
+    ? selectedAutoRepairValue("autorepair-draft-select", "autorepair-draft-manual")
+    : "";
+  const projectorRef = !preview.has_projector
+    ? selectedAutoRepairValue("autorepair-projector-select", "autorepair-projector-manual")
+    : "";
+  const tune = !!$("autorepair-tune-toggle")?.checked;
+  const stopFix = preview.stop_fix || null;
+
+  const caps = Array.from(new Set((preview.planned_capabilities || preview.current_capabilities || []).map(String)));
+  if (!preview.has_projector && projectorRef && !caps.includes("vision")) caps.push("vision");
+  const currentCaps = new Set((preview.current_capabilities || []).map(String));
+  const added = caps.filter((cap) => !currentCaps.has(cap));
+
+  const templateParts = [];
+  if (preview.template_preset) templateParts.push(`format: ${preview.template_preset}`);
+  if (preview.planned_renderer) templateParts.push(`renderer: ${preview.planned_renderer}`);
+  if (preview.planned_parser) templateParts.push(`parser: ${preview.planned_parser}`);
+  const templateDetail = templateParts.length ? ` (${templateParts.join(", ")})` : "";
+  const templateText = preview.template_changed
+    ? t("autorepair.outcome.template_regenerated") + templateDetail
+    : t("autorepair.outcome.template_unchanged") + templateDetail;
+
+  const input = $("stopfix-stops");
+  const selectedStops = input
+    ? input.value.split("\n").map((s) => s.trim()).filter(Boolean)
+    : (stopFix?.proposed_stops || stopFix?.current_stops || []);
+  const stopsChanged = !!stopFix?.supported
+    && (!!stopFix?.needs_fix || !autoRepairSameStops(selectedStops, stopFix?.current_stops));
+  let stopsText = t("autorepair.outcome.stops_unsupported");
+  if (stopFix?.supported) {
+    if (!stopsChanged) {
+      stopsText = t("autorepair.outcome.stops_unchanged");
+    } else if (selectedStops.length) {
+      stopsText = t("autorepair.outcome.stops_updated", {
+        count: selectedStops.length,
+        stops: selectedStops.join(", "),
+      });
+    } else {
+      stopsText = t("autorepair.outcome.stops_cleared");
+    }
+  }
+
+  let draftText = t("autorepair.outcome.draft_none_selected");
+  if (preview.has_draft) {
+    draftText = t("autorepair.outcome.draft_attached", { value: preview.current_draft_num_predict || 4 });
+  } else if (draftRef) {
+    draftText = t("autorepair.outcome.draft_will_attach", {
+      name: autoRepairCompanionName(preview, "draft", draftRef),
+    });
+  }
+
+  let visionText = t("autorepair.outcome.projector_none_selected");
+  if (preview.has_projector) {
+    visionText = t("autorepair.outcome.projector_attached");
+  } else if (projectorRef) {
+    visionText = t("autorepair.outcome.projector_will_attach", {
+      name: autoRepairCompanionName(preview, "projector", projectorRef),
+    });
+  }
+
+  const willTune = tune && (preview.has_draft || !!draftRef);
+  const tuningText = willTune
+    ? t("autorepair.outcome.tuning_yes", { candidates: (preview.tuning_candidates || []).join(", ") })
+    : t("autorepair.outcome.tuning_no");
+
+  const changes = [];
+  if (stopsChanged) changes.push(stopsText);
+  if (preview.template_changed) changes.push(templateText);
+  if (!preview.has_draft && draftRef) changes.push(draftText);
+  if (!preview.has_projector && projectorRef) changes.push(visionText);
+  if (willTune) changes.push(t("autorepair.outcome.tuning_short", { candidates: (preview.tuning_candidates || []).join(", ") }));
+
+  return {
+    caps,
+    added,
+    capsText: caps.join(", "),
+    templateText,
+    stopsText,
+    draftText,
+    visionText,
+    tuningText,
+    changesText: changes.join("; "),
+  };
+}
+
+function renderAutoRepairOutcome(preview) {
+  const host = $("autorepair-outcome");
+  if (!host || !preview) return;
+  const outcome = autoRepairOutcomeState(preview);
+  const capsHtml = outcome.caps.length
+    ? outcome.caps.map((cap) => {
+        const isNew = outcome.added.includes(cap);
+        return `<span class="pill ${isNew ? "stopfix-added" : "stopfix-verdict"}">${isNew ? "+ " : ""}${escapeHtml(cap)}</span>`;
+      }).join("")
+    : `<span class="muted">${escapeHtml(t("autorepair.outcome.caps_none"))}</span>`;
+  host.innerHTML = `<h4>${escapeHtml(t("autorepair.outcome.title"))}</h4>
+    <p class="muted">${escapeHtml(t("autorepair.outcome.same_name", { name: preview.model }))}</p>
+    <div class="autorepair-outcome-caps">
+      <span class="muted">${escapeHtml(t("autorepair.outcome.capabilities"))}:</span>
+      <span class="autorepair-outcome-pills">${capsHtml}</span>
+    </div>
+    <p class="muted autorepair-outcome-note">${escapeHtml(t("autorepair.outcome.capabilities_note"))}</p>
+    <ul class="autorepair-outcome-list">
+      <li><strong>${escapeHtml(t("autorepair.outcome.template_label"))}:</strong> ${escapeHtml(outcome.templateText)}</li>
+      <li><strong>${escapeHtml(t("autorepair.outcome.stops_label"))}:</strong> ${escapeHtml(outcome.stopsText)}</li>
+      <li><strong>${escapeHtml(t("autorepair.outcome.draft_label"))}:</strong> ${escapeHtml(outcome.draftText)}</li>
+      <li><strong>${escapeHtml(t("autorepair.outcome.vision_label"))}:</strong> ${escapeHtml(outcome.visionText)}</li>
+      <li><strong>${escapeHtml(t("autorepair.outcome.tuning_label"))}:</strong> ${escapeHtml(outcome.tuningText)}</li>
+    </ul>`;
+}
+
 function renderAutoRepairPreview(preview) {
   const host = $("stopfix-result");
   if (!host) return;
@@ -238,6 +363,7 @@ function renderAutoRepairPreview(preview) {
     ${companions}
     ${stopBlock}
     ${modelfile}
+    <div class="autorepair-section autorepair-outcome" id="autorepair-outcome"></div>
     <div class="repair-actions stopfix-actions">
       <button type="button" class="primary" id="stopfix-apply-btn" disabled>${escapeHtml(t("autorepair.apply"))}</button>
       <button type="button" class="ghost" id="stopfix-retry-btn" hidden>${escapeHtml(t("stopfix.retry"))}</button>
@@ -246,7 +372,7 @@ function renderAutoRepairPreview(preview) {
 
   $("stopfix-apply-btn")?.addEventListener("click", applyStopFix);
   $("stopfix-retry-btn")?.addEventListener("click", retryStopFixChat);
-  ["autorepair-draft-select", "autorepair-projector-select", "autorepair-draft-manual", "autorepair-projector-manual", "autorepair-tune-toggle"].forEach((id) => {
+  ["autorepair-draft-select", "autorepair-projector-select", "autorepair-draft-manual", "autorepair-projector-manual", "autorepair-tune-toggle", "stopfix-stops"].forEach((id) => {
     $(id)?.addEventListener("change", updateAutoRepairApplyState);
     $(id)?.addEventListener("input", updateAutoRepairApplyState);
   });
@@ -263,6 +389,7 @@ function updateAutoRepairApplyState() {
   const preview = stopFixState?.preview;
   const btn = $("stopfix-apply-btn");
   if (!preview || !btn) return;
+  renderAutoRepairOutcome(preview);
   const draftRef = !preview.has_draft ? selectedAutoRepairValue("autorepair-draft-select", "autorepair-draft-manual") : "";
   const projectorRef = !preview.has_projector ? selectedAutoRepairValue("autorepair-projector-select", "autorepair-projector-manual") : "";
   const tune = !!$("autorepair-tune-toggle")?.checked;
@@ -394,6 +521,9 @@ function renderAutoRepairResult(res) {
   if (res.template_changed) parts.push(`<p class="muted">• ${escapeHtml(t("autorepair.applied_template"))}</p>`);
   if ((res.added_capabilities || []).length) {
     parts.push(`<p class="muted">• ${escapeHtml(t("autorepair.applied_caps", { caps: res.added_capabilities.join(", ") }))}</p>`);
+  }
+  if ((res.capabilities || []).length) {
+    parts.push(`<p class="muted">• ${escapeHtml(t("autorepair.applied_final_caps", { caps: res.capabilities.join(", ") }))}</p>`);
   }
   if (res.draft_attached) parts.push(`<p class="muted">• ${escapeHtml(t("autorepair.applied_draft"))}</p>`);
   if (res.projector_attached) parts.push(`<p class="muted">• ${escapeHtml(t("autorepair.applied_projector"))}</p>`);
@@ -558,9 +688,15 @@ async function applyStopFix() {
   const tuneToggle = $("autorepair-tune-toggle");
   const tuneDraft = tuneToggle ? !!tuneToggle.checked : true;
 
+  const outcome = autoRepairOutcomeState(preview);
+  const confirmText = t("autorepair.confirm", {
+    name: model,
+    caps: outcome.capsText || t("autorepair.outcome.caps_none"),
+    changes: outcome.changesText || t("autorepair.outcome.no_changes"),
+  });
   const { ok } = await askConfirm({
     title: t("autorepair.apply"),
-    text: t("autorepair.confirm", { name: model }),
+    text: confirmText,
     okText: t("autorepair.apply"),
     okClass: "primary",
     mono: model,

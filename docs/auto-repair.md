@@ -12,6 +12,16 @@ The **Auto repair** button (formerly "Fix blank replies") runs a health pass on 
 
 Manual Hugging Face references (`user/repo/file` or a full URL) are also accepted for draft and projector downloads.
 
+## Outcome preview
+
+Before applying, the modal shows how the model will end up:
+
+- The resulting model name (always rebuilt in place, same name).
+- Expected recognized capabilities, marking newly added ones (`completion`, `thinking`, `tools`, `vision`, etc.).
+- Template/renderer/parser plan, stop-token changes, draft attachment and `draft_num_predict` tuning, and vision projector attachment.
+
+The confirmation dialog includes the expected capabilities and the changes that will be applied. Options update the outcome live as you change the draft/projector selectors, manual references, tuning checkbox, or stop-token textarea. After applying, the result lists the capabilities Ollama reports from the rebuilt model.
+
 ## Safety
 
 - Detection uses runtime/model metadata only (Ollama `/api/show`, template markers, installed reference models, Hugging Face repo files); unknown signals are reported as unsupported instead of guessed from model or architecture names.

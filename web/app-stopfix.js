@@ -51,6 +51,7 @@ function renderAutoRepairShell(model) {
       <span class="stopfix-spinner" aria-hidden="true"></span>${escapeHtml(t("autorepair.preview.connecting"))}
     </div>
     <div id="stopfix-preview-steps" class="autorepair-preview-steps" aria-live="polite"></div>
+    <div id="stopfix-apply-result" class="stopfix-apply-result"></div>
     <div id="stopfix-result"></div>
   </div>`;
 }
@@ -367,8 +368,7 @@ function renderAutoRepairPreview(preview) {
     <div class="repair-actions stopfix-actions">
       <button type="button" class="primary" id="stopfix-apply-btn" disabled>${escapeHtml(t("autorepair.apply"))}</button>
       <button type="button" class="ghost" id="stopfix-retry-btn" hidden>${escapeHtml(t("stopfix.retry"))}</button>
-    </div>
-    <div id="stopfix-apply-result" class="stopfix-apply-result"></div>`;
+    </div>`;
 
   $("stopfix-apply-btn")?.addEventListener("click", applyStopFix);
   $("stopfix-retry-btn")?.addEventListener("click", retryStopFixChat);
@@ -594,6 +594,7 @@ function initAutoRepairLiveTuning(host) {
     </table>
     <p class="muted" id="autorepair-live-tuning-summary">${escapeHtml(t("autorepair.tuning_live_waiting"))}</p>
   </div>`;
+  host.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
 function renderAutoRepairLiveTuningRows() {
@@ -717,6 +718,7 @@ async function applyStopFix() {
   };
   setStage(t("autorepair.applying"));
   if (resultHost) resultHost.innerHTML = "";
+  if (resultHost) resultHost.scrollIntoView({ block: "nearest", behavior: "smooth" });
   stopFixState.liveTuning = null;
   try {
     const body = {
@@ -766,6 +768,13 @@ async function applyStopFix() {
     } else {
       message = t("autorepair.toast_applied", { name: result.model });
     }
+    const tuningBreakdown = tuning
+      .filter((row) => !row.error)
+      .map((row) => `${row.draft_num_predict}=${Number(row.tokens_per_second || 0).toFixed(2)} tok/s`)
+      .join(" · ");
+    if (tuningBreakdown) {
+      message += ` · ${t("autorepair.toast_tuning_breakdown", { results: tuningBreakdown })}`;
+    }
     const warnings = result.warnings || [];
     closeStopFixModal();
     if (typeof toast === "function") {
@@ -776,6 +785,7 @@ async function applyStopFix() {
     if (statusHost) statusHost.textContent = "";
     if (resultHost) {
       resultHost.innerHTML = `<p class="stopfix-warning autorepair-error">⚠️ ${escapeHtml(t("state.error_prefix") + (err.message || String(err)))}</p>`;
+      resultHost.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
   } finally {
     if (stopFixState) stopFixState.applying = false;

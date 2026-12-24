@@ -179,9 +179,12 @@ function renderDetail(d) {
     : "—";
   const draftAttached = !!(d.draft_attached ?? m.draft_attached);
   const draftNum = Number(d.draft_num_predict ?? m.draft_num_predict ?? 4);
+  const draftEditBtn = draftAttached
+    ? ` <button type="button" class="ghost detail-draft-edit" data-name="${escapeHtml(d.name)}" data-value="${escapeHtml(String(draftNum))}" title="${escapeHtml(t("detail.draft_edit_title"))}">✎ ${escapeHtml(t("detail.draft_edit_btn"))}</button>`
+    : "";
   const draftVal = draftAttached
-    ? t("detail.draft_attached_value", { value: draftNum })
-    : t("detail.draft_none");
+    ? `${escapeHtml(t("detail.draft_attached_value", { value: draftNum }))}${draftEditBtn}`
+    : escapeHtml(t("detail.draft_none"));
 
   const recordToksNum = Number(d.record_tokens_per_sec || m.record_tokens_per_sec) || 0;
   const recordCharsNum = Number(d.record_chars_per_sec || m.record_chars_per_sec) || 0;
@@ -334,6 +337,7 @@ function renderDetail(d) {
   if (!isExternal) {
     bindRepairEntry(d);
     bindUpdateButton();
+    bindDraftNumEdit(d);
   } else {
     const cBtn = $("detail-ext-btn-clone");
     if (cBtn) {
@@ -397,6 +401,78 @@ $("detail-body").addEventListener("click", async (e) => {
     }, 1500);
   }
 });
+
+function bindDraftNumEdit(d) {
+  const btn = document.querySelector(".detail-draft-edit");
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    const cell = btn.closest(".v");
+    if (!cell) return;
+    const current = Number(btn.dataset.value ?? 4);
+    const name = btn.dataset.name || d.name;
+    cell.innerHTML = `<span class="detail-draft-editor">
+      <input type="number" min="0" step="1" class="detail-draft-input" value="${escapeHtml(String(current))}" aria-label="draft_num_predict">
+      <button type="button" class="primary detail-draft-save">${escapeHtml(t("detail.draft_save_btn"))}</button>
+      <button type="button" class="ghost detail-draft-cancel">${escapeHtml(t("detail.draft_cancel_btn"))}</button>
+      <span class="detail-draft-status muted"></span>
+    </span>`;
+    const input = cell.querySelector(".detail-draft-input");
+    const saveBtn = cell.querySelector(".detail-draft-save");
+    const cancelBtn = cell.querySelector(".detail-draft-cancel");
+    const status = cell.querySelector(".detail-draft-status");
+    const restore = () => {
+      if (activeName === name) openDetail(name);
+    };
+    cancelBtn.addEventListener("click", restore);
+    const submit = async () => {
+      const raw = String(input.value || "").trim();
+      if (!/^\d+$/.test(raw)) {
+        status.textContent = t("detail.draft_invalid");
+        input.focus();
+        return;
+      }
+      const value = Number(raw);
+      if (value === current) {
+        restore();
+        return;
+      }
+      input.disabled = true;
+      saveBtn.disabled = true;
+      cancelBtn.disabled = true;
+      status.textContent = t("detail.draft_saving", { value });
+      try {
+        const res = await api("/api/model-auto-repair/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: name, draft_num_predict: value, confirm: true }),
+        });
+        if (res && res.error) throw new Error(res.error);
+        const saved = Number(res?.draft_num_predict ?? value);
+        toast(t("detail.draft_saved", { value: saved }), "success");
+        if (typeof loadModels === "function") {
+          try { await loadModels(); } catch { /* the detail refresh below still reads server state */ }
+        }
+        restore();
+      } catch (err) {
+        input.disabled = false;
+        saveBtn.disabled = false;
+        cancelBtn.disabled = false;
+        status.textContent = "";
+        toast(t("toast.error", { msg: err.message || String(err) }), "error");
+      }
+    };
+    saveBtn.addEventListener("click", submit);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+      if (e.key === "Escape") restore();
+    });
+    input.focus();
+    input.select();
+  });
+}
 
 function bindUpdateButton() {
   const btn = $("detail-update-btn");

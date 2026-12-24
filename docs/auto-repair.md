@@ -26,7 +26,7 @@ On success the modal closes and a toast reports the final `draft_num_predict` wh
 
 When applying succeeds, the modal closes automatically and a toast confirms the repair; when draft tuning ran, the toast includes the final saved `draft_num_predict` value. Warnings are surfaced as toasts, while errors remain visible in the modal with the verification diagnostics.
 
-The model detail card also shows a **Draft** row: `Not attached`, or `Attached · draft_num_predict={value}`. It is derived from the `/api/show` `DRAFT` directive and the model's `draft_num_predict` parameter (defaulting to `4`, Ollama's default, when a draft is attached but the parameter is unset).
+The model detail card also shows a **Draft** row: `Not attached`, or `Attached · draft_num_predict={value}`, with a **Change** button. It is derived from the `/api/show` `DRAFT` directive and the model's `draft_num_predict` parameter (defaulting to `4`, Ollama's default, when a draft is attached but the parameter is unset). Changing the value from the detail card posts `draft_num_predict` to `/api/model-auto-repair/apply` with `confirm: true`: it rebuilds from the local snapshot, verifies the result, restores the previous value on failure, and never re-runs auto repair or re-downloads the draft.
 
 ## Safety
 

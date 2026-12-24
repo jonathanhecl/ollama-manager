@@ -797,6 +797,47 @@ func TestAutoRepairChooseDraftStopsBeforePersistingAndSavesSelectedValue(t *test
 	}
 }
 
+func TestAutoRepairDirectDraftNumPredictSaveReusesAttachedDraft(t *testing.T) {
+	state := autoRepairTestState()
+	state.stops = nil
+	state.hasDraft = true
+	state.draftDigest = "draft999"
+	state.params["draft_num_predict"] = 4
+	fake := newAutoRepairFake(t, "qwen3:latest", state)
+	srv := newAutoRepairTestClient(t, fake)
+
+	value := 7
+	result, err := srv.applyAutoRepair(t.Context(), autoRepairRequest{
+		Model:           "qwen3:latest",
+		Prompt:          "hi",
+		DraftNumPredict: &value,
+		Confirm:         true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.DraftNumPredict != value || !result.DraftAttached {
+		t.Fatalf("result = %+v, want draft_num_predict=%d attached", result, value)
+	}
+	if len(fake.creates) != 1 {
+		t.Fatalf("creates = %d, want 1 local rebuild", len(fake.creates))
+	}
+	if drafts, ok := fake.creates[0]["draft_files"]; ok {
+		t.Fatalf("direct save must not re-attach/download draft files: %+v", drafts)
+	}
+	if from, _ := fake.creates[0]["from"].(string); !strings.Contains(from, "autorepair-tune-src") {
+		t.Fatalf("direct save from = %q, want local tune snapshot", from)
+	}
+	params, _ := fake.creates[0]["parameters"].(map[string]any)
+	if got, _ := params["draft_num_predict"].(float64); int(got) != value {
+		t.Fatalf("persisted parameters = %+v, want draft_num_predict=%d", params, value)
+	}
+	final := fake.models["qwen3:latest"]
+	if final == nil || !final.hasDraft || final.draftDigest != "draft999" {
+		t.Fatalf("attached draft was lost after direct save: %+v", final)
+	}
+}
+
 func TestAutoRepairApplyAttachesDraftAndProjector(t *testing.T) {
 	state := autoRepairTestState()
 	state.stops = nil

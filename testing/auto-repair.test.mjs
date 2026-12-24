@@ -108,6 +108,13 @@ test("auto repair i18n keys exist in English and Spanish", () => {
     "detail.draft",
     "detail.draft_none",
     "detail.draft_attached_value",
+    "detail.draft_edit_btn",
+    "detail.draft_edit_title",
+    "detail.draft_save_btn",
+    "detail.draft_cancel_btn",
+    "detail.draft_saving",
+    "detail.draft_saved",
+    "detail.draft_invalid",
     "autorepair.toast_tuning_breakdown",
   ];
   for (const key of keys) {
@@ -166,7 +173,11 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(stopfixSrc.includes("autorepair.toast_applied_tuned"));
   assert.ok(detailSrc.includes('t("detail.draft")'));
   assert.ok(detailSrc.includes("detail.draft_attached_value"));
-  assert.ok(indexSrc.includes("/static/app-detail.js?v=20261224_10"));
-  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_16"));
-  assert.ok(indexSrc.includes("/static/style.css?v=20261224_04"));
+  assert.ok(detailSrc.includes("detail-draft-edit"));
+  assert.ok(detailSrc.includes("bindDraftNumEdit"));
+  assert.ok(detailSrc.includes("draft_num_predict: value"));
+  assert.ok(detailSrc.includes("confirm: true"));
+  assert.ok(indexSrc.includes("/static/app-detail.js?v=20261224_11"));
+  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_17"));
+  assert.ok(indexSrc.includes("/static/style.css?v=20261224_05"));
 });

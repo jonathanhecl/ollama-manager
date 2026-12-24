@@ -320,6 +320,10 @@ func IsVisionProjector(filename string) bool {
 //   - sort: "downloads" (default), "likes", "lastModified", "trending"
 //   - limit: max items (default 30, max 100)
 //   - cursor: opaque cursor for next-page pagination (from previous response)
+//   - ollama / vision / draft: combinable 1/true feature filters. The HF API
+//     can pre-filter ollama (tag) and vision (pipeline tag); draft is final-
+//     filtered client-side from has_draft. Legacy `filter=ollama|vision` is
+//     still accepted.
 //
 // hfAuthToken returns the configured HuggingFace token (may be empty).
 func (s *Server) hfAuthToken() string {
@@ -355,6 +359,12 @@ func (s *Server) handleHFSearch(w http.ResponseWriter, r *http.Request) {
 
 	filterParam := strings.TrimSpace(r.URL.Query().Get("filter"))
 	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
+	queryFlag := func(name string) bool {
+		v := strings.ToLower(strings.TrimSpace(r.URL.Query().Get(name)))
+		return v == "1" || v == "true" || v == "yes" || v == "on"
+	}
+	filterOllama := queryFlag("ollama") || filterParam == "ollama"
+	filterVision := queryFlag("vision") || filterParam == "vision"
 
 	// Construct HuggingFace API search URL
 	hfURL, err := url.Parse("https://huggingface.co/api/models")
@@ -368,14 +378,14 @@ func (s *Server) handleHFSearch(w http.ResponseWriter, r *http.Request) {
 		q.Set("search", query)
 	}
 
-	if filterParam == "ollama" {
-		q.Set("apps", "ollama")
-		q.Set("filter", "gguf")
-	} else if filterParam == "vision" {
+	q.Add("filter", "gguf")
+	if filterOllama {
+		// HuggingFace's real Ollama tag, not the broader `apps=ollama`
+		// compatibility flag (which includes repos without the tag).
+		q.Add("filter", "ollama")
+	}
+	if filterVision {
 		q.Set("pipeline_tag", "image-text-to-text")
-		q.Set("filter", "gguf")
-	} else {
-		q.Set("filter", "gguf")
 	}
 
 	q.Set("limit", strconv.Itoa(limit))
@@ -505,15 +515,15 @@ func (s *Server) handleHFSearch(w http.ResponseWriter, r *http.Request) {
 		}
 
 		hasGGUF := ggufCount > 0
-		hasOllama := filterParam == "ollama"
+		hasOllama := false
 		hasVision := hasVisionFile
 
 		for _, t := range m.Tags {
-			tl := strings.ToLower(t)
+			tl := strings.ToLower(strings.TrimSpace(t))
 			if tl == "gguf" {
 				hasGGUF = true
 			}
-			if tl == "ollama" || strings.Contains(tl, "ollama") {
+			if tl == "ollama" {
 				hasOllama = true
 			}
 			if tl == "vision" || tl == "multimodal" || tl == "image-to-text" || tl == "image-text-to-text" {

@@ -6,8 +6,8 @@ let hfModels = [];
 let hfActiveModel = null;
 let hfReadmeCache = new Map();
 let hfSearchDebounce = null;
-let hfCurrentFilter = "all"; // "all" | "ollama" | "vision"
-let hfCurrentTimeFilter = "all"; // "all" | "week" | "month" | "year"
+let hfFeatureFilters = { ollama: false, vision: false, draft: false };
+let hfCurrentTimeFilter = "all"; // "all" | "week" | "month" | "6months" | "year"
 let hfCurrentSort = "trending"; // "trending" | "downloads" | "likes" | "recent"
 let hfActiveTab = "quants"; // "quants" | "readme"
 let hfPage = 0;
@@ -118,13 +118,34 @@ function computeMemoryFit(modelSizeBytes, visionSizeBytes = 0) {
 
 let hfAutoFetchDepth = 0;
 
+function hfFeatureFiltersActive() {
+  return !!(hfFeatureFilters.ollama || hfFeatureFilters.vision || hfFeatureFilters.draft);
+}
+
+function hfMatchesFeatureFilters(m) {
+  if (hfFeatureFilters.ollama && !m.has_ollama) return false;
+  if (hfFeatureFilters.vision && !m.has_vision) return false;
+  if (hfFeatureFilters.draft && !m.has_draft) return false;
+  return true;
+}
+
+function syncHFFeatureFilterUI() {
+  document.querySelectorAll(".hf-feature-chip").forEach((chip) => {
+    const feature = chip.dataset.feature;
+    const on = !!hfFeatureFilters[feature];
+    chip.classList.toggle("active", on);
+    chip.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  const clearBtn = $("hf-filters-clear");
+  if (clearBtn) clearBtn.disabled = !hfFeatureFiltersActive();
+}
+
 function getVisibleHFCount() {
   const now = Date.now();
   const ONE_DAY = 24 * 60 * 60 * 1000;
   return hfModels.filter((m) => {
     if (!m.gguf_count || m.gguf_count <= 0) return false;
-    if (hfCurrentFilter === "ollama" && !m.has_ollama) return false;
-    if (hfCurrentFilter === "vision" && !m.has_vision) return false;
+    if (!hfMatchesFeatureFilters(m)) return false;
 
     if (hfCurrentTimeFilter !== "all" && m.last_modified) {
       const modTime = new Date(m.last_modified).getTime();
@@ -161,7 +182,9 @@ async function doHFSearch(query, append = false) {
     const params = new URLSearchParams();
     if (query && query.trim()) params.set("q", query.trim());
     params.set("sort", hfCurrentSort);
-    params.set("filter", hfCurrentFilter);
+    if (hfFeatureFilters.ollama) params.set("ollama", "1");
+    if (hfFeatureFilters.vision) params.set("vision", "1");
+    if (hfFeatureFilters.draft) params.set("draft", "1");
     params.set("limit", "30");
     if (append && hfNextCursor) {
       params.set("cursor", hfNextCursor);
@@ -225,8 +248,7 @@ function renderHFModelsList() {
 
   const filtered = hfModels.filter((m) => {
     if (!m.gguf_count || m.gguf_count <= 0) return false;
-    if (hfCurrentFilter === "ollama" && !m.has_ollama) return false;
-    if (hfCurrentFilter === "vision" && !m.has_vision) return false;
+    if (!hfMatchesFeatureFilters(m)) return false;
 
     if (hfCurrentTimeFilter !== "all" && m.last_modified) {
       const modTime = new Date(m.last_modified).getTime();
@@ -616,6 +638,9 @@ function hfModelCardData(m) {
           </svg>
         </a>`;
 
+  const ollamaBadge = m.has_ollama
+    ? `<span class="badge badge-ollama" title="${escapeHtml(t("hf.ollama_badge_tip"))}">${escapeHtml(t("hf.tag_ollama"))}</span>`
+    : "";
   const visionBadge = m.has_vision ? `<span class="badge badge-vision">${t("hf.tag_vision")}</span>` : "";
   const draftKinds = Array.isArray(m.draft_kinds) ? m.draft_kinds : [];
   let draftLabel = "";
@@ -635,9 +660,10 @@ function hfModelCardData(m) {
   const gatedBadge = isGated ? `<span class="badge badge-warn" title="${escapeHtml(t("hf.gated_badge_tip"))}">${escapeHtml(t("hf.gated_badge"))}</span>` : "";
   const gatedKeyIcon = isGated ? `<span class="hf-gated-key" title="${escapeHtml(t("hf.gated_badge_tip"))}" aria-label="${escapeHtml(t("hf.gated_badge"))}">🔑</span>` : "";
 
-  const hasDesktopCaps = !!(m.has_vision || isGated || m.has_draft);
-  const desktopCapsInnerHTML = `${visionBadge}${draftBadge}${gatedBadge}`;
+  const hasDesktopCaps = !!(m.has_ollama || m.has_vision || isGated || m.has_draft);
+  const desktopCapsInnerHTML = `${ollamaBadge}${visionBadge}${draftBadge}${gatedBadge}`;
   const chipsInnerHTML = `
+        ${m.has_ollama ? `<span class="hf-chip hf-chip-ollama hf-caps-mobile">${ollamaBadge}</span>` : ""}
         ${m.has_vision ? `<span class="hf-chip hf-chip-vision hf-caps-mobile">${visionBadge}</span>` : ""}
         ${m.has_draft ? `<span class="hf-chip hf-chip-draft hf-caps-mobile">${draftBadge}</span>` : ""}
         ${isGated ? `<span class="hf-chip hf-chip-gated hf-caps-mobile">${gatedBadge}</span>` : ""}
@@ -667,6 +693,7 @@ function hfModelCardData(m) {
     updatedTooltip,
     dlCount,
     likesCount,
+    m.has_ollama ? 1 : 0,
     m.has_vision ? 1 : 0,
     m.has_draft ? 1 : 0,
     draftKinds.join(","),
@@ -1751,16 +1778,27 @@ function bindHFExplorerEvents() {
     doHFSearch(query);
   });
 
-  // Filter chips (Type)
-  document.querySelectorAll(".hf-filter-chip").forEach((chip) => {
+  // Feature filter chips (combinable AND toggles)
+  document.querySelectorAll(".hf-feature-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
-      document.querySelectorAll(".hf-filter-chip").forEach((c) => c.classList.remove("active"));
-      chip.classList.add("active");
-      hfCurrentFilter = chip.dataset.filter || "all";
+      const feature = chip.dataset.feature;
+      if (!feature) return;
+      hfFeatureFilters[feature] = !hfFeatureFilters[feature];
+      syncHFFeatureFilterUI();
       const q = $("hf-search-input")?.value || "";
       doHFSearch(q, false);
     });
   });
+
+  // Clear all feature filters
+  $("hf-filters-clear")?.addEventListener("click", () => {
+    if (!hfFeatureFiltersActive()) return;
+    hfFeatureFilters = { ollama: false, vision: false, draft: false };
+    syncHFFeatureFilterUI();
+    const q = $("hf-search-input")?.value || "";
+    doHFSearch(q, false);
+  });
+  syncHFFeatureFilterUI();
 
   // Filter chips (Time)
   document.querySelectorAll(".hf-time-chip").forEach((chip) => {

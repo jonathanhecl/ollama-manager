@@ -13548,6 +13548,22 @@ button.chat-send:disabled:hover {
   border: 1px solid rgba(34, 211, 238, 0.35);
 }
 
+.badge-ollama {
+  background: rgba(34, 197, 94, 0.15);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.hf-filter-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+  pointer-events: none;
+}
+
+.hf-feature-chip.active::before {
+  content: "✓ ";
+}
+
 .badge-rec {
   background: rgba(245, 158, 11, 0.2);
   color: #fbbf24;

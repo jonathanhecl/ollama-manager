@@ -1517,6 +1517,83 @@ func TestHFSearchFlagsSpeculativeDraft(t *testing.T) {
 	}
 }
 
+func TestHFSearchCombinableFiltersAndOllamaTag(t *testing.T) {
+	var gotFilters []string
+	var gotPipelineTag string
+	hf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/models" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		gotFilters = r.URL.Query()["filter"]
+		gotPipelineTag = r.URL.Query().Get("pipeline_tag")
+		writeJSON(w, http.StatusOK, []map[string]any{
+			{
+				"id": "owner/tagged", "author": "owner",
+				"tags": []string{"gguf", "ollama"},
+				"siblings": []map[string]string{
+					{"rfilename": "model-Q4_K_M.gguf"},
+					{"rfilename": "mmproj-model-f16.gguf"},
+					{"rfilename": "dflash-model-INT4-Q4_K.gguf"},
+				},
+			},
+			{
+				"id": "owner/untagged", "author": "owner",
+				"tags": []string{"gguf"},
+				"siblings": []map[string]string{
+					{"rfilename": "model-Q4_K_M.gguf"},
+				},
+			},
+		})
+	}))
+	defer hf.Close()
+	targetURL, err := url.Parse(hf.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &hfRewriteTransport{target: targetURL}
+	origDefaultClient := http.DefaultClient
+	http.DefaultClient = &http.Client{Transport: rt}
+	t.Cleanup(func() { http.DefaultClient = origDefaultClient })
+
+	srv := newTestServer(t, newFakeOllama().server(t).URL)
+	rr := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/hf/search?ollama=1&vision=1&draft=1", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("search status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	hasGGUF, hasOllama := false, false
+	for _, f := range gotFilters {
+		if f == "gguf" {
+			hasGGUF = true
+		}
+		if f == "ollama" {
+			hasOllama = true
+		}
+	}
+	if !hasGGUF || !hasOllama {
+		t.Errorf("HF filter query = %v, want gguf and ollama", gotFilters)
+	}
+	if gotPipelineTag != "image-text-to-text" {
+		t.Errorf("pipeline_tag = %q, want image-text-to-text", gotPipelineTag)
+	}
+	var out struct {
+		Models []HFModelSummary `json:"models"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]HFModelSummary{}
+	for _, m := range out.Models {
+		got[m.ID] = m
+	}
+	if !got["owner/tagged"].HasOllama {
+		t.Errorf("owner/tagged HasOllama = false, want true from ollama tag")
+	}
+	if got["owner/untagged"].HasOllama {
+		t.Errorf("owner/untagged HasOllama = true, want false when no ollama tag")
+	}
+}
+
 func TestHFModelDetailSeparatesDraftFiles(t *testing.T) {
 	mainData, mainOID := ggufFixture("main")
 	draftData, draftOID := ggufFixture("dflash")

@@ -1495,9 +1495,10 @@
 
         <div class="hf-filters-row">
           <div class="hf-filter-group">
-            <button type="button" class="hf-filter-chip active" data-filter="all" data-i18n="hf.filter_all">All GGUF</button>
-            <button type="button" class="hf-filter-chip" data-filter="ollama" data-i18n="hf.filter_ollama">Ollama Tagged</button>
-            <button type="button" class="hf-filter-chip" data-filter="vision" data-i18n="hf.filter_vision">Vision (mmproj)</button>
+            <button type="button" class="hf-filter-chip hf-feature-chip" data-feature="ollama" aria-pressed="false" data-i18n="hf.filter_ollama">Ollama Tagged</button>
+            <button type="button" class="hf-filter-chip hf-feature-chip" data-feature="vision" aria-pressed="false" data-i18n="hf.filter_vision">Vision (mmproj)</button>
+            <button type="button" class="hf-filter-chip hf-feature-chip" data-feature="draft" aria-pressed="false" data-i18n="hf.filter_draft">Draft / Acceleration</button>
+            <button type="button" class="hf-filter-chip hf-filter-clear" id="hf-filters-clear" disabled data-i18n="hf.filter_clear">Clear filters</button>
           </div>
           <div class="hf-filter-divider"></div>
           <div class="hf-filter-group">

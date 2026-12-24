@@ -135,6 +135,6 @@ test("the repair entry button and modal now present auto repair", () => {
   assert.ok(detailSrc.includes('t("detail.draft")'));
   assert.ok(detailSrc.includes("detail.draft_attached_value"));
   assert.ok(indexSrc.includes("/static/app-detail.js?v=20261224_10"));
-  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_11"));
+  assert.ok(indexSrc.includes("/static/i18n.js?v=20261224_12"));
   assert.ok(indexSrc.includes("/static/style.css?v=20261224_04"));
 });

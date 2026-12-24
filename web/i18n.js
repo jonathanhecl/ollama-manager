@@ -37,6 +37,11 @@ const I18N = {
     "running.unloaded": "{name} unloaded",
     "running.unload_failed": "Could not unload {name}: {msg}",
     "running.unload_all_done": "Unloaded {n} model(s)",
+    "running.restart_ollama": "Restart Ollama",
+    "running.restart_ollama_confirm": "Restart the local Ollama service? Running models will be stopped and memory will be freed.",
+    "running.restarting_ollama": "Restarting Ollama…",
+    "running.restart_ollama_done": "Ollama restarted and is responding again",
+    "running.restart_ollama_failed": "Could not restart Ollama: {msg}",
 
     "downloads.title": "Downloads",
     "downloads.button": "Downloads",
@@ -2083,6 +2088,11 @@ const I18N = {
     "running.unloaded": "{name} descargado",
     "running.unload_failed": "No se pudo descargar {name}: {msg}",
     "running.unload_all_done": "{n} modelo(s) descargado(s)",
+    "running.restart_ollama": "Reiniciar Ollama",
+    "running.restart_ollama_confirm": "¿Reiniciar el servicio local de Ollama? Los modelos cargados se detendrán y se liberará la memoria.",
+    "running.restarting_ollama": "Reiniciando Ollama…",
+    "running.restart_ollama_done": "Ollama se reinició y vuelve a responder",
+    "running.restart_ollama_failed": "No se pudo reiniciar Ollama: {msg}",
 
     "downloads.title": "Descargas",
     "downloads.button": "Descargas",

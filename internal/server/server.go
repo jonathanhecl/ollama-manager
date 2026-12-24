@@ -56,6 +56,10 @@ type Server struct {
 	// previous Modelfile (tests point it at a temporary directory).
 	stopFixBackupRoot string
 
+	// restartOllama overrides the local Ollama process restart (tests inject a
+	// stub instead of touching the real service).
+	restartOllama func(context.Context) (ollamaRestartResult, error)
+
 	// Managed gateway listener state. The gateway runs on its own
 	// listener so config changes can be applied live (hot-apply) without
 	// restarting the whole process. gwMu guards gwSrv/gwAddr/gwListening.
@@ -297,6 +301,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/models/{name}/artifacts", s.requireAuth(s.handleListModelArtifacts))
 	mux.Handle("GET /api/running", s.requireAuth(s.handleListRunning))
 	mux.Handle("POST /api/running/unload-all", s.requireAuth(s.handleUnloadAllRunning))
+	mux.Handle("POST /api/ollama/restart", s.requireAuth(s.handleRestartOllama))
 	mux.Handle("POST /api/model-repair/preview", s.requireAuth(s.handleRepairPreview))
 	mux.Handle("POST /api/model-repair/apply", s.requireAuth(s.handleRepairApply))
 	mux.Handle("POST /api/model-stop-fix/preview", s.requireAuth(s.handleStopFixPreview))

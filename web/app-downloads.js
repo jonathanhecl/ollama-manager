@@ -1066,3 +1066,37 @@ $("running-unload-all")?.addEventListener("click", async () => {
   refreshStatus();
 });
 
+$("running-restart-ollama")?.addEventListener("click", async () => {
+  const btn = $("running-restart-ollama");
+  if (btn?.disabled) return;
+  const { ok } = await askConfirm({
+    title: t("running.restart_ollama"),
+    text: t("running.restart_ollama_confirm"),
+    okText: t("running.restart_ollama"),
+    okClass: "danger",
+  });
+  if (!ok) return;
+  const originalLabel = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = t("running.restarting_ollama");
+  }
+  try {
+    await api("/api/ollama/restart", { method: "POST" });
+    toast(t("running.restart_ollama_done"), "success");
+  } catch (e) {
+    toast(t("running.restart_ollama_failed", { msg: e.message }), "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = originalLabel;
+    }
+  }
+  await refreshRunningModalList({ silent: true });
+  refreshLoadedState();
+  refreshStatus();
+  if (typeof refreshModels === "function") {
+    await refreshModels().catch(() => {});
+  }
+});
+

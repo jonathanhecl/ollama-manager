@@ -707,6 +707,10 @@ function renderRepairModalContent(d) {
       <span>${escapeHtml(t("repair.projector"))}</span>
       <input id="repair-projector" type="text" placeholder="${escapeHtml(t("repair.projector_placeholder"))}" autocomplete="off" spellcheck="false">
     </label>
+    <label class="repair-projector-field">
+      <span>${escapeHtml(t("repair.draft"))}</span>
+      <input id="repair-draft" type="text" placeholder="${escapeHtml(t("repair.draft_placeholder"))}" autocomplete="off" spellcheck="false">
+    </label>
     <div class="repair-target">${escapeHtml(t("repair.target", { name: target }))}</div>
     <label class="repair-confirm">
       <input id="repair-confirm" type="checkbox">
@@ -860,6 +864,10 @@ function bindRepairControls(d) {
   projInput?.addEventListener("change", syncVisionCap);
   projInput?.addEventListener("paste", () => setTimeout(syncVisionCap, 10));
 
+  const draftInput = $("repair-draft");
+  draftInput?.addEventListener("input", resetPreview);
+  draftInput?.addEventListener("change", resetPreview);
+
   previewBtn.addEventListener("click", async () => {
     try {
       previewBtn.disabled = true;
@@ -887,11 +895,12 @@ function bindRepairControls(d) {
     if (!confirm.checked) return;
 
     const projVal = projInput?.value?.trim() || "";
+    const draftVal = draftInput?.value?.trim() || "";
     let ignoreDiskSpace = false;
 
-    if (projVal) {
+    if (projVal || draftVal) {
       let previewData = lastRepairPreview;
-      if (!previewData || previewData.projector !== projVal) {
+      if (!previewData || (previewData.projector || "") !== projVal || (previewData.draft || "") !== draftVal) {
         try {
           previewData = await api("/api/model-repair/preview", {
             method: "POST",
@@ -905,16 +914,20 @@ function bindRepairControls(d) {
       let hasDiskWarning = previewData?.disk_space_warning;
       let reqBytes = previewData?.required_disk_bytes;
       let projBytes = previewData?.projector_bytes;
+      let draftBytes = previewData?.draft_bytes;
       let freeBytes = previewData?.free_disk_bytes;
 
       if (!hasDiskWarning && typeof status !== "undefined" && status?.disk_free_bytes) {
         const free = Number(status.disk_free_bytes) || 0;
-        const estProj = projBytes || 850 * 1024 * 1024;
-        const req = estProj * 2 + 512 * 1024 * 1024;
+        const estProj = projVal ? (projBytes || 850 * 1024 * 1024) : 0;
+        const estDraft = draftVal ? (draftBytes || 2 * 1024 * 1024 * 1024) : 0;
+        const estCompanion = estProj + estDraft;
+        const req = estCompanion * 2 + 512 * 1024 * 1024;
         if (free > 0 && free < req) {
           hasDiskWarning = true;
           reqBytes = req;
           projBytes = estProj;
+          draftBytes = estDraft;
           freeBytes = free;
         }
       }
@@ -922,12 +935,14 @@ function bindRepairControls(d) {
       if (hasDiskWarning) {
         const reqStr = fmtBytes(reqBytes || 2 * 1024 * 1024 * 1024);
         const freeStr = fmtBytes(freeBytes || 0);
-        const projStr = fmtBytes(projBytes || 850 * 1024 * 1024);
-        const warnMsg = t("repair.disk_warning_text", {
+        const projStr = fmtBytes((projBytes || 0) + (draftBytes || 0));
+        const warnKey = draftVal ? "repair.disk_warning_text_companion" : "repair.disk_warning_text";
+        const fallbackText = `Low disk space warning: Installing companion model files (${projStr}) requires ~${reqStr} free on disk, but only ${freeStr} is available. Installation might fail due to lack of space. Do you want to continue anyway?`;
+        const warnMsg = t(warnKey, {
           req: reqStr,
           free: freeStr,
           proj: projStr,
-        }) || `Low disk space warning: Installing this vision projector (${projStr}) requires ~${reqStr} free on disk, but only ${freeStr} is available. Installation might fail due to lack of space. Do you want to continue anyway?`;
+        }) || fallbackText;
 
         const { ok: proceedWithLowDisk } = await askConfirm({
           title: t("repair.disk_warning_title") || "⚠️ Low Disk Space Warning",
@@ -1009,11 +1024,11 @@ function bindRepairControls(d) {
             try {
               const data = JSON.parse(dataStr);
               if (currentEvent === "progress") {
-                if (data.stage === "downloading_projector") {
+                if (data.stage === "downloading_projector" || data.stage === "downloading_draft") {
                   const completed = data.completed || 0;
                   const total = data.total || 0;
                   const pct = data.percent || 0;
-                  let text = t("repair.downloading_projector");
+                  let text = t(data.stage === "downloading_draft" ? "repair.downloading_draft" : "repair.downloading_projector");
                   if (total > 0) {
                     text += ` ${formatBytes(completed)} / ${formatBytes(total)} (${pct.toFixed(1)}%)`;
                   } else if (completed > 0) {
@@ -1085,6 +1100,7 @@ function collectRepairRequest(d, confirmed, ignoreDiskSpace = false) {
     temperature_preset: $("repair-temperature")?.value || "keep",
     stops,
     projector: $("repair-projector")?.value?.trim() || "",
+    draft: $("repair-draft")?.value?.trim() || "",
     fix_load: $("repair-fix-load")?.checked || false,
     modelfile: confirmed ? modelfile : "",
     confirm: !!confirmed,

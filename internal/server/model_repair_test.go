@@ -805,3 +805,113 @@ func newTestServer(t *testing.T, ollamaURL string) *Server {
 	t.Cleanup(srv.StopGateway)
 	return srv
 }
+
+func TestRepairApplyWithDraftUsesDraftFiles(t *testing.T) {
+	draftBytes := []byte("fake draft gguf data")
+	draftHex := hex.EncodeToString(func() []byte { s := sha256.Sum256(draftBytes); return s[:] }())
+
+	prev := projectorHTTPClient
+	projectorHTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewReader(draftBytes)),
+			Header:     http.Header{},
+		}, nil
+	})}
+	defer func() { projectorHTTPClient = prev }()
+
+	var created struct {
+		Model      string            `json:"model"`
+		From       string            `json:"from"`
+		Files      map[string]string `json:"files"`
+		DraftFiles map[string]string `json:"draft_files"`
+	}
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/show":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"modelfile":    "FROM /x/blobs/sha256-abc123\n",
+				"capabilities": []string{"completion"},
+				"model_info":   map[string]any{"general.architecture": "qwen3"},
+			})
+		case r.URL.Path == "/api/tags":
+			writeJSON(w, http.StatusOK, map[string]any{"models": []map[string]any{{"name": "qwen3:latest"}}})
+		case r.URL.Path == "/api/create":
+			if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
+				t.Fatal(err)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"status": "success"})
+		case strings.HasPrefix(r.URL.Path, "/api/blobs/"):
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ollamaSrv.Close()
+
+	srv := newTestServer(t, ollamaSrv.URL)
+	body := bytes.NewBufferString(`{"model":"qwen3:latest","capabilities":["completion"],"template_preset":"keep","context_preset":"keep","temperature_preset":"keep","draft":"https://huggingface.co/u/r/resolve/main/draft.gguf","modelfile":"FROM /x/blobs/sha256-abc123\n","confirm":true}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/model-repair/apply", body)
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if created.From != "" {
+		t.Fatalf("created from = %q, want empty", created.From)
+	}
+	if got := created.Files["model.gguf"]; got != "sha256:abc123" {
+		t.Fatalf("files[model.gguf] = %q", got)
+	}
+	if got := created.DraftFiles["draft.gguf"]; got != "sha256:"+draftHex {
+		t.Fatalf("draft_files[draft.gguf] = %q, want %q", got, "sha256:"+draftHex)
+	}
+}
+
+func TestRepairApplyPreservesExistingDraft(t *testing.T) {
+	var created struct {
+		Model      string            `json:"model"`
+		From       string            `json:"from"`
+		Files      map[string]string `json:"files"`
+		DraftFiles map[string]string `json:"draft_files"`
+	}
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/show":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"modelfile":    "FROM C:\\\\Ollama\\\\blobs\\\\sha256-abc123\nDRAFT C:\\\\Ollama\\\\blobs\\\\sha256-draft999\n",
+				"capabilities": []string{"completion"},
+				"model_info":   map[string]any{"general.architecture": "qwen3"},
+			})
+		case "/api/tags":
+			writeJSON(w, http.StatusOK, map[string]any{"models": []map[string]any{{"name": "qwen3:latest"}}})
+		case "/api/create":
+			if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
+				t.Fatal(err)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"status": "success"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ollamaSrv.Close()
+
+	srv := newTestServer(t, ollamaSrv.URL)
+	body := bytes.NewBufferString(`{"model":"qwen3:latest","capabilities":["completion"],"template_preset":"keep","context_preset":"keep","temperature_preset":"keep","fix_load":true,"modelfile":"FROM C:\\Ollama\\blobs\\sha256-abc123\n","confirm":true}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/model-repair/apply", body)
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if got := created.Files["model.gguf"]; got != "sha256:abc123" {
+		t.Fatalf("files[model.gguf] = %q", got)
+	}
+	if got := created.DraftFiles["draft.gguf"]; got != "sha256:draft999" {
+		t.Fatalf("draft_files[draft.gguf] = %q, want preserved draft", got)
+	}
+}

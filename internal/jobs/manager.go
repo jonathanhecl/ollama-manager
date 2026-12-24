@@ -138,6 +138,21 @@ type HFRecoverySpec struct {
 	Revision  string           `json:"revision"`
 	Files     []HFRecoveryFile `json:"files"`
 	Projector *HFRecoveryFile  `json:"projector,omitempty"`
+	Draft     *HFRecoveryFile  `json:"draft,omitempty"`
+}
+
+func cloneHFRecoverySpec(spec HFRecoverySpec) HFRecoverySpec {
+	cp := spec
+	cp.Files = append([]HFRecoveryFile(nil), spec.Files...)
+	if spec.Projector != nil {
+		pr := *spec.Projector
+		cp.Projector = &pr
+	}
+	if spec.Draft != nil {
+		dr := *spec.Draft
+		cp.Draft = &dr
+	}
+	return cp
 }
 
 // Job is a single model download tracked by the manager.
@@ -181,12 +196,7 @@ func (j *Job) clone() Job {
 	cp.cancel = nil
 	cp.speedSamples = nil
 	if j.Recovery != nil {
-		rs := *j.Recovery
-		rs.Files = append([]HFRecoveryFile(nil), j.Recovery.Files...)
-		if j.Recovery.Projector != nil {
-			pr := *j.Recovery.Projector
-			rs.Projector = &pr
-		}
+		rs := cloneHFRecoverySpec(*j.Recovery)
 		cp.Recovery = &rs
 	}
 	return cp
@@ -405,6 +415,17 @@ func (m *Manager) List() []Job {
 //     queue. This avoids piling up duplicate "cancelled" cards every time the
 //     user re-adds (resumes) a model after cancelling.
 func (m *Manager) Enqueue(name string) (Job, error) {
+	return m.enqueueWithSpec(name, nil)
+}
+
+// EnqueueRecovery enqueues a HuggingFace download that already has a pinned
+// file plan (main GGUF files, optional projector and optional draft layer).
+func (m *Manager) EnqueueRecovery(name string, spec HFRecoverySpec) (Job, error) {
+	cp := cloneHFRecoverySpec(spec)
+	return m.enqueueWithSpec(name, &cp)
+}
+
+func (m *Manager) enqueueWithSpec(name string, spec *HFRecoverySpec) (Job, error) {
 	name = NormalizePullName(strings.TrimSpace(name))
 	if name == "" {
 		return Job{}, errors.New("model name required")
@@ -420,6 +441,17 @@ func (m *Manager) Enqueue(name string) (Job, error) {
 		j.Name = name
 		switch j.Status {
 		case StatusQueued, StatusRunning, StatusPaused:
+			if spec != nil && j.Status != StatusRunning {
+				cp := cloneHFRecoverySpec(*spec)
+				j.Recovery = &cp
+				snap := j.clone()
+				if err := m.saveLocked(); err != nil {
+					m.logger.Printf("jobs: save failed: %v", err)
+				}
+				m.mu.Unlock()
+				m.broadcast(Event{Kind: EventUpdate, Job: &snap})
+				return snap, nil
+			}
 			snap := j.clone()
 			m.mu.Unlock()
 			return snap, nil
@@ -441,6 +473,10 @@ func (m *Manager) Enqueue(name string) (Job, error) {
 			j.Error = ""
 			j.Digest = ""
 			j.Recovery = nil
+			if spec != nil {
+				cp := cloneHFRecoverySpec(*spec)
+				j.Recovery = &cp
+			}
 			j.OriginalError = ""
 			j.lastCompleted = 0
 			j.lastDigest = ""
@@ -474,6 +510,10 @@ func (m *Manager) Enqueue(name string) (Job, error) {
 		}(),
 		CreatedAt: time.Now().UTC(),
 	}
+	if spec != nil {
+		cp := cloneHFRecoverySpec(*spec)
+		j.Recovery = &cp
+	}
 	m.jobs[id] = j
 	m.order = append(m.order, id)
 	snap := j.clone()
@@ -501,12 +541,7 @@ func (m *Manager) Recover(id string, spec HFRecoverySpec) (Job, error) {
 	if j.OriginalError == "" {
 		j.OriginalError = j.Error
 	}
-	specCopy := spec
-	specCopy.Files = append([]HFRecoveryFile(nil), spec.Files...)
-	if spec.Projector != nil {
-		pr := *spec.Projector
-		specCopy.Projector = &pr
-	}
+	specCopy := cloneHFRecoverySpec(spec)
 	j.Recovery = &specCopy
 	if m.queuePaused {
 		j.Status = StatusPaused

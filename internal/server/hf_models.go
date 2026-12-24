@@ -74,6 +74,7 @@ type HFModelDetail struct {
 	Description    string        `json:"description,omitempty"`
 	GGUFFiles      []HFQuantFile `json:"gguf_files"`
 	VisionFiles    []HFQuantFile `json:"vision_files"`
+	DraftFiles     []HFQuantFile `json:"draft_files,omitempty"`
 	HasVision      bool          `json:"has_vision"`
 	TotalGGUFCount int           `json:"total_gguf_count"`
 	SuggestedQuant string        `json:"suggested_quant,omitempty"`
@@ -166,8 +167,10 @@ var (
 	imatrixRegex = regexp.MustCompile(`(?i)(?:^|[-._])imatrix(?:[-._]|$)`)
 	// The leading [a-z]* catches vendor-prefixed variants such as "FastMTP" or
 	// "SpecDraft"; the trailing digit allows suffixes like "FastMTP32K".
+	// "dflash" is the Meta DFlash speculative-decoding drafter (e.g.
+	// dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf).
 	mtpRegex       = regexp.MustCompile(`(?i)(?:^|[-._])[a-z]*mtp(?:[-._0-9]|$)`)
-	draftRegex     = regexp.MustCompile(`(?i)(?:^|[-._])[a-z]*draft(?:[-._0-9]|$)`)
+	draftRegex     = regexp.MustCompile(`(?i)(?:^|[-._])[a-z]*(?:draft|dflash)(?:[-._0-9]|$)`)
 	paramSizeRegex = regexp.MustCompile(`(?i)(?:^|[-._])([0-9]+(?:\.[0-9]+)?[bm])(?:[-._]|$)`)
 )
 
@@ -177,31 +180,24 @@ func IsImatrixFile(filename string) bool {
 	return imatrixRegex.MatchString(lower) || strings.Contains(lower, "imatrix")
 }
 
+// IsDraftGGUF reports whether a filename is a speculative-decoding draft
+// companion (e.g. DFlash) rather than a standalone quant of the model.
+func IsDraftGGUF(filename string) bool {
+	return draftRegex.MatchString(strings.ToLower(filename))
+}
+
 // IsAuxiliaryGGUF checks if the file is an auxiliary, draft, or calibration file (imatrix, mtp, draft).
 func IsAuxiliaryGGUF(filename string) bool {
 	lower := strings.ToLower(filename)
 	if IsImatrixFile(lower) {
 		return true
 	}
-	return mtpRegex.MatchString(lower) || draftRegex.MatchString(lower)
+	return mtpRegex.MatchString(lower) || IsDraftGGUF(lower)
 }
 
-// ExtractQuantization extracts the quant name from a GGUF filename.
-func ExtractQuantization(filename string) string {
-	lower := strings.ToLower(filename)
-	// Remove .gguf extension
-	base := strings.TrimSuffix(lower, ".gguf")
-
-	// Check if this is an auxiliary non-standalone file (imatrix, mtp, draft)
-	if IsAuxiliaryGGUF(base) {
-		return "AUXILIARY"
-	}
-
-	// Check if this is a vision mmproj file
-	if mmprojRegex.MatchString(base) {
-		return "MMPROJ"
-	}
-
+// extractQuantFromBase applies the regular quant-name rules without auxiliary
+// classification. Used for both model and draft filenames.
+func extractQuantFromBase(base string) string {
 	matches := quantRegex.FindStringSubmatch(base)
 	if len(matches) > 1 {
 		return strings.ToUpper(matches[1])
@@ -222,6 +218,32 @@ func ExtractQuantization(filename string) string {
 	}
 
 	return "OTHER"
+}
+
+// ExtractQuantization extracts the quant name from a GGUF filename.
+func ExtractQuantization(filename string) string {
+	lower := strings.ToLower(filename)
+	// Remove .gguf extension
+	base := strings.TrimSuffix(lower, ".gguf")
+
+	// Check if this is an auxiliary non-standalone file (imatrix, mtp, draft)
+	if IsAuxiliaryGGUF(base) {
+		return "AUXILIARY"
+	}
+
+	// Check if this is a vision mmproj file
+	if mmprojRegex.MatchString(base) {
+		return "MMPROJ"
+	}
+
+	return extractQuantFromBase(base)
+}
+
+// ExtractDraftQuantization extracts the quantization scheme from a draft
+// companion filename (e.g. dflash-...-INT4-Q4_K.gguf -> Q4_K).
+func ExtractDraftQuantization(filename string) string {
+	base := strings.TrimSuffix(strings.ToLower(filename), ".gguf")
+	return extractQuantFromBase(base)
 }
 
 // hfDedupeQuants collapses GGUF files into one option per quantization scheme,
@@ -626,6 +648,7 @@ func (s *Server) handleHFModelDetails(w http.ResponseWriter, r *http.Request) {
 	// 3. Process GGUF files and mmproj files
 	ggufFiles := make([]HFQuantFile, 0)
 	visionFiles := make([]HFQuantFile, 0)
+	draftFiles := make([]HFQuantFile, 0)
 	hasVision := false
 
 	// GGUF candidates are collapsed into one option per quantization scheme
@@ -654,6 +677,15 @@ func (s *Server) handleHFModelDetails(w http.ResponseWriter, r *http.Request) {
 		}
 		baseName := path.Base(f.Path)
 		if !strings.HasSuffix(strings.ToLower(baseName), ".gguf") {
+			continue
+		}
+
+		if IsDraftGGUF(baseName) {
+			draftFiles = append(draftFiles, HFQuantFile{
+				Filename:  f.Path,
+				Quant:     ExtractDraftQuantization(baseName),
+				SizeBytes: f.Size,
+			})
 			continue
 		}
 
@@ -722,6 +754,7 @@ func (s *Server) handleHFModelDetails(w http.ResponseWriter, r *http.Request) {
 		Description:    rawDetail.Description,
 		GGUFFiles:      ggufFiles,
 		VisionFiles:    visionFiles,
+		DraftFiles:     draftFiles,
 		HasVision:      hasVision,
 		TotalGGUFCount: len(ggufFiles),
 	}

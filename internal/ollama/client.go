@@ -209,6 +209,7 @@ type CreateRequest struct {
 	Model      string            `json:"model"`
 	From       string            `json:"from,omitempty"`
 	Files      map[string]string `json:"files,omitempty"`
+	DraftFiles map[string]string `json:"draft_files,omitempty"`
 	System     string            `json:"system,omitempty"`
 	Template   string            `json:"template,omitempty"`
 	Parameters map[string]any    `json:"parameters,omitempty"`

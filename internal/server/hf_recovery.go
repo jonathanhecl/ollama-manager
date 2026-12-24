@@ -152,8 +152,10 @@ type hfRecoveryPreview struct {
 	Repo             string               `json:"repo"`
 	Revision         string               `json:"revision"`
 	SelectedFilename string               `json:"selected_filename,omitempty"`
+	SelectedDraft    string               `json:"selected_draft,omitempty"`
 	Options          []hfRecoveryOption   `json:"options"`
 	Projectors       []hfRecoveryFileInfo `json:"projectors"`
+	Drafts           []hfRecoveryFileInfo `json:"drafts"`
 	HasToken         bool                 `json:"has_token"`
 }
 
@@ -339,7 +341,7 @@ func splitKeyOf(name string) string {
 	return name
 }
 
-func hfRecoveryCandidates(entries []hfTreeEntry) ([]hfRecoveryOption, []hfRecoveryFileInfo, error) {
+func hfRecoveryCandidates(entries []hfTreeEntry) ([]hfRecoveryOption, []hfRecoveryFileInfo, []hfRecoveryFileInfo, error) {
 	type fileInfo struct {
 		name   string
 		size   int64
@@ -347,6 +349,7 @@ func hfRecoveryCandidates(entries []hfTreeEntry) ([]hfRecoveryOption, []hfRecove
 	}
 	var models []fileInfo
 	var projs []hfRecoveryFileInfo
+	var drafts []hfRecoveryFileInfo
 	type splitGroup struct {
 		files []fileInfo
 		total int
@@ -369,6 +372,13 @@ func hfRecoveryCandidates(entries []hfTreeEntry) ([]hfRecoveryOption, []hfRecove
 			continue
 		}
 		digest := hfEntryDigest(e)
+		if IsDraftGGUF(base) {
+			if digest == "" {
+				continue
+			}
+			drafts = append(drafts, hfRecoveryFileInfo{Filename: e.Path, Size: size, Digest: digest})
+			continue
+		}
 		if IsAuxiliaryGGUF(base) {
 			continue
 		}
@@ -405,17 +415,17 @@ func hfRecoveryCandidates(entries []hfTreeEntry) ([]hfRecoveryOption, []hfRecove
 		g := splits[k]
 		n := g.total
 		if n <= 0 || len(g.files) != n {
-			return nil, nil, fmt.Errorf("split GGUF %q is incomplete: expected %d contiguous shards, found %d", k, n, len(g.files))
+			return nil, nil, nil, fmt.Errorf("split GGUF %q is incomplete: expected %d contiguous shards, found %d", k, n, len(g.files))
 		}
 		sort.Slice(g.files, func(a, b int) bool { return g.files[a].name < g.files[b].name })
 		stem := k[:strings.LastIndex(k, "|")]
 		for i, f := range g.files {
 			want := fmt.Sprintf("%s-%05d-of-%05d.gguf", stem, i+1, n)
 			if !strings.EqualFold(f.name, want) {
-				return nil, nil, fmt.Errorf("split GGUF %q has a non-contiguous shard set (got %q, want %q)", k, f.name, want)
+				return nil, nil, nil, fmt.Errorf("split GGUF %q has a non-contiguous shard set (got %q, want %q)", k, f.name, want)
 			}
 			if f.digest == "" {
-				return nil, nil, fmt.Errorf("split GGUF shard %q has no verifiable sha256", f.name)
+				return nil, nil, nil, fmt.Errorf("split GGUF shard %q has no verifiable sha256", f.name)
 			}
 		}
 		models = append(models, g.files...)
@@ -429,6 +439,7 @@ func hfRecoveryCandidates(entries []hfTreeEntry) ([]hfRecoveryOption, []hfRecove
 		return models[a].name < models[b].name
 	})
 	sort.Slice(projs, func(a, b int) bool { return projs[a].Filename < projs[b].Filename })
+	sort.Slice(drafts, func(a, b int) bool { return drafts[a].Filename < drafts[b].Filename })
 
 	options := make([]hfRecoveryOption, 0)
 	seen := map[string]bool{}
@@ -456,9 +467,42 @@ func hfRecoveryCandidates(entries []hfTreeEntry) ([]hfRecoveryOption, []hfRecove
 		options = append(options, opt)
 	}
 	if len(options) == 0 {
-		return nil, nil, errors.New("no recoverable GGUF files with verifiable sha256 found in the repo")
+		return nil, nil, nil, errors.New("no recoverable GGUF files with verifiable sha256 found in the repo")
 	}
-	return options, projs, nil
+	return options, projs, drafts, nil
+}
+
+// hfSelectDraft picks a speculative-decoding draft companion. An explicit
+// request must match exactly; otherwise prefer the draft whose quant scheme
+// matches the main model, falling back to the first deterministic candidate.
+func hfSelectDraft(drafts []hfRecoveryFileInfo, mainQuant, requested string) *hfRecoveryFileInfo {
+	if len(drafts) == 0 {
+		return nil
+	}
+	requested = strings.TrimSpace(requested)
+	if requested != "" {
+		for i := range drafts {
+			if drafts[i].Filename == requested {
+				d := drafts[i]
+				return &d
+			}
+		}
+		return nil
+	}
+	if strings.TrimSpace(mainQuant) != "" {
+		for i := range drafts {
+			if strings.EqualFold(ExtractDraftQuantization(path.Base(drafts[i].Filename)), mainQuant) {
+				d := drafts[i]
+				return &d
+			}
+		}
+	}
+	d := drafts[0]
+	return &d
+}
+
+func hfRecoveryJobFile(f hfRecoveryFileInfo) jobs.HFRecoveryFile {
+	return jobs.HFRecoveryFile{Filename: f.Filename, Size: f.Size, Digest: f.Digest}
 }
 
 func hfSelectOption(options []hfRecoveryOption, tag string) string {
@@ -541,6 +585,11 @@ func (s *Server) hfMarkExisting(ctx context.Context, p *hfRecoveryPreview) error
 	}
 	for i := range p.Projectors {
 		if err := mark(&p.Projectors[i]); err != nil {
+			return err
+		}
+	}
+	for i := range p.Drafts {
+		if err := mark(&p.Drafts[i]); err != nil {
 			return err
 		}
 	}
@@ -640,7 +689,7 @@ func (s *Server) buildHFRecoveryPreview(ctx context.Context, repo, tag string) (
 	if err != nil {
 		return nil, err
 	}
-	options, projs, err := hfRecoveryCandidates(entries)
+	options, projs, drafts, err := hfRecoveryCandidates(entries)
 	if err != nil {
 		return nil, err
 	}
@@ -649,9 +698,20 @@ func (s *Server) buildHFRecoveryPreview(ctx context.Context, repo, tag string) (
 		Revision:   revision,
 		Options:    options,
 		Projectors: projs,
+		Drafts:     drafts,
 		HasToken:   s.hfAuthToken() != "",
 	}
 	preview.SelectedFilename = hfSelectOption(options, tag)
+	if preview.SelectedFilename != "" {
+		for i := range options {
+			if options[i].Filename == preview.SelectedFilename {
+				if d := hfSelectDraft(drafts, options[i].Quant, ""); d != nil {
+					preview.SelectedDraft = d.Filename
+				}
+				break
+			}
+		}
+	}
 	if err := s.hfMarkExisting(ctx, preview); err != nil {
 		return nil, err
 	}
@@ -662,6 +722,7 @@ type hfRecoveryStartBody struct {
 	Revision  string `json:"revision"`
 	Filename  string `json:"filename"`
 	Projector string `json:"projector"`
+	Draft     string `json:"draft"`
 }
 
 func (s *Server) handleHFRecoveryStart(w http.ResponseWriter, r *http.Request, id string) {
@@ -678,6 +739,7 @@ func (s *Server) handleHFRecoveryStart(w http.ResponseWriter, r *http.Request, i
 	body.Revision = strings.ToLower(strings.TrimSpace(body.Revision))
 	body.Filename = strings.TrimSpace(body.Filename)
 	body.Projector = strings.TrimSpace(body.Projector)
+	body.Draft = strings.TrimSpace(body.Draft)
 	if !hfRevisionRegex.MatchString(body.Revision) {
 		writeError(w, http.StatusBadRequest, errors.New("invalid revision"))
 		return
@@ -695,7 +757,7 @@ func (s *Server) handleHFRecoveryStart(w http.ResponseWriter, r *http.Request, i
 		writeHFError(w, err, http.StatusBadGateway)
 		return
 	}
-	options, projs, err := hfRecoveryCandidates(entries)
+	options, projs, drafts, err := hfRecoveryCandidates(entries)
 	if err != nil {
 		writeHFError(w, err, http.StatusBadGateway)
 		return
@@ -715,7 +777,8 @@ func (s *Server) handleHFRecoveryStart(w http.ResponseWriter, r *http.Request, i
 	if body.Projector != "" {
 		for i := range projs {
 			if projs[i].Filename == body.Projector {
-				projSpec = &jobs.HFRecoveryFile{Filename: projs[i].Filename, Size: projs[i].Size, Digest: projs[i].Digest}
+				f := hfRecoveryJobFile(projs[i])
+				projSpec = &f
 				break
 			}
 		}
@@ -724,10 +787,24 @@ func (s *Server) handleHFRecoveryStart(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
+	var draftSpec *jobs.HFRecoveryFile
+	if body.Draft != "" || len(drafts) > 0 {
+		picked := hfSelectDraft(drafts, selected.Quant, body.Draft)
+		if picked == nil {
+			if body.Draft != "" {
+				writeError(w, http.StatusBadRequest, errors.New("selected draft is not available at this revision"))
+				return
+			}
+		} else {
+			f := hfRecoveryJobFile(*picked)
+			draftSpec = &f
+		}
+	}
 	spec := jobs.HFRecoverySpec{
 		Repo:      repo,
 		Revision:  body.Revision,
 		Projector: projSpec,
+		Draft:     draftSpec,
 	}
 	var total int64
 	for _, f := range selected.Files {
@@ -740,6 +817,13 @@ func (s *Server) handleHFRecoveryStart(w http.ResponseWriter, r *http.Request, i
 	}
 	if projSpec != nil {
 		total += projSpec.Size
+		if total > hfRecoveryMaxTotalBytes {
+			writeError(w, http.StatusBadRequest, errors.New("selected files exceed the recovery size limit"))
+			return
+		}
+	}
+	if draftSpec != nil {
+		total += draftSpec.Size
 		if total > hfRecoveryMaxTotalBytes {
 			writeError(w, http.StatusBadRequest, errors.New("selected files exceed the recovery size limit"))
 			return
@@ -773,10 +857,13 @@ func (s *Server) runHFRecovery(ctx context.Context, name string, spec jobs.HFRec
 		return onProgress(ollama.PullProgress{Status: status, Completed: completed, Total: total})
 	}
 
-	all := make([]jobs.HFRecoveryFile, 0, len(spec.Files)+1)
+	all := make([]jobs.HFRecoveryFile, 0, len(spec.Files)+2)
 	all = append(all, spec.Files...)
 	if spec.Projector != nil {
 		all = append(all, *spec.Projector)
+	}
+	if spec.Draft != nil {
+		all = append(all, *spec.Draft)
 	}
 	var totalBytes int64
 	seenNames := make(map[string]bool, len(all))
@@ -829,13 +916,22 @@ func (s *Server) runHFRecovery(ctx context.Context, name string, spec jobs.HFRec
 		return err
 	}
 	files := make(map[string]string, len(all))
+	draftFiles := make(map[string]string, 1)
 	for _, f := range all {
+		if spec.Draft != nil && f.Filename == spec.Draft.Filename {
+			draftFiles["draft.gguf"] = "sha256:" + f.Digest
+			continue
+		}
 		files[f.Filename] = "sha256:" + f.Digest
 	}
 	createReq := ollama.CreateRequest{
 		Model:      name,
 		Files:      files,
+		DraftFiles: draftFiles,
 		Parameters: map[string]any{"num_ctx": 4096},
+	}
+	if len(draftFiles) == 0 {
+		createReq.DraftFiles = nil
 	}
 	sawSuccess := false
 	err := s.ollama.CreateStream(ctx, createReq, func(ev ollama.CreateProgress) error {

@@ -888,6 +888,22 @@ function renderHFModelDetail(m) {
     }
   }
 
+  // Speculative-decoding draft notice
+  const draftBox = $("hf-detail-draft-box");
+  if (draftBox) {
+    const drafts = Array.isArray(m.draft_files) ? m.draft_files : [];
+    if (drafts.length > 0) {
+      const list = drafts
+        .map((d) => `${d.filename} (${fmtBytes(d.size_bytes || 0)})`)
+        .join(", ");
+      draftBox.textContent = t("hf.draft_note", { files: list });
+      draftBox.hidden = false;
+    } else {
+      draftBox.hidden = true;
+      draftBox.textContent = "";
+    }
+  }
+
   // Header chat button if model has installed quants
   const installStatus = getHFModelInstallStatus(m.id);
   const headChatBtn = $("hf-detail-chat-btn");
@@ -985,7 +1001,7 @@ function renderHFQuantsTable(m) {
   // Filter out imatrix, mtp, draft, and auxiliary non-standalone files. Mirrors
   // IsAuxiliaryGGUF in internal/server/hf_models.go: the leading [a-z]* catches
   // vendor-prefixed variants such as "FastMTP" or "SpecDraft".
-  const auxFileRegex = /(?:^|[-._])[a-z]*(?:mtp|draft)(?:[-._0-9]|$)/;
+  const auxFileRegex = /(?:^|[-._])[a-z]*(?:mtp|draft|dflash)(?:[-._0-9]|$)/;
   const validFiles = ggufFiles.filter((f) => {
     const fn = (f.filename || "").toLowerCase().replace(/\.gguf$/, "");
     const q = (f.quant || "").toUpperCase();
@@ -1066,13 +1082,13 @@ function renderHFQuantsTable(m) {
       statusBtn = `<span class="badge hf-badge-downloading">⏳ ${escapeHtml(t("hf.queued_badge"))}</span>`;
     } else if (wasInstalled) {
       statusBtn = `
-        <button type="button" class="secondary btn-sm hf-install-btn" data-pull-name="${escapeHtml(pullName)}" title="ollama pull ${escapeHtml(pullName)}">
+        <button type="button" class="secondary btn-sm hf-install-btn" data-pull-name="${escapeHtml(pullName)}" data-hf-filename="${escapeHtml(f.filename || "")}" title="ollama pull ${escapeHtml(pullName)}">
           🔄 ${escapeHtml(t("hf.reinstall_btn"))}
         </button>
       `;
     } else {
       statusBtn = `
-        <button type="button" class="primary btn-sm hf-install-btn" data-pull-name="${escapeHtml(pullName)}" title="ollama pull ${escapeHtml(pullName)}">
+        <button type="button" class="primary btn-sm hf-install-btn" data-pull-name="${escapeHtml(pullName)}" data-hf-filename="${escapeHtml(f.filename || "")}" title="ollama pull ${escapeHtml(pullName)}">
           ${escapeHtml(t("hf.install_btn"))}
         </button>
       `;
@@ -1832,12 +1848,15 @@ function bindHFExplorerEvents() {
 
     try {
       if (typeof promptDownloadModel === "function") {
-        await promptDownloadModel(pullName);
+        await promptDownloadModel(pullName, {
+          hfInstall: true,
+          filename: btn.dataset.hfFilename || "",
+        });
       } else {
-        await api("/api/pull", {
+        await api("/api/hf/install", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: pullName }),
+          body: JSON.stringify({ name: pullName, filename: btn.dataset.hfFilename || "" }),
         });
         toast(t("downloads.enqueued", { name: pullName }), "success");
       }

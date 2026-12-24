@@ -24,6 +24,7 @@ type modelRepairRequest struct {
 	TemperaturePreset string   `json:"temperature_preset"`
 	Stops             []string `json:"stops"`
 	Projector         string   `json:"projector"`
+	Draft             string   `json:"draft"`
 	FixLoad           bool     `json:"fix_load"`
 	Modelfile         string   `json:"modelfile"`
 	Confirm           bool     `json:"confirm"`
@@ -39,6 +40,8 @@ type modelRepairPreview struct {
 	BaseStops            []string       `json:"base_stops,omitempty"`
 	Projector            string         `json:"projector,omitempty"`
 	ProjectorBytes       int64          `json:"projector_bytes,omitempty"`
+	Draft                string         `json:"draft,omitempty"`
+	DraftBytes           int64          `json:"draft_bytes,omitempty"`
 	RequiredDiskBytes    uint64         `json:"required_disk_bytes,omitempty"`
 	FreeDiskBytes        uint64         `json:"free_disk_bytes,omitempty"`
 	DiskSpaceWarning     bool           `json:"disk_space_warning,omitempty"`
@@ -76,10 +79,14 @@ func buildModelRepairPreview(base string, show *ollama.ShowResponse, req modelRe
 
 	originalBlobs := extractBlobs(show.Modelfile)
 	projector := strings.TrimSpace(req.Projector)
+	draft := strings.TrimSpace(req.Draft)
 	if projector != "" && len(originalBlobs) == 0 {
 		return nil, errors.New("cannot attach a vision projector: the base model Modelfile has no GGUF blob to build from")
 	}
-	useBlobFrom := (req.FixLoad && len(originalBlobs) > 0) || projector != ""
+	if draft != "" && len(originalBlobs) == 0 {
+		return nil, errors.New("cannot attach a draft model: the base model Modelfile has no GGUF blob to build from")
+	}
+	useBlobFrom := (req.FixLoad && len(originalBlobs) > 0) || projector != "" || draft != ""
 
 	if useBlobFrom {
 		fmt.Fprintf(&b, "FROM %s\n", originalBlobs[0])
@@ -88,6 +95,12 @@ func buildModelRepairPreview(base string, show *ollama.ShowResponse, req modelRe
 		}
 		if projector != "" {
 			fmt.Fprintf(&b, "# PROJECTOR %s\n", projector)
+		}
+		if draft != "" {
+			fmt.Fprintf(&b, "# DRAFT %s\n", draft)
+		}
+		if existingDraft := repairExistingDraftDigest(show.Modelfile); existingDraft != "" && draft == "" {
+			fmt.Fprintf(&b, "# DRAFT %s (preserved)\n", existingDraft)
 		}
 		b.WriteString("\n")
 	} else {
@@ -112,6 +125,9 @@ func buildModelRepairPreview(base string, show *ollama.ShowResponse, req modelRe
 	}
 	if projector != "" {
 		warnings = append(warnings, "A vision projector (mmproj) will be downloaded from Hugging Face and attached to this model. Make sure the file matches this model's architecture.")
+	}
+	if draft != "" {
+		warnings = append(warnings, "A speculative-decoding draft model will be downloaded from Hugging Face and attached to this model. Make sure the draft matches this model's architecture and quantization.")
 	}
 	if hasRepairCap(caps, "audio") {
 		warnings = append(warnings, "Audio support depends on model/runtime support; this fix only changes the Modelfile metadata and chat template.")
@@ -210,11 +226,16 @@ func buildModelRepairPreview(base string, show *ollama.ShowResponse, req modelRe
 		DetectedCapabilities: append([]string(nil), show.Capabilities...),
 		BaseStops:            append([]string(nil), extractModelfileStops(show.Modelfile)...),
 		Projector:            projector,
+		Draft:                draft,
 		RequiresConfirmation: true,
 		System:               system,
 		Template:             template,
 		Parameters:           parameters,
 	}, nil
+}
+
+func repairExistingDraftDigest(modelfile string) string {
+	return blobDigest(extractLineDirective(modelfile, "DRAFT"))
 }
 
 func isLFM2Arch(arch string) bool {
@@ -232,8 +253,9 @@ func buildLFM2RepairPreview(base string, show *ollama.ShowResponse, req modelRep
 	}
 
 	projector := strings.TrimSpace(req.Projector)
+	draft := strings.TrimSpace(req.Draft)
 	hasVision := hasRepairCap(caps, "vision") || projector != ""
-	useModernTemplate := hasRepairCap(caps, "tools") || hasVision || req.FixLoad || strings.Contains(show.Modelfile, "bos_token") || strings.Contains(show.Template, "bos_token")
+	useModernTemplate := hasRepairCap(caps, "tools") || hasVision || draft != "" || req.FixLoad || strings.Contains(show.Modelfile, "bos_token") || strings.Contains(show.Template, "bos_token")
 
 	originalBlobs := extractBlobs(show.Modelfile)
 	if projector != "" && len(originalBlobs) == 0 {
@@ -251,13 +273,16 @@ func buildLFM2RepairPreview(base string, show *ollama.ShowResponse, req modelRep
 		// Use the clean approach for LFM2 models:
 		// For text models: RENDERER/PARSER with TEMPLATE {{ .Prompt }}
 		// For vision models: PARSER with full ChatML TEMPLATE so Ollama passes image attachments per turn
-		if (projector != "" || req.FixLoad) && len(originalBlobs) > 0 {
+		if (projector != "" || draft != "" || req.FixLoad) && len(originalBlobs) > 0 {
 			fmt.Fprintf(&b, "FROM %s\n", originalBlobs[0])
 			for i := 1; i < len(originalBlobs); i++ {
 				fmt.Fprintf(&b, "# FROM %s (stripped to fix load error)\n", originalBlobs[i])
 			}
 			if projector != "" {
 				fmt.Fprintf(&b, "# PROJECTOR %s\n", projector)
+			}
+			if draft != "" {
+				fmt.Fprintf(&b, "# DRAFT %s\n", draft)
 			}
 			b.WriteString("\n")
 		} else {
@@ -376,6 +401,7 @@ func buildLFM2RepairPreview(base string, show *ollama.ShowResponse, req modelRep
 		DetectedCapabilities: append([]string(nil), show.Capabilities...),
 		BaseStops:            append([]string(nil), extractModelfileStops(show.Modelfile)...),
 		Projector:            projector,
+		Draft:                draft,
 		RequiresConfirmation: true,
 		System:               system,
 		Template:             show.Template,

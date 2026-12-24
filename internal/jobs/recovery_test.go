@@ -361,3 +361,48 @@ func TestRecoverySpecDeepCopy(t *testing.T) {
 		t.Fatal("Recover snapshot shares spec internals")
 	}
 }
+
+func TestEnqueueRecoveryRunsWithPinnedSpec(t *testing.T) {
+	m := New(filepath.Join(t.TempDir(), "jobs.json"), "", nil, nil)
+	t.Cleanup(m.Shutdown)
+	m.PauseQueue()
+
+	spec := testSpec()
+	spec.Draft = &HFRecoveryFile{
+		Filename: "dflash-model-Q4_K_M.gguf",
+		Size:     50,
+		Digest:   "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	}
+	job, err := m.EnqueueRecovery("huggingface.co/owner/repo:Q4_K_M", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Status != StatusPaused || job.Recovery == nil || job.Recovery.Draft == nil {
+		t.Fatalf("job = %+v", job)
+	}
+	spec.Draft.Filename = "mutated.gguf"
+	spec.Files[0].Filename = "mutated.gguf"
+	got, _ := m.Get(job.ID)
+	if got.Recovery.Draft.Filename != "dflash-model-Q4_K_M.gguf" || got.Recovery.Files[0].Filename != "model-Q4_K_M.gguf" {
+		t.Fatalf("caller mutated stored spec: %+v", got.Recovery)
+	}
+
+	var calls int32
+	var gotName string
+	var gotSpec HFRecoverySpec
+	m.SetRecoveryRunner(func(ctx context.Context, name string, s HFRecoverySpec, onProgress func(ollama.PullProgress) error) error {
+		atomic.AddInt32(&calls, 1)
+		gotName = name
+		gotSpec = s
+		return nil
+	})
+	m.Start()
+	if err := m.Resume(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitJobStatus(t, m, job.ID, StatusDone)
+	if atomic.LoadInt32(&calls) != 1 || gotName != "huggingface.co/owner/repo:Q4_K_M" || gotSpec.Draft == nil ||
+		gotSpec.Draft.Filename != "dflash-model-Q4_K_M.gguf" {
+		t.Fatalf("runner calls=%d name=%q spec=%+v", calls, gotName, gotSpec)
+	}
+}

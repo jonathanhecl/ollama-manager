@@ -2060,7 +2060,7 @@ func (s *Server) handleRepairPreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if preview.Projector != "" {
+	if preview.Projector != "" || preview.Draft != "" {
 		s.checkRepairProjectorDisk(r.Context(), preview)
 	}
 	writeJSON(w, http.StatusOK, preview)
@@ -2096,6 +2096,7 @@ func (s *Server) handleRepairApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	modelfile := strings.TrimSpace(body.Modelfile)
+	existingDraft := repairExistingDraftDigest(show.Modelfile)
 	from, system, template, parameters, err := parseRepairModelfile(modelfile, preview.BaseName, preview)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -2186,6 +2187,51 @@ func (s *Server) handleRepairApply(w http.ResponseWriter, r *http.Request) {
 			"model.gguf":  modelDigest,
 			"mmproj.gguf": "sha256:" + projHex,
 		}
+	}
+	draftRef := strings.TrimSpace(body.Draft)
+	if draftRef != "" {
+		modelDigest := blobDigest(from)
+		if modelDigest == "" {
+			if isStream {
+				sendSSE("error", map[string]any{"error": "cannot attach a draft model without a GGUF model blob"})
+			} else {
+				writeError(w, http.StatusBadRequest, errors.New("cannot attach a draft model without a GGUF model blob"))
+			}
+			return
+		}
+		sendSSE("progress", map[string]any{
+			"stage":   "downloading_draft",
+			"percent": 0,
+		})
+		draftHex, err := s.downloadDraft(r.Context(), draftRef, func(completed, total int64) {
+			pct := float64(0)
+			if total > 0 {
+				pct = float64(completed) / float64(total) * 100
+			}
+			sendSSE("progress", map[string]any{
+				"stage":     "downloading_draft",
+				"completed": completed,
+				"total":     total,
+				"percent":   pct,
+			})
+		})
+		if err != nil {
+			if isStream {
+				sendSSE("error", map[string]any{"error": err.Error()})
+			} else {
+				writeError(w, http.StatusBadGateway, err)
+			}
+			return
+		}
+		createReq.From = ""
+		if createReq.Files == nil {
+			createReq.Files = map[string]string{"model.gguf": modelDigest}
+		}
+		createReq.DraftFiles = map[string]string{"draft.gguf": "sha256:" + draftHex}
+	} else if existingDraft != "" && createReq.From == "" && len(createReq.Files) > 0 {
+		// Rebuilding from raw blobs drops the layer chain, so explicitly carry
+		// over an existing draft layer when the user did not replace it.
+		createReq.DraftFiles = map[string]string{"draft.gguf": existingDraft}
 	}
 	replacing := s.modelExists(r.Context(), preview.TargetName)
 	if isStream {
@@ -2283,16 +2329,28 @@ func (s *Server) fetchProjectorSize(ctx context.Context, ref string) (int64, err
 }
 
 func (s *Server) checkRepairProjectorDisk(ctx context.Context, preview *modelRepairPreview) {
-	if preview == nil || preview.Projector == "" {
+	if preview == nil || (preview.Projector == "" && preview.Draft == "") {
 		return
 	}
 	headCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	projBytes, err := s.fetchProjectorSize(headCtx, preview.Projector)
-	if err != nil || projBytes <= 0 {
-		projBytes = 850 * 1024 * 1024 // fallback estimate ~850MB
+	var totalBytes int64
+	if preview.Projector != "" {
+		projBytes, err := s.fetchProjectorSize(headCtx, preview.Projector)
+		if err != nil || projBytes <= 0 {
+			projBytes = 850 * 1024 * 1024 // fallback estimate ~850MB
+		}
+		preview.ProjectorBytes = projBytes
+		totalBytes += projBytes
 	}
-	preview.ProjectorBytes = projBytes
+	if preview.Draft != "" {
+		draftBytes, err := s.fetchProjectorSize(headCtx, preview.Draft)
+		if err != nil || draftBytes <= 0 {
+			draftBytes = 2 * 1024 * 1024 * 1024 // fallback estimate ~2GB
+		}
+		preview.DraftBytes = draftBytes
+		totalBytes += draftBytes
+	}
 
 	s.cfgMu.RLock()
 	cfgPath := s.cfg.Path()
@@ -2303,23 +2361,23 @@ func (s *Server) checkRepairProjectorDisk(ctx context.Context, preview *modelRep
 	sys := sysmetrics.Collect(ctx, diskPath)
 	if sys.DiskFree > 0 {
 		preview.FreeDiskBytes = sys.DiskFree
-		// Required space: projector download in temp (%TEMP%) + blob in Ollama (~/.ollama/models/blobs) + 512 MB safety buffer
-		required := uint64(projBytes)*2 + 512*1024*1024
+		// Required space: companion downloads in temp + blobs in Ollama + 512 MB safety buffer
+		required := uint64(totalBytes)*2 + 512*1024*1024
 		preview.RequiredDiskBytes = required
 		if sys.DiskFree < required {
 			preview.DiskSpaceWarning = true
 			if lang == "es" {
 				preview.Warnings = append(preview.Warnings, fmt.Sprintf(
-					"⚠️ Advertencia de espacio en disco: Instalar este proyector de visión requiere aproximadamente %s libres en disco (%s de descarga + almacenamiento temporal), pero solo dispones de %s libres.",
+					"⚠️ Advertencia de espacio en disco: Instalar este modelo complementario (proyector/draft) requiere aproximadamente %s libres en disco (%s de descarga + almacenamiento temporal), pero solo dispones de %s libres.",
 					formatBytesInt64(int64(required)),
-					formatBytesInt64(projBytes),
+					formatBytesInt64(totalBytes),
 					formatBytesInt64(int64(sys.DiskFree)),
 				))
 			} else {
 				preview.Warnings = append(preview.Warnings, fmt.Sprintf(
-					"⚠️ Low disk space warning: Installing this vision projector requires approximately %s of free disk space (%s download + temporary storage), but only %s is available.",
+					"⚠️ Low disk space warning: Installing this companion model (projector/draft) requires approximately %s of free disk space (%s download + temporary storage), but only %s is available.",
 					formatBytesInt64(int64(required)),
-					formatBytesInt64(projBytes),
+					formatBytesInt64(totalBytes),
 					formatBytesInt64(int64(sys.DiskFree)),
 				))
 			}
@@ -2351,6 +2409,17 @@ func (pr *progressReader) Read(p []byte) (int, error) {
 // computes its SHA-256 digest and pushes the blob into Ollama's store if it is
 // not already present. It returns the hex digest (without the "sha256:" prefix).
 func (s *Server) downloadProjector(ctx context.Context, ref string, onProgress func(completed, total int64)) (string, error) {
+	u, err := resolveProjectorURL(ref)
+	if err != nil {
+		return "", err
+	}
+	return s.downloadBlob(ctx, u, onProgress)
+}
+
+// downloadDraft downloads a speculative-decoding draft GGUF from Hugging Face
+// (or a user-provided HF URL) and stores it in Ollama's blob store. It accepts
+// the same reference forms as the vision projector field.
+func (s *Server) downloadDraft(ctx context.Context, ref string, onProgress func(completed, total int64)) (string, error) {
 	u, err := resolveProjectorURL(ref)
 	if err != nil {
 		return "", err

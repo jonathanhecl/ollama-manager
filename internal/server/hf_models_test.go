@@ -19,6 +19,7 @@ func TestExtractQuantization(t *testing.T) {
 		{"mmproj-model-f16.gguf", "MMPROJ"},
 		{"SuperQwen3.8-27b-abliterated.imatrix.gguf", "AUXILIARY"},
 		{"mtp-SuperQwen3.8-27b-abliterated-Q4_0.gguf", "AUXILIARY"},
+		{"dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", "AUXILIARY"},
 		{"Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-FastMTP-32K.gguf", "AUXILIARY"},
 		{"custom_model.gguf", "OTHER"},
 		{"gguf/gemma-3-12b-it-heretic-v2-Q4_K_M.gguf", "Q4_K_M"},
@@ -43,6 +44,22 @@ func TestExtractQuantization(t *testing.T) {
 				t.Errorf("ExtractQuantization(%q) = %q, want %q", tt.filename, got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestExtractDraftQuantization(t *testing.T) {
+	tests := []struct {
+		filename string
+		expected string
+	}{
+		{"dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", "Q4_K"},
+		{"draft-model-q4_k_m.gguf", "Q4_K_M"},
+		{"model-specdraft-q8_0.gguf", "Q8_0"},
+	}
+	for _, tt := range tests {
+		if got := ExtractDraftQuantization(tt.filename); got != tt.expected {
+			t.Errorf("ExtractDraftQuantization(%q) = %q, want %q", tt.filename, got, tt.expected)
+		}
 	}
 }
 
@@ -117,6 +134,7 @@ func TestIsAuxiliaryGGUF(t *testing.T) {
 		{"mtp-SuperQwen3.8-27b-abliterated-Q4_0.gguf", true},
 		{"SuperQwen3.8-27b-abliterated-mtp-q4_0.gguf", true},
 		{"draft-model-q4_k_m.gguf", true},
+		{"dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", true},
 		{"model.imatrix", true},
 		{"imatrix.dat", true},
 		// Vendor-prefixed speculative-decoding files.

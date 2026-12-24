@@ -864,7 +864,7 @@ function uninstallReasonToText(reasonKey) {
   return i18nKey ? t(i18nKey) : "";
 }
 
-async function promptDownloadModel(rawName) {
+async function promptDownloadModel(rawName, installOpts = null) {
   const name = normalizePullInput(rawName);
   if (!name) return;
 
@@ -951,11 +951,26 @@ async function promptDownloadModel(rawName) {
   }
 
   try {
-    await api("/api/pull", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
+    const useCompleteHFInstall = !!(installOpts && installOpts.hfInstall);
+    if (useCompleteHFInstall) {
+      const payload = {
+        name,
+        filename: installOpts.filename || "",
+      };
+      if (installOpts.draft) payload.draft = installOpts.draft;
+      if (installOpts.projector) payload.projector = installOpts.projector;
+      await api("/api/hf/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } else {
+      await api("/api/pull", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+    }
     const input = $("dl-add-input");
     if (input) input.value = "";
     toast(t("downloads.enqueued", { name }), "success");

@@ -929,6 +929,9 @@ func TestHFRecoverySelectionRules(t *testing.T) {
 	if len(p.Projectors) != 1 || p.Projectors[0].Filename != "mmproj-f16.gguf" {
 		t.Fatalf("projectors = %+v", p.Projectors)
 	}
+	if len(p.Drafts) != 1 || p.Drafts[0].Filename != "draft-q4_0.gguf" {
+		t.Fatalf("drafts = %+v", p.Drafts)
+	}
 	id = failHFJobAt(t, srv, "huggingface.co/owner/repo:Q8_0")
 	code, p = getHFPreview(t, srv, id)
 	if code != http.StatusOK || p.SelectedFilename != "model-Q8_0.gguf" {
@@ -1305,5 +1308,155 @@ func TestHFRecoveryCreateErrorFails(t *testing.T) {
 	j := waitJobDone(t, srv, id, jobs.StatusError)
 	if !strings.Contains(j.Error, "unsupported architecture") || j.OriginalError == "" {
 		t.Fatalf("job = %+v", j)
+	}
+}
+
+func TestHFRecoveryAutoSelectsDraft(t *testing.T) {
+	mainData, mainOID := ggufFixture("main")
+	draftData, draftOID := ggufFixture("dflash")
+	mainName := "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+	draftName := "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+	cfg := fakeHFConfig{
+		repo:      "owner/repo",
+		revision:  hfRecRev,
+		treePages: [][]any{{hfTE(mainName, int64(len(mainData)), mainOID), hfTE(draftName, int64(len(draftData)), draftOID)}},
+		files:     map[string][]byte{mainName: mainData, draftName: draftData},
+	}
+	hf := fakeHF(t, cfg)
+	useHFStub(t, hf)
+	oll := newFakeOllama()
+	srv := newTestServer(t, oll.server(t).URL)
+
+	id := failHFJobAt(t, srv, "huggingface.co/owner/repo:Q4_K")
+	code, p := getHFPreview(t, srv, id)
+	if code != http.StatusOK || len(p.Options) != 1 || len(p.Drafts) != 1 || p.SelectedDraft != draftName {
+		t.Fatalf("preview = %d %+v", code, p)
+	}
+	code, out := postHFRecover(t, srv, id, fmt.Sprintf(`{"revision":%q,"filename":%q}`, hfRecRev, mainName))
+	if code != http.StatusOK {
+		t.Fatalf("post = %d body = %v", code, out)
+	}
+	waitJobDone(t, srv, id, jobs.StatusDone)
+
+	oll.mu.Lock()
+	defer oll.mu.Unlock()
+	if len(oll.creates) != 1 {
+		t.Fatalf("creates = %d", len(oll.creates))
+	}
+	files, _ := oll.creates[0]["files"].(map[string]any)
+	drafts, _ := oll.creates[0]["draft_files"].(map[string]any)
+	if files[mainName] != "sha256:"+mainOID {
+		t.Fatalf("files = %v", files)
+	}
+	if _, leaked := files[draftName]; leaked {
+		t.Fatalf("draft leaked into files map: %v", files)
+	}
+	if drafts["draft.gguf"] != "sha256:"+draftOID {
+		t.Fatalf("draft_files = %v", drafts)
+	}
+	if oll.uploads["sha256:"+draftOID] != int64(len(draftData)) {
+		t.Fatalf("draft upload = %v", oll.uploads)
+	}
+}
+
+func TestHFInstallEndpointAttachesDraftAndProjector(t *testing.T) {
+	mainData, mainOID := ggufFixture("main")
+	draftData, draftOID := ggufFixture("dflash")
+	projData, projOID := ggufFixture("mmproj")
+	mainName := "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+	draftName := "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+	projName := "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"
+	cfg := fakeHFConfig{
+		repo:     "owner/repo",
+		revision: hfRecRev,
+		treePages: [][]any{{
+			hfTE(mainName, int64(len(mainData)), mainOID),
+			hfTE(draftName, int64(len(draftData)), draftOID),
+			hfTE(projName, int64(len(projData)), projOID),
+		}},
+		files: map[string][]byte{mainName: mainData, draftName: draftData, projName: projData},
+	}
+	hf := fakeHF(t, cfg)
+	useHFStub(t, hf)
+	oll := newFakeOllama()
+	srv := newTestServer(t, oll.server(t).URL)
+
+	body := fmt.Sprintf(`{"name":"huggingface.co/owner/repo:Q4_K","filename":%q}`, mainName)
+	req := httptest.NewRequest(http.MethodPost, "/api/hf/install", strings.NewReader(body))
+	rr := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("install status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil || out.JobID == "" {
+		t.Fatalf("install response = %s", rr.Body.String())
+	}
+	waitJobDone(t, srv, out.JobID, jobs.StatusDone)
+
+	oll.mu.Lock()
+	defer oll.mu.Unlock()
+	if len(oll.creates) != 1 {
+		t.Fatalf("creates = %d", len(oll.creates))
+	}
+	files, _ := oll.creates[0]["files"].(map[string]any)
+	drafts, _ := oll.creates[0]["draft_files"].(map[string]any)
+	if files[mainName] != "sha256:"+mainOID || files[projName] != "sha256:"+projOID {
+		t.Fatalf("files = %v", files)
+	}
+	if drafts["draft.gguf"] != "sha256:"+draftOID {
+		t.Fatalf("draft_files = %v", drafts)
+	}
+}
+
+func TestHFModelDetailSeparatesDraftFiles(t *testing.T) {
+	mainData, mainOID := ggufFixture("main")
+	draftData, draftOID := ggufFixture("dflash")
+	projData, projOID := ggufFixture("mmproj")
+	mainName := "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+	draftName := "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+	projName := "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"
+	cfg := fakeHFConfig{
+		repo:     "owner/repo",
+		revision: hfRecRev,
+		treePages: [][]any{{
+			hfTE(mainName, int64(len(mainData)), mainOID),
+			hfTE(draftName, int64(len(draftData)), draftOID),
+			hfTE(projName, int64(len(projData)), projOID),
+		}},
+		files: map[string][]byte{mainName: mainData, draftName: draftData, projName: projData},
+	}
+	hf := fakeHF(t, cfg)
+	targetURL, err := url.Parse(hf.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &hfRewriteTransport{target: targetURL}
+	origDefaultClient := http.DefaultClient
+	http.DefaultClient = &http.Client{Transport: rt}
+	t.Cleanup(func() { http.DefaultClient = origDefaultClient })
+	oll := newFakeOllama()
+	srv := newTestServer(t, oll.server(t).URL)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/hf/model?id=owner/repo", nil)
+	rr := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("detail status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	var detail HFModelDetail
+	if err := json.Unmarshal(rr.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.GGUFFiles) != 1 || detail.GGUFFiles[0].Filename != mainName {
+		t.Fatalf("gguf_files = %+v", detail.GGUFFiles)
+	}
+	if len(detail.DraftFiles) != 1 || detail.DraftFiles[0].Filename != draftName {
+		t.Fatalf("draft_files = %+v", detail.DraftFiles)
+	}
+	if len(detail.VisionFiles) != 1 || detail.VisionFiles[0].Filename != projName {
+		t.Fatalf("vision_files = %+v", detail.VisionFiles)
 	}
 }

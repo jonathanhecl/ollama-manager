@@ -25,13 +25,13 @@ import (
 const (
 	maxArtifactRounds = 30
 
-	largeFileReplaceGuardBytes      = 6000
-	largeFileReplaceGuardLines      = 150
-	largeFileWriteGuardBytes        = 8000
-	largeFileWriteGuardLines        = 180
-	patchFileMaxAnchorBytes         = 3000
-	patchFileMaxContentBytes        = 4500
-	patchFileMaxTotalContentBytes   = 12000
+	largeFileReplaceGuardBytes    = 6000
+	largeFileReplaceGuardLines    = 150
+	largeFileWriteGuardBytes      = 8000
+	largeFileWriteGuardLines      = 180
+	patchFileMaxAnchorBytes       = 3000
+	patchFileMaxContentBytes      = 4500
+	patchFileMaxTotalContentBytes = 12000
 )
 
 // artifactBrowserToolNames are the tools that cannot do any work on the server:
@@ -1443,7 +1443,7 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 		acc.Role = "assistant"
 		sentTools := make(map[int]*toolSentState)
 
-		err := s.chatWithModel(ctx, req, func(ev ollama.ChatChunk) error {
+		looped, err := s.chatWithModelGuarded(ctx, req, func(ev ollama.ChatChunk) error {
 			last = ev
 			m := ev.Message
 			if m.Thinking != "" {
@@ -1569,7 +1569,7 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 		accComp += last.EvalCount
 		accEvalNS += last.EvalDuration
 
-		if len(assistant.ToolCalls) == 0 {
+		if looped || len(assistant.ToolCalls) == 0 {
 			emptyFinal := strings.TrimSpace(assistant.Content) == "" && strings.TrimSpace(assistant.Thinking) == ""
 			if emptyFinal {
 				log.Printf("[artifact] round %d: empty response (no content, no tool calls), stopping", round)

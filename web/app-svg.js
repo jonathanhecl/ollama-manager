@@ -3303,6 +3303,7 @@ function formatDoneReason(reason) {
   const r = String(reason).toLowerCase().trim();
   if (r === "stop") return t("chat.done_reason.stop") || "stop";
   if (r === "length") return t("chat.done_reason.length") || "length limit";
+  if (r === "loop_detected") return t("chat.done_reason.loop_detected") || "loop detected";
   if (r === "abort" || r === "aborted" || r === "stopped") return t("chat.done_reason.aborted") || "stopped";
   if (r === "tool_limit" || r === "tools_limit") return t("chat.done_reason.tool_limit") || "tool limit";
   if (r === "error") return t("chat.done_reason.error") || "error";

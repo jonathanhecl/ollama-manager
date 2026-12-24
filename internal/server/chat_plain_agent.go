@@ -290,7 +290,7 @@ func (s *Server) runPlainChatLoop(ctx context.Context, sink chatSink, body chatR
 	var final ollama.ChatChunk
 	var accContent strings.Builder
 	var accThinking strings.Builder
-	err := s.chatWithModel(ctx, chatReq, func(chunk ollama.ChatChunk) error {
+	_, err := s.chatWithModelGuarded(ctx, chatReq, func(chunk ollama.ChatChunk) error {
 		if wasCold && firstTokenTime == 0 && (chunk.Message.Content != "" || chunk.Message.Thinking != "") {
 			firstTokenTime = time.Since(startedAt)
 			s.recordModelColdLoad(body.Model, firstTokenTime.Milliseconds(), time.Now())
@@ -321,7 +321,7 @@ func (s *Server) runPlainChatLoop(ctx context.Context, sink chatSink, body chatR
 		final = ollama.ChatChunk{}
 		accContent.Reset()
 		accThinking.Reset()
-		err = s.chatWithModel(ctx, chatReq, func(chunk ollama.ChatChunk) error {
+		_, err = s.chatWithModelGuarded(ctx, chatReq, func(chunk ollama.ChatChunk) error {
 			if wasCold && firstTokenTime == 0 && (chunk.Message.Content != "" || chunk.Message.Thinking != "") {
 				firstTokenTime = time.Since(startedAt)
 				s.recordModelColdLoad(body.Model, firstTokenTime.Milliseconds(), time.Now())

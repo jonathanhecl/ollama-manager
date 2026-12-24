@@ -24,6 +24,14 @@ function extractFunction(src, name) {
   throw new Error(`unbalanced braces in ${name}`);
 }
 
+const doneReasonLabels = {
+  "chat.done_reason.stop": "stop",
+  "chat.done_reason.length": "length limit",
+  "chat.done_reason.loop_detected": "loop detected",
+  "chat.done_reason.aborted": "stopped",
+  "chat.done_reason.tool_limit": "tool limit",
+  "chat.done_reason.error": "error",
+};
 const sandbox = {
   console,
   Date,
@@ -36,7 +44,7 @@ const sandbox = {
   Promise,
   chatLastUsedTokens: 0,
   toast() {},
-  t: (key) => key,
+  t: (key) => doneReasonLabels[key] || key,
   modelCaps: () => new Set(),
   modelByName: () => null,
   nanoid: () => "seg-id",
@@ -53,7 +61,7 @@ const sandbox = {
 sandbox.window = sandbox;
 vm.createContext(sandbox);
 
-for (const name of ["normalizeReasoningTags", "splitThink", "splitThinkSegment", "flushSegmentToTimeline", "applyChatStreamEvent"]) {
+for (const name of ["normalizeReasoningTags", "splitThink", "splitThinkSegment", "flushSegmentToTimeline", "formatDoneReason", "applyChatStreamEvent"]) {
   vm.runInContext(extractFunction(svgSrc, name), sandbox, { filename: `app-svg.js:${name}` });
 }
 
@@ -143,4 +151,21 @@ test("earlier closed thinking plus unclosed tail is not promoted as a reply", ()
   ]);
   assert.equal(msg.content, "");
   assert.match(msg.thinkContent, /tail caption/);
+});
+
+test("loop_detected stops unclosed thinking without promoting it", () => {
+  const { msg, ctx } = runTurn([
+    ["chunk", { message: { role: "assistant", thinking: "* **Okay, I will write a caption.**\n" } }],
+    ["done", { done_reason: "loop_detected" }],
+  ]);
+  assert.equal(msg.content, "");
+  assert.equal(msg.doneReason, "loop_detected");
+  assert.match(msg.thinkContent, /Okay, I will write a caption/);
+  assert.equal(msg.timeline[0].type, "think");
+  assert.match(ctx.raw, /Okay, I will write a caption/);
+});
+
+test("loop_detected done reason has a readable label", () => {
+  assert.equal(sandbox.formatDoneReason("loop_detected"), "loop detected");
+  assert.equal(sandbox.formatDoneReason("length"), "length limit");
 });

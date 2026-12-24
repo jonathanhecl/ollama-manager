@@ -286,7 +286,7 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 		// to decide the real assistant turn (same as the client-side += on content).
 		var acc ollama.ChatMessage
 		acc.Role = "assistant"
-		err := s.chatWithModel(ctx, req, func(ev ollama.ChatChunk) error {
+		looped, err := s.chatWithModelGuarded(ctx, req, func(ev ollama.ChatChunk) error {
 			last = ev
 			m := ev.Message
 			if m.Thinking != "" {
@@ -318,7 +318,7 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 		accComp += last.EvalCount
 		accEvalNS += last.EvalDuration
 
-		if len(assistant.ToolCalls) == 0 {
+		if looped || len(assistant.ToolCalls) == 0 {
 			// A final round with no output is not a working run. Its reported
 			// eval tokens (often thousands with a near-zero duration) are not a
 			// real measurement, so neither they nor the call reach the stats.

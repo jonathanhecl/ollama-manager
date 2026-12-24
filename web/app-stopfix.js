@@ -685,6 +685,10 @@ function updateAutoRepairLiveTuning(payload) {
     row.eval_count = Number(payload.eval_count || 0);
     row.error = payload.error || "";
     if (live.running === value) live.running = null;
+    if (payload.error && live.best !== null && Number(live.best) === value) {
+      live.best = null;
+      live.bestTps = 0;
+    }
     if (payload.best !== undefined && payload.best !== null) {
       live.best = Number(payload.best);
       live.bestTps = Number(payload.best_tokens_per_second || 0);

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -1206,13 +1207,59 @@ func (s *Server) applyAutoRepair(ctx context.Context, req autoRepairRequest, emi
 			}
 		}
 		result.DraftTuning = tuneResults
-		if bestVal >= 0 {
-			result.DraftNumPredict = bestVal
-			if err := s.persistDraftNumPredict(ctx, model, bestVal, draftBaseSnapshot, activeDraftHex); err != nil {
-				warnings = append(warnings, "Could not persist draft_num_predict="+fmt.Sprint(bestVal)+": "+err.Error())
+		type rankedTune struct {
+			index int
+			value int
+			tps   float64
+		}
+		ranked := make([]rankedTune, 0, len(tuneResults))
+		for i, entry := range tuneResults {
+			if entry.Error == "" {
+				ranked = append(ranked, rankedTune{index: i, value: entry.DraftNumPredict, tps: entry.TokensPerSecond})
 			}
-		} else {
+		}
+		sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].tps > ranked[j].tps })
+		persistedValue := -1
+		for _, cand := range ranked {
+			if err := s.persistDraftNumPredict(ctx, model, cand.value, draftBaseSnapshot, activeDraftHex, req.Prompt); err != nil {
+				failure := "verification failed: " + err.Error()
+				tuneResults[cand.index].Error = failure
+				result.DraftTuning = tuneResults
+				warnings = append(warnings, fmt.Sprintf("draft_num_predict=%d was rejected after benchmarking: %v", cand.value, err))
+				if emit != nil {
+					emit("draft_tuning", map[string]any{
+						"status":            "done",
+						"draft_num_predict": cand.value,
+						"index":             cand.index,
+						"total":             len(candidates),
+						"tokens_per_second": cand.tps,
+						"eval_count":        tuneResults[cand.index].EvalCount,
+						"error":             failure,
+					})
+				}
+				continue
+			}
+			persistedValue = cand.value
+			if emit != nil {
+				emit("draft_tuning", map[string]any{
+					"status":                 "done",
+					"draft_num_predict":      cand.value,
+					"index":                  cand.index,
+					"total":                  len(candidates),
+					"tokens_per_second":      cand.tps,
+					"eval_count":             tuneResults[cand.index].EvalCount,
+					"best":                   cand.value,
+					"best_tokens_per_second": cand.tps,
+				})
+			}
+			break
+		}
+		if persistedValue >= 0 {
+			result.DraftNumPredict = persistedValue
+		} else if len(ranked) == 0 {
 			warnings = append(warnings, "Draft tuning returned no valid timing; the current draft_num_predict was kept.")
+		} else {
+			warnings = append(warnings, "Draft tuning found no draft_num_predict value that passed verification; the current setting was kept.")
 		}
 		result.Warnings = warnings
 	}
@@ -1592,7 +1639,7 @@ func (s *Server) removeAutoRepairDraft(ctx context.Context, model, prompt string
 	}, nil
 }
 
-func (s *Server) persistDraftNumPredict(ctx context.Context, model string, value int, draftBase, draftHex string) error {
+func (s *Server) persistDraftNumPredict(ctx context.Context, model string, value int, draftBase, draftHex, prompt string) error {
 	show, err := s.ollama.Show(ctx, model)
 	if err != nil {
 		return err
@@ -1629,6 +1676,26 @@ func (s *Server) persistDraftNumPredict(ctx context.Context, model string, value
 			return fmt.Errorf("persist draft_num_predict: %w; restore also failed: %v", err, restoreErr)
 		}
 		return fmt.Errorf("persist draft_num_predict: %w", err)
+	}
+	if err := s.verifyDraftNumPredict(ctx, model, prompt, value); err != nil {
+		if restoreErr := s.restoreAutoRepair(ctx, model, tuneSnapshot); restoreErr != nil {
+			return fmt.Errorf("verify draft_num_predict=%d: %w; restore also failed: %v", value, err, restoreErr)
+		}
+		return fmt.Errorf("verify draft_num_predict=%d: %w", value, err)
+	}
+	return nil
+}
+
+func (s *Server) verifyDraftNumPredict(ctx context.Context, model, prompt string, value int) error {
+	if _, _, err := s.benchDraftNumPredict(ctx, model, value); err != nil {
+		return fmt.Errorf("benchmark verification: %w", err)
+	}
+	probe, err := s.probeStops(ctx, model, normalizeStopFixPrompt(prompt), nil, false)
+	if err != nil {
+		return fmt.Errorf("reply verification: %w", err)
+	}
+	if probe.Empty {
+		return fmt.Errorf("reply verification: %s", autoRepairProbeDiagnostic(probe))
 	}
 	return nil
 }

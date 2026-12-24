@@ -44,6 +44,7 @@ type autoRepairFake struct {
 	created               bool
 	blankAfterCreate      bool
 	computeErrorWithDraft bool
+	failPersistedDraftNum int
 	existingBlobs         map[string]bool
 }
 
@@ -292,6 +293,12 @@ func (f *autoRepairFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.computeErrorWithDraft && s.hasDraft {
 			http.Error(w, `{"error":"llama-server completion error: Compute error."}`, http.StatusInternalServerError)
 			return
+		}
+		if f.failPersistedDraftNum > 0 && s.hasDraft {
+			if n, ok := s.params["draft_num_predict"].(int); ok && n == f.failPersistedDraftNum {
+				http.Error(w, `{"error":"llama-server completion error: decode() failed: failed to process speculative batch"}`, http.StatusInternalServerError)
+				return
+			}
 		}
 		stops := s.stops
 		if override, ok := stopListFromOption(req.Options["stop"]); ok {
@@ -717,8 +724,8 @@ func TestAutoRepairApplyBenchmarksAndPersistsDraftNumPredict(t *testing.T) {
 			}
 		}
 	}
-	if doneEvents != len(autoRepairTuneCandidates) {
-		t.Fatalf("live done events = %d, want %d (%+v)", doneEvents, len(autoRepairTuneCandidates), tuningEvents)
+	if doneEvents < len(autoRepairTuneCandidates) || doneEvents > len(autoRepairTuneCandidates)+1 {
+		t.Fatalf("live done events = %d, want %d benchmark events (+ at most 1 persistence confirmation) (%+v)", doneEvents, len(autoRepairTuneCandidates), tuningEvents)
 	}
 	if len(tuningEvents) < len(autoRepairTuneCandidates)*2 {
 		t.Fatalf("expected running + done events per candidate, got %d", len(tuningEvents))
@@ -965,6 +972,56 @@ func TestAutoRepairCanRemoveDraftCausingComputeError(t *testing.T) {
 	}
 	if _, ok := srv.customModels.GetDraft("qwen3:latest"); ok {
 		t.Fatal("stored draft metadata was not cleared")
+	}
+}
+
+func TestAutoRepairRejectsBestDraftValueThatFailsVerification(t *testing.T) {
+	state := autoRepairTestState()
+	state.stops = nil
+	state.hasDraft = true
+	state.draftDigest = "draft999"
+	state.omitDraftDirective = true
+	state.params["draft_num_predict"] = 4
+	fake := newAutoRepairFake(t, "qwen3:latest", state)
+	fake.existingBlobs = map[string]bool{"sha256:draft999": true}
+	fake.tuneTPS[7] = 30
+	fake.failPersistedDraftNum = 7
+	srv := newAutoRepairTestClient(t, fake)
+	if err := srv.customModels.SetDraft("qwen3:latest", "draft999", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := srv.applyAutoRepair(t.Context(), autoRepairRequest{
+		Model:  "qwen3:latest",
+		Prompt: "hi",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.DraftNumPredict != 4 {
+		t.Fatalf("result.DraftNumPredict = %d, want fallback 4 (got tuning %+v, warnings %+v)", result.DraftNumPredict, result.DraftTuning, result.Warnings)
+	}
+	var seven *autoRepairDraftTune
+	for i := range result.DraftTuning {
+		if result.DraftTuning[i].DraftNumPredict == 7 {
+			seven = &result.DraftTuning[i]
+		}
+	}
+	if seven == nil || !strings.Contains(seven.Error, "verification failed") {
+		t.Fatalf("draft_num_predict=7 tuning entry = %+v, want verification failure", seven)
+	}
+	rebuilt := fake.models["qwen3:latest"]
+	if rebuilt == nil || rebuilt.draftNum != 4 {
+		t.Fatalf("rebuilt model = %+v, want draft_num_predict=4 persisted", rebuilt)
+	}
+	foundWarning := false
+	for _, warning := range result.Warnings {
+		if strings.Contains(warning, "draft_num_predict=7 was rejected") {
+			foundWarning = true
+		}
+	}
+	if !foundWarning {
+		t.Fatalf("warnings = %+v, want rejection warning", result.Warnings)
 	}
 }
 

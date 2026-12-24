@@ -20,7 +20,9 @@ Before applying, the modal shows how the model will end up:
 - Expected recognized capabilities, marking newly added ones (`completion`, `thinking`, `tools`, `vision`, etc.).
 - Template/renderer/parser plan, stop-token changes, draft attachment and `draft_num_predict` tuning, and vision projector attachment.
 
-The confirmation dialog includes the expected capabilities and the changes that will be applied. Options update the outcome live as you change the draft/projector selectors, manual references, tuning checkbox, or stop-token textarea. After applying, the result lists the capabilities Ollama reports from the rebuilt model.
+The confirmation dialog includes the expected capabilities and the changes that will be applied. Options update the outcome live as you change the draft/projector selectors, manual references, tuning checkbox, or stop-token textarea.
+
+When applying succeeds, the modal closes automatically and a toast confirms the repair; when draft tuning ran, the toast includes the final saved `draft_num_predict` value. Warnings are surfaced as toasts, while errors remain visible in the modal with the verification diagnostics.
 
 ## Safety
 

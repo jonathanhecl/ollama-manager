@@ -745,13 +745,18 @@ async function applyStopFix() {
         result = payload;
       }
     });
-    if (resultHost) resultHost.innerHTML = result ? renderAutoRepairResult(result) : "";
-    if (statusHost) statusHost.textContent = "";
-    if (stopFixState.msgId) {
-      const retry = $("stopfix-retry-btn");
-      if (retry) retry.hidden = false;
-    }
+    if (!result) throw new Error("auto repair finished without a result");
     if (typeof refreshModels === "function") await refreshModels().catch(() => {});
+    const draftValue = Number(result.draft_num_predict || 0);
+    const message = draftValue > 0
+      ? t("autorepair.toast_applied_draft", { name: result.model, draft: draftValue })
+      : t("autorepair.toast_applied", { name: result.model });
+    const warnings = result.warnings || [];
+    closeStopFixModal();
+    if (typeof toast === "function") {
+      toast(message, "success");
+      if (warnings.length) toast(warnings.join(" "), "warning");
+    }
   } catch (err) {
     if (statusHost) statusHost.textContent = "";
     if (resultHost) {

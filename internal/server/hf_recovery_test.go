@@ -1411,6 +1411,81 @@ func TestHFInstallEndpointAttachesDraftAndProjector(t *testing.T) {
 	}
 }
 
+func TestHFSearchFlagsSpeculativeDraft(t *testing.T) {
+	hf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/models" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		writeJSON(w, http.StatusOK, []map[string]any{
+			{
+				"id": "owner/with-dflash", "author": "owner",
+				"tags": []string{"gguf"},
+				"siblings": []map[string]string{
+					{"rfilename": "model-Q4_K_M.gguf"},
+					{"rfilename": "dflash-model-INT4-Q4_K.gguf"},
+					{"rfilename": "mmproj-model-f16.gguf"},
+				},
+			},
+			{
+				"id": "owner/with-mtp", "author": "owner",
+				"tags": []string{"gguf"},
+				"siblings": []map[string]string{
+					{"rfilename": "model-Q4_K_M.gguf"},
+					{"rfilename": "Qwen3.8-27B-Uncensored-FastMTP-32K.gguf"},
+				},
+			},
+			{
+				"id": "owner/plain", "author": "owner",
+				"tags": []string{"gguf"},
+				"siblings": []map[string]string{
+					{"rfilename": "model-Q4_K_M.gguf"},
+				},
+			},
+		})
+	}))
+	defer hf.Close()
+	targetURL, err := url.Parse(hf.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &hfRewriteTransport{target: targetURL}
+	origDefaultClient := http.DefaultClient
+	http.DefaultClient = &http.Client{Transport: rt}
+	t.Cleanup(func() { http.DefaultClient = origDefaultClient })
+
+	srv := newTestServer(t, newFakeOllama().server(t).URL)
+	rr := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/hf/search?q=muse", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("search status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Models []HFModelSummary `json:"models"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]HFModelSummary{}
+	for _, m := range out.Models {
+		got[m.ID] = m
+	}
+	if !got["owner/with-dflash"].HasDraft {
+		t.Errorf("with-dflash HasDraft = false, want true")
+	}
+	if !got["owner/with-dflash"].HasVision {
+		t.Errorf("with-dflash HasVision = false, want true")
+	}
+	if got["owner/with-dflash"].GGUFCount != 1 {
+		t.Errorf("with-dflash GGUFCount = %d, want 1", got["owner/with-dflash"].GGUFCount)
+	}
+	if !got["owner/with-mtp"].HasDraft {
+		t.Errorf("with-mtp HasDraft = false, want true")
+	}
+	if got["owner/plain"].HasDraft {
+		t.Errorf("plain HasDraft = true, want false")
+	}
+}
+
 func TestHFModelDetailSeparatesDraftFiles(t *testing.T) {
 	mainData, mainOID := ggufFixture("main")
 	draftData, draftOID := ggufFixture("dflash")

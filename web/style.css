@@ -13542,6 +13542,12 @@ button.chat-send:disabled:hover {
   border: 1px solid rgba(168, 85, 247, 0.3);
 }
 
+.badge-spec {
+  background: rgba(34, 211, 238, 0.15);
+  color: #22d3ee;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+}
+
 .badge-rec {
   background: rgba(245, 158, 11, 0.2);
   color: #fbbf24;

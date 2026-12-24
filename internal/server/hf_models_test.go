@@ -55,6 +55,8 @@ func TestExtractDraftQuantization(t *testing.T) {
 		{"dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", "Q4_K"},
 		{"draft-model-q4_k_m.gguf", "Q4_K_M"},
 		{"model-specdraft-q8_0.gguf", "Q8_0"},
+		{"mtp-SuperQwen3.8-27b-abliterated-Q4_0.gguf", "Q4_0"},
+		{"Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-FastMTP-32K.gguf", "OTHER"},
 	}
 	for _, tt := range tests {
 		if got := ExtractDraftQuantization(tt.filename); got != tt.expected {
@@ -158,6 +160,28 @@ func TestIsAuxiliaryGGUF(t *testing.T) {
 				t.Errorf("IsAuxiliaryGGUF(%q) = %v, want %v", tt.filename, got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestIsDraftGGUF(t *testing.T) {
+	tests := []struct {
+		filename string
+		expected bool
+	}{
+		{"dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", true},
+		{"draft-model-q4_k_m.gguf", true},
+		{"model-specdraft-q4_0.gguf", true},
+		{"mtp-SuperQwen3.8-27b-abliterated-Q4_0.gguf", true},
+		{"Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-FastMTP-32K.gguf", true},
+		{"model-EagleMTP.gguf", true},
+		{"model-Q4_K_M.gguf", false},
+		{"mmproj-model-f16.gguf", false},
+		{"model.imatrix.gguf", false},
+	}
+	for _, tt := range tests {
+		if got := IsDraftGGUF(tt.filename); got != tt.expected {
+			t.Errorf("IsDraftGGUF(%q) = %v, want %v", tt.filename, got, tt.expected)
+		}
 	}
 }
 

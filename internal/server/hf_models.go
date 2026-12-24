@@ -33,7 +33,11 @@ type HFModelSummary struct {
 	HasGGUF   bool   `json:"has_gguf"`
 	HasOllama bool   `json:"has_ollama"`
 	HasVision bool   `json:"has_vision"`
-	GGUFCount int    `json:"gguf_count"`
+	// HasDraft is true when the repository ships a speculative-decoding draft
+	// companion (DFlash, MTP, or a generic draft file) that the installer can
+	// attach automatically for faster generation.
+	HasDraft  bool `json:"has_draft"`
+	GGUFCount int  `json:"gguf_count"`
 }
 
 // HFQuantVariant is a non-primary file that shares a quantization scheme with
@@ -181,9 +185,11 @@ func IsImatrixFile(filename string) bool {
 }
 
 // IsDraftGGUF reports whether a filename is a speculative-decoding draft
-// companion (e.g. DFlash) rather than a standalone quant of the model.
+// companion (DFlash, MTP, or a generic draft file) rather than a standalone
+// quant of the model.
 func IsDraftGGUF(filename string) bool {
-	return draftRegex.MatchString(strings.ToLower(filename))
+	lower := strings.ToLower(filename)
+	return draftRegex.MatchString(lower) || mtpRegex.MatchString(lower)
 }
 
 // IsAuxiliaryGGUF checks if the file is an auxiliary, draft, or calibration file (imatrix, mtp, draft).
@@ -438,10 +444,14 @@ func (s *Server) handleHFSearch(w http.ResponseWriter, r *http.Request) {
 
 		quants := make(map[string]struct{})
 		hasVisionFile := false
+		hasDraftFile := false
 		for _, s := range m.Siblings {
 			baseName := path.Base(s.RFilename)
 			fn := strings.ToLower(baseName)
 			if strings.HasSuffix(fn, ".gguf") {
+				if IsDraftGGUF(baseName) {
+					hasDraftFile = true
+				}
 				if IsAuxiliaryGGUF(baseName) {
 					continue
 				}
@@ -502,6 +512,7 @@ func (s *Server) handleHFSearch(w http.ResponseWriter, r *http.Request) {
 			HasGGUF:      hasGGUF,
 			HasOllama:    hasOllama,
 			HasVision:    hasVision,
+			HasDraft:     hasDraftFile,
 			GGUFCount:    ggufCount,
 		})
 		// Fill gated flag after append to keep the literal above readable.

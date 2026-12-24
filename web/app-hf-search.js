@@ -617,14 +617,16 @@ function hfModelCardData(m) {
         </a>`;
 
   const visionBadge = m.has_vision ? `<span class="badge badge-vision">${t("hf.tag_vision")}</span>` : "";
+  const draftBadge = m.has_draft ? `<span class="badge badge-spec" title="${escapeHtml(t("hf.speculative_badge_tip"))}">${t("hf.tag_speculative")}</span>` : "";
   const isGated = !!(m.is_gated || m.gated);
   const gatedBadge = isGated ? `<span class="badge badge-warn" title="${escapeHtml(t("hf.gated_badge_tip"))}">${escapeHtml(t("hf.gated_badge"))}</span>` : "";
   const gatedKeyIcon = isGated ? `<span class="hf-gated-key" title="${escapeHtml(t("hf.gated_badge_tip"))}" aria-label="${escapeHtml(t("hf.gated_badge"))}">🔑</span>` : "";
 
-  const hasDesktopCaps = !!(m.has_vision || isGated);
-  const desktopCapsInnerHTML = `${visionBadge}${gatedBadge}`;
+  const hasDesktopCaps = !!(m.has_vision || isGated || m.has_draft);
+  const desktopCapsInnerHTML = `${visionBadge}${draftBadge}${gatedBadge}`;
   const chipsInnerHTML = `
         ${m.has_vision ? `<span class="hf-chip hf-chip-vision hf-caps-mobile">${visionBadge}</span>` : ""}
+        ${m.has_draft ? `<span class="hf-chip hf-chip-draft hf-caps-mobile">${draftBadge}</span>` : ""}
         ${isGated ? `<span class="hf-chip hf-chip-gated hf-caps-mobile">${gatedBadge}</span>` : ""}
         <span class="hf-chip hf-chip-quants" title="${escapeHtml(t("hf.quants_count", { n: m.gguf_count }) || qCountText)}"><span class="badge badge-subtle"><span class="hf-q-long">${escapeHtml(qCountText)}</span><span class="hf-q-short">${m.gguf_count}q</span></span></span>
         ${recordCell}
@@ -653,6 +655,7 @@ function hfModelCardData(m) {
     dlCount,
     likesCount,
     m.has_vision ? 1 : 0,
+    m.has_draft ? 1 : 0,
     isGated ? 1 : 0,
     lang,
   ]);

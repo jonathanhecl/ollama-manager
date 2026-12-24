@@ -617,7 +617,20 @@ function hfModelCardData(m) {
         </a>`;
 
   const visionBadge = m.has_vision ? `<span class="badge badge-vision">${t("hf.tag_vision")}</span>` : "";
-  const draftBadge = m.has_draft ? `<span class="badge badge-spec" title="${escapeHtml(t("hf.speculative_badge_tip"))}">${t("hf.tag_speculative")}</span>` : "";
+  const draftKinds = Array.isArray(m.draft_kinds) ? m.draft_kinds : [];
+  let draftLabel = "";
+  if (draftKinds.includes("dflash") && draftKinds.includes("mtp")) {
+    draftLabel = t("hf.tag_speculative");
+  } else if (draftKinds.includes("dflash")) {
+    draftLabel = t("hf.tag_dflash");
+  } else if (draftKinds.includes("mtp")) {
+    draftLabel = t("hf.tag_mtp");
+  } else if (draftKinds.includes("draft")) {
+    draftLabel = t("hf.tag_draft");
+  } else if (m.has_draft) {
+    draftLabel = t("hf.tag_draft");
+  }
+  const draftBadge = draftLabel ? `<span class="badge badge-spec" title="${escapeHtml(t("hf.speculative_badge_tip"))}">${draftLabel}</span>` : "";
   const isGated = !!(m.is_gated || m.gated);
   const gatedBadge = isGated ? `<span class="badge badge-warn" title="${escapeHtml(t("hf.gated_badge_tip"))}">${escapeHtml(t("hf.gated_badge"))}</span>` : "";
   const gatedKeyIcon = isGated ? `<span class="hf-gated-key" title="${escapeHtml(t("hf.gated_badge_tip"))}" aria-label="${escapeHtml(t("hf.gated_badge"))}">🔑</span>` : "";
@@ -656,6 +669,7 @@ function hfModelCardData(m) {
     likesCount,
     m.has_vision ? 1 : 0,
     m.has_draft ? 1 : 0,
+    draftKinds.join(","),
     isGated ? 1 : 0,
     lang,
   ]);

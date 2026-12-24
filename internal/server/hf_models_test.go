@@ -163,6 +163,27 @@ func TestIsAuxiliaryGGUF(t *testing.T) {
 	}
 }
 
+func TestDraftKind(t *testing.T) {
+	tests := []struct {
+		filename string
+		expected string
+	}{
+		{"dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", "dflash"},
+		{"model-specdraft-q4_0.gguf", "draft"},
+		{"draft-model-q4_k_m.gguf", "draft"},
+		{"mtp-SuperQwen3.8-27b-abliterated-Q4_0.gguf", "mtp"},
+		{"Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-FastMTP-32K.gguf", "mtp"},
+		{"model-Q4_K_M.gguf", ""},
+		{"mmproj-model-f16.gguf", ""},
+		{"model.imatrix.gguf", ""},
+	}
+	for _, tt := range tests {
+		if got := DraftKind(tt.filename); got != tt.expected {
+			t.Errorf("DraftKind(%q) = %q, want %q", tt.filename, got, tt.expected)
+		}
+	}
+}
+
 func TestIsDraftGGUF(t *testing.T) {
 	tests := []struct {
 		filename string

@@ -35,9 +35,12 @@ type HFModelSummary struct {
 	HasVision bool   `json:"has_vision"`
 	// HasDraft is true when the repository ships a speculative-decoding draft
 	// companion (DFlash, MTP, or a generic draft file) that the installer can
-	// attach automatically for faster generation.
-	HasDraft  bool `json:"has_draft"`
-	GGUFCount int  `json:"gguf_count"`
+	// attach automatically for faster generation. DraftKinds lists the concrete
+	// kinds present so the UI can label "DFlash" vs "MTP" instead of a generic
+	// combined badge.
+	HasDraft   bool     `json:"has_draft"`
+	DraftKinds []string `json:"draft_kinds,omitempty"`
+	GGUFCount  int      `json:"gguf_count"`
 }
 
 // HFQuantVariant is a non-primary file that shares a quantization scheme with
@@ -174,7 +177,8 @@ var (
 	// "dflash" is the Meta DFlash speculative-decoding drafter (e.g.
 	// dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf).
 	mtpRegex       = regexp.MustCompile(`(?i)(?:^|[-._])[a-z]*mtp(?:[-._0-9]|$)`)
-	draftRegex     = regexp.MustCompile(`(?i)(?:^|[-._])[a-z]*(?:draft|dflash)(?:[-._0-9]|$)`)
+	dflashRegex    = regexp.MustCompile(`(?i)(?:^|[-._])[a-z]*dflash(?:[-._0-9]|$)`)
+	draftRegex     = regexp.MustCompile(`(?i)(?:^|[-._])[a-z]*draft(?:[-._0-9]|$)`)
 	paramSizeRegex = regexp.MustCompile(`(?i)(?:^|[-._])([0-9]+(?:\.[0-9]+)?[bm])(?:[-._]|$)`)
 )
 
@@ -184,12 +188,27 @@ func IsImatrixFile(filename string) bool {
 	return imatrixRegex.MatchString(lower) || strings.Contains(lower, "imatrix")
 }
 
+// DraftKind classifies a speculative-decoding draft companion filename as
+// "dflash", "mtp", "draft", or "" when it is not a draft file.
+func DraftKind(filename string) string {
+	lower := strings.ToLower(filename)
+	switch {
+	case dflashRegex.MatchString(lower):
+		return "dflash"
+	case mtpRegex.MatchString(lower):
+		return "mtp"
+	case draftRegex.MatchString(lower):
+		return "draft"
+	default:
+		return ""
+	}
+}
+
 // IsDraftGGUF reports whether a filename is a speculative-decoding draft
 // companion (DFlash, MTP, or a generic draft file) rather than a standalone
 // quant of the model.
 func IsDraftGGUF(filename string) bool {
-	lower := strings.ToLower(filename)
-	return draftRegex.MatchString(lower) || mtpRegex.MatchString(lower)
+	return DraftKind(filename) != ""
 }
 
 // IsAuxiliaryGGUF checks if the file is an auxiliary, draft, or calibration file (imatrix, mtp, draft).
@@ -444,13 +463,13 @@ func (s *Server) handleHFSearch(w http.ResponseWriter, r *http.Request) {
 
 		quants := make(map[string]struct{})
 		hasVisionFile := false
-		hasDraftFile := false
+		draftKindSet := make(map[string]struct{})
 		for _, s := range m.Siblings {
 			baseName := path.Base(s.RFilename)
 			fn := strings.ToLower(baseName)
 			if strings.HasSuffix(fn, ".gguf") {
-				if IsDraftGGUF(baseName) {
-					hasDraftFile = true
+				if kind := DraftKind(baseName); kind != "" {
+					draftKindSet[kind] = struct{}{}
 				}
 				if IsAuxiliaryGGUF(baseName) {
 					continue
@@ -462,6 +481,13 @@ func (s *Server) handleHFSearch(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		draftKinds := make([]string, 0, len(draftKindSet))
+		for _, kind := range []string{"dflash", "mtp", "draft"} {
+			if _, ok := draftKindSet[kind]; ok {
+				draftKinds = append(draftKinds, kind)
+			}
+		}
+		hasDraftFile := len(draftKinds) > 0
 		ggufCount := len(quants)
 
 		// Filter out any repo that has 0 usable GGUF files so only models with quants appear
@@ -513,6 +539,7 @@ func (s *Server) handleHFSearch(w http.ResponseWriter, r *http.Request) {
 			HasOllama:    hasOllama,
 			HasVision:    hasVision,
 			HasDraft:     hasDraftFile,
+			DraftKinds:   draftKinds,
 			GGUFCount:    ggufCount,
 		})
 		// Fill gated flag after append to keep the literal above readable.

@@ -1435,6 +1435,15 @@ func TestHFSearchFlagsSpeculativeDraft(t *testing.T) {
 				},
 			},
 			{
+				"id": "owner/with-both", "author": "owner",
+				"tags": []string{"gguf"},
+				"siblings": []map[string]string{
+					{"rfilename": "model-Q4_K_M.gguf"},
+					{"rfilename": "dflash-model-INT4-Q4_K.gguf"},
+					{"rfilename": "model-FastMTP.gguf"},
+				},
+			},
+			{
 				"id": "owner/plain", "author": "owner",
 				"tags": []string{"gguf"},
 				"siblings": []map[string]string{
@@ -1480,6 +1489,28 @@ func TestHFSearchFlagsSpeculativeDraft(t *testing.T) {
 	}
 	if !got["owner/with-mtp"].HasDraft {
 		t.Errorf("with-mtp HasDraft = false, want true")
+	}
+	type draftCase struct {
+		id   string
+		want []string
+	}
+	for _, c := range []draftCase{
+		{"owner/with-dflash", []string{"dflash"}},
+		{"owner/with-mtp", []string{"mtp"}},
+		{"owner/with-both", []string{"dflash", "mtp"}},
+		{"owner/plain", nil},
+	} {
+		gotKinds := got[c.id].DraftKinds
+		if len(gotKinds) != len(c.want) {
+			t.Errorf("%s DraftKinds = %v, want %v", c.id, gotKinds, c.want)
+			continue
+		}
+		for i := range c.want {
+			if gotKinds[i] != c.want[i] {
+				t.Errorf("%s DraftKinds = %v, want %v", c.id, gotKinds, c.want)
+				break
+			}
+		}
 	}
 	if got["owner/plain"].HasDraft {
 		t.Errorf("plain HasDraft = true, want false")

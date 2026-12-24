@@ -899,3 +899,65 @@ func TestAutoRepairRestoresPreviousModelWhenRebuildDoesNotAnswer(t *testing.T) {
 		t.Fatalf("previous model was not restored: %+v", restored)
 	}
 }
+
+func TestAutoRepairCanRemoveDraftCausingComputeError(t *testing.T) {
+	state := autoRepairTestState()
+	state.stops = nil
+	state.template = `<|im_start|>{{ .Prompt }}<|im_end|>{{ if .Tools }}{{ end }}`
+	state.hasDraft = true
+	state.draftDigest = "draft999"
+	state.omitDraftDirective = true
+	state.params["draft_num_predict"] = 4
+	fake := newAutoRepairFake(t, "qwen3:latest", state)
+	fake.existingBlobs = map[string]bool{"sha256:draft999": true}
+	fake.computeErrorWithDraft = true
+	srv := newAutoRepairTestClient(t, fake)
+	if err := srv.customModels.SetDraft("qwen3:latest", "draft999", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+
+	preview, _, _, err := srv.buildAutoRepairPreview(t.Context(), "qwen3:latest", "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.ProbeError == "" || !preview.CanRemoveDraft || !preview.RemoveDraftRecommended {
+		t.Fatalf("preview = %+v, want recoverable probe error with remove-draft option", preview)
+	}
+	if preview.TemplateChanged || preview.NeedsThinking || preview.NeedsTools || !preview.HasActions {
+		t.Fatalf("preview = %+v, want only remove-draft action", preview)
+	}
+	statuses := map[string]string{}
+	for _, step := range preview.Steps {
+		statuses[step.ID] = step.Status
+	}
+	if statuses["probe"] != autoRepairStatusMissing {
+		t.Fatalf("steps = %+v, want probe step flagged", statuses)
+	}
+
+	_, err = srv.applyAutoRepair(t.Context(), autoRepairRequest{Model: "qwen3:latest", Prompt: "hi"}, nil)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "remove draft") {
+		t.Fatalf("apply without remove_draft error = %v, want guidance", err)
+	}
+
+	result, err := srv.applyAutoRepair(t.Context(), autoRepairRequest{
+		Model:       "qwen3:latest",
+		Prompt:      "hi",
+		RemoveDraft: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.DraftRemoved || result.DraftAttached || !result.Replaced {
+		t.Fatalf("result = %+v", result)
+	}
+	rebuilt := fake.models["qwen3:latest"]
+	if rebuilt == nil || rebuilt.hasDraft {
+		t.Fatalf("draft still attached after removal: %+v", rebuilt)
+	}
+	if _, ok := rebuilt.params["draft_num_predict"]; ok {
+		t.Fatalf("draft_num_predict was not removed: %+v", rebuilt.params)
+	}
+	if _, ok := srv.customModels.GetDraft("qwen3:latest"); ok {
+		t.Fatal("stored draft metadata was not cleared")
+	}
+}

@@ -267,6 +267,26 @@ func (s *customModelsStore) SetDraft(name, digest string, modified time.Time) er
 	return s.save()
 }
 
+func (s *customModelsStore) ClearDraft(name string) error {
+	keys := draftLookupKeys(name)
+	if len(keys) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	removed := false
+	for _, key := range keys {
+		if _, ok := s.drafts[key]; ok {
+			delete(s.drafts, key)
+			removed = true
+		}
+	}
+	s.mu.Unlock()
+	if !removed {
+		return nil
+	}
+	return s.save()
+}
+
 func (s *customModelsStore) save() error {
 	if s.path == "" {
 		return nil

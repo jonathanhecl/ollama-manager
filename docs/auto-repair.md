@@ -36,9 +36,10 @@ The model detail card also shows a **Draft** row: `Not attached`, or `Attached �
 - Probe retries use a larger token budget (64 -> 1024 tokens, 300s timeout) so reasoning models can finish thinking before producing the visible reply instead of being restored as broken.
 - The model is snapshotted before rebuilding and the previous Modelfile is backed up.
 - When auto repair attaches a draft itself, persisting `draft_num_predict` rebuilds from the pre-draft snapshot with `DraftFiles` so the draft layer cannot be lost; the draft digest is persisted in `custom_models.json` for later detection.
+- If the verification probe fails with a model-level error such as `Compute error` and the model has a draft attached, the preview still opens as a recovery mode instead of aborting: it marks the probe step as failed, suppresses unrelated template/capability repairs, and offers a **Remove the attached draft model and rebuild without it** checkbox (`remove_draft`). Applying rebuilds the same model from its base GGUF blob (preserving projector, template, renderer/parser/parameters), removes `draft_num_predict`, verifies the result, restores the snapshot on failure, and clears stored draft metadata on success.
 - Existing manual repair (`:fixed` flow) and the stop-only endpoints remain available.
 
 ## API
 
 - `POST /api/model-auto-repair/preview` — returns the diagnosis steps, stop-fix details, companion candidates, and the planned template/capability changes. With `Accept: text/event-stream` it streams `preview_progress` events for each diagnostic step (`read_model`, `probe_current`, `probe_no_stops`, `evaluate_stops`, `check_capabilities`, `check_companions`, `build_plan`) followed by `done` with the preview or `error`.
-- `POST /api/model-auto-repair/apply` — streams SSE progress events (`progress`, `done`, `error`) and rebuilds the model in place. Request fields: `model`, `prompt`, optional `stops`, optional `draft`, `projector`, `tune_draft`, and `confirm: true`.
+- `POST /api/model-auto-repair/apply` — streams SSE progress events (`progress`, `done`, `error`) and rebuilds the model in place. Request fields: `model`, `prompt`, optional `stops`, optional `draft`, `projector`, `tune_draft`, `remove_draft`, and `confirm: true`.

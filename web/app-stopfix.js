@@ -109,18 +109,21 @@ function autoRepairSameStops(a, b) {
 }
 
 function autoRepairOutcomeState(preview) {
-  const draftRef = !preview.has_draft
+  const removeDraft = !!preview.can_remove_draft && !!$("autorepair-remove-draft")?.checked;
+  const draftRef = !removeDraft && !preview.has_draft
     ? selectedAutoRepairValue("autorepair-draft-select", "autorepair-draft-manual")
     : "";
-  const projectorRef = !preview.has_projector
+  const projectorRef = !removeDraft && !preview.has_projector
     ? selectedAutoRepairValue("autorepair-projector-select", "autorepair-projector-manual")
     : "";
-  const tune = !!$("autorepair-tune-toggle")?.checked;
+  const tune = !removeDraft && !!$("autorepair-tune-toggle")?.checked;
   const stopFix = preview.stop_fix || null;
 
-  const caps = Array.from(new Set((preview.planned_capabilities || preview.current_capabilities || []).map(String)));
-  if (!preview.has_projector && projectorRef && !caps.includes("vision")) caps.push("vision");
   const currentCaps = new Set((preview.current_capabilities || []).map(String));
+  const caps = removeDraft
+    ? Array.from(currentCaps)
+    : Array.from(new Set((preview.planned_capabilities || preview.current_capabilities || []).map(String)));
+  if (!removeDraft && !preview.has_projector && projectorRef && !caps.includes("vision")) caps.push("vision");
   const added = caps.filter((cap) => !currentCaps.has(cap));
 
   const templateParts = [];
@@ -153,7 +156,9 @@ function autoRepairOutcomeState(preview) {
   }
 
   let draftText = t("autorepair.outcome.draft_none_selected");
-  if (preview.has_draft) {
+  if (removeDraft) {
+    draftText = t("autorepair.outcome.draft_will_remove");
+  } else if (preview.has_draft) {
     draftText = t("autorepair.outcome.draft_attached", { value: preview.current_draft_num_predict || 4 });
   } else if (draftRef) {
     draftText = t("autorepair.outcome.draft_will_attach", {
@@ -176,11 +181,15 @@ function autoRepairOutcomeState(preview) {
     : t("autorepair.outcome.tuning_no");
 
   const changes = [];
-  if (stopsChanged) changes.push(stopsText);
-  if (preview.template_changed) changes.push(templateText);
-  if (!preview.has_draft && draftRef) changes.push(draftText);
-  if (!preview.has_projector && projectorRef) changes.push(visionText);
-  if (willTune) changes.push(t("autorepair.outcome.tuning_short", { candidates: (preview.tuning_candidates || []).join(", ") }));
+  if (removeDraft) {
+    changes.push(draftText);
+  } else {
+    if (stopsChanged) changes.push(stopsText);
+    if (preview.template_changed) changes.push(templateText);
+    if (!preview.has_draft && draftRef) changes.push(draftText);
+    if (!preview.has_projector && projectorRef) changes.push(visionText);
+    if (willTune) changes.push(t("autorepair.outcome.tuning_short", { candidates: (preview.tuning_candidates || []).join(", ") }));
+  }
 
   return {
     caps,
@@ -246,7 +255,7 @@ function renderAutoRepairPreview(preview) {
   }).join("");
 
   let stopBlock = "";
-  if (stopFix) {
+  if (stopFix && !preview.probe_error) {
     const probeBlock = `<div class="stopfix-probes">
       <div class="stopfix-probe">
         <div class="stopfix-probe-title">${escapeHtml(t("stopfix.probe_current"))}</div>
@@ -346,6 +355,16 @@ function renderAutoRepairPreview(preview) {
       </details>`
     : "";
 
+  const removeDraftBlock = preview.can_remove_draft
+    ? `<div class="autorepair-section autorepair-recovery">
+        <label class="autorepair-check">
+          <input id="autorepair-remove-draft" type="checkbox" ${preview.remove_draft_recommended ? "checked" : ""}>
+          <span>${escapeHtml(t("autorepair.remove_draft_label"))}</span>
+        </label>
+        ${preview.probe_error ? `<p class="stopfix-warning autorepair-error">${escapeHtml(preview.probe_error)}</p>` : ""}
+      </div>`
+    : "";
+
   const badgeTone = preview.needs_fix ? "pill-warn" : preview.supported ? "pill-good" : "pill-muted";
   const badgeText = preview.needs_fix
     ? t("autorepair.badge_repairable")
@@ -360,6 +379,7 @@ function renderAutoRepairPreview(preview) {
     </div>
     ${notes}
     ${warnings}
+    ${removeDraftBlock}
     <div class="autorepair-steps">${steps}</div>
     ${companions}
     ${stopBlock}
@@ -372,7 +392,7 @@ function renderAutoRepairPreview(preview) {
 
   $("stopfix-apply-btn")?.addEventListener("click", applyStopFix);
   $("stopfix-retry-btn")?.addEventListener("click", retryStopFixChat);
-  ["autorepair-draft-select", "autorepair-projector-select", "autorepair-draft-manual", "autorepair-projector-manual", "autorepair-tune-toggle", "stopfix-stops"].forEach((id) => {
+  ["autorepair-draft-select", "autorepair-projector-select", "autorepair-draft-manual", "autorepair-projector-manual", "autorepair-tune-toggle", "autorepair-remove-draft", "stopfix-stops"].forEach((id) => {
     $(id)?.addEventListener("change", updateAutoRepairApplyState);
     $(id)?.addEventListener("input", updateAutoRepairApplyState);
   });
@@ -389,18 +409,22 @@ function updateAutoRepairApplyState() {
   const preview = stopFixState?.preview;
   const btn = $("stopfix-apply-btn");
   if (!preview || !btn) return;
+  const removeDraft = !!preview.can_remove_draft && !!$("autorepair-remove-draft")?.checked;
+  const tuneToggle = $("autorepair-tune-toggle");
+  if (tuneToggle && preview.can_remove_draft) tuneToggle.disabled = removeDraft;
   renderAutoRepairOutcome(preview);
-  const draftRef = !preview.has_draft ? selectedAutoRepairValue("autorepair-draft-select", "autorepair-draft-manual") : "";
-  const projectorRef = !preview.has_projector ? selectedAutoRepairValue("autorepair-projector-select", "autorepair-projector-manual") : "";
-  const tune = !!$("autorepair-tune-toggle")?.checked;
+  const draftRef = !removeDraft && !preview.has_draft ? selectedAutoRepairValue("autorepair-draft-select", "autorepair-draft-manual") : "";
+  const projectorRef = !removeDraft && !preview.has_projector ? selectedAutoRepairValue("autorepair-projector-select", "autorepair-projector-manual") : "";
+  const tune = !removeDraft && !!tuneToggle?.checked;
   const canApply = !!preview.supported && (
-    !!preview.needs_fix
+    removeDraft
+    || !!preview.needs_fix
     || (!!draftRef && !preview.has_draft)
     || (!!projectorRef && !preview.has_projector)
     || (!!preview.has_draft && tune)
   );
   btn.disabled = !canApply;
-  btn.textContent = canApply ? t("autorepair.apply") : t("autorepair.nothing_to_do");
+  btn.textContent = canApply && removeDraft ? t("autorepair.remove_draft_apply") : (canApply ? t("autorepair.apply") : t("autorepair.nothing_to_do"));
 }
 
 async function runStopFixPreview() {
@@ -680,14 +704,15 @@ async function applyStopFix() {
   } else if (preview.stop_fix?.supported) {
     stops = preview.stop_fix.proposed_stops || [];
   }
-  const draft = !preview.has_draft
+  const removeDraft = !!preview.can_remove_draft && !!$("autorepair-remove-draft")?.checked;
+  const draft = !removeDraft && !preview.has_draft
     ? selectedAutoRepairValue("autorepair-draft-select", "autorepair-draft-manual")
     : "";
-  const projector = !preview.has_projector
+  const projector = !removeDraft && !preview.has_projector
     ? selectedAutoRepairValue("autorepair-projector-select", "autorepair-projector-manual")
     : "";
   const tuneToggle = $("autorepair-tune-toggle");
-  const tuneDraft = tuneToggle ? !!tuneToggle.checked : true;
+  const tuneDraft = removeDraft ? false : (tuneToggle ? !!tuneToggle.checked : true);
 
   const outcome = autoRepairOutcomeState(preview);
   const confirmText = t("autorepair.confirm", {
@@ -696,10 +721,10 @@ async function applyStopFix() {
     changes: outcome.changesText || t("autorepair.outcome.no_changes"),
   });
   const { ok } = await askConfirm({
-    title: t("autorepair.apply"),
+    title: removeDraft ? t("autorepair.remove_draft_apply") : t("autorepair.apply"),
     text: confirmText,
-    okText: t("autorepair.apply"),
-    okClass: "primary",
+    okText: removeDraft ? t("autorepair.remove_draft_apply") : t("autorepair.apply"),
+    okClass: removeDraft ? "danger" : "primary",
     mono: model,
   });
   if (!ok) return;
@@ -726,11 +751,12 @@ async function applyStopFix() {
       prompt: stopFixState.prompt || "",
       draft: draft || undefined,
       projector: projector || undefined,
-      attach_draft: !!draft,
-      attach_projector: !!projector,
+      attach_draft: !removeDraft && !!draft,
+      attach_projector: !removeDraft && !!projector,
       tune_draft: tuneDraft,
       confirm: true,
     };
+    if (removeDraft) body.remove_draft = true;
     if (stops !== undefined) body.stops = stops;
     let result = null;
     await streamAutoRepairApply(body, (event, payload) => {
@@ -754,7 +780,9 @@ async function applyStopFix() {
     const tuningBest = tuning.find((row) => !row.error && Number(row.draft_num_predict) === draftValue);
     const tuningValid = tuning.some((row) => !row.error);
     let message;
-    if (tuning.length > 0 && tuningValid) {
+    if (result.draft_removed) {
+      message = t("autorepair.toast_draft_removed", { name: result.model });
+    } else if (tuning.length > 0 && tuningValid) {
       message = t("autorepair.toast_applied_tuned", {
         name: result.model,
         count: tuning.length,
@@ -768,7 +796,7 @@ async function applyStopFix() {
     } else {
       message = t("autorepair.toast_applied", { name: result.model });
     }
-    const tuningBreakdown = tuning
+    const tuningBreakdown = result.draft_removed ? "" : tuning
       .filter((row) => !row.error)
       .map((row) => `${row.draft_num_predict}=${Number(row.tokens_per_second || 0).toFixed(2)} tok/s`)
       .join(" · ");

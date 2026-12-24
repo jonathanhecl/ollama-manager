@@ -173,4 +173,42 @@ const cloneCall = apiCalls.find((c) => c.path === "/api/external-models" && c.op
 const cloneBody = JSON.parse(cloneCall.opts.body);
 assert.equal(cloneBody.id, "", "clone/add must not send an id");
 
+// Untouched edit pills send no capabilities so the server re-derives them from
+// the provider's /models metadata instead of freezing stale stored values.
+apiCalls.length = 0;
+sandbox.editExternalModel({ id: "dup", name: "dup", url: "http://a:1/v1", api_key: "••••••••", capabilities: ["completion", "vision"], disabled: false });
+apiCalls.length = 0;
+await sandbox.addExternalModel();
+const untouchedSave = apiCalls.find((c) => c.path === "/api/external-models" && c.opts?.method === "POST");
+assert.ok(untouchedSave, "untouched edit must POST");
+assert.deepEqual(JSON.parse(untouchedSave.opts.body).capabilities, [], "untouched edit must let server re-derive capabilities");
+
+// Toggling a pill marks capabilities as explicit user input and sends them.
+const pills = ["completion", "tools", "thinking", "vision"].map((cap) => {
+  const classes = new Set(cap === "completion" ? ["active"] : ["inactive"]);
+  const handlers = {};
+  return {
+    dataset: { cap },
+    classList: {
+      toggle(c) { classes.has(c) ? classes.delete(c) : classes.add(c); },
+      contains: (c) => classes.has(c),
+    },
+    addEventListener(type, fn) { handlers[type] = fn; },
+    click() { if (handlers.click) handlers.click(); },
+  };
+});
+const resultEl = els.get("ext-test-result");
+const origQSA = resultEl.querySelectorAll;
+resultEl.querySelectorAll = (sel) => (sel.includes(".active") ? pills.filter((p) => p.classList.contains("active")) : pills);
+sandbox.editExternalModel({ id: "dup", name: "dup", url: "http://a:1/v1", api_key: "••••••••", capabilities: ["completion"], disabled: false });
+pills.find((p) => p.dataset.cap === "thinking").click();
+apiCalls.length = 0;
+await sandbox.addExternalModel();
+const touchedSave = apiCalls.find((c) => c.path === "/api/external-models" && c.opts?.method === "POST");
+assert.ok(touchedSave, "touched edit must POST");
+const touchedCaps = JSON.parse(touchedSave.opts.body).capabilities || [];
+assert.ok(touchedCaps.includes("thinking"), "touched edit must send toggled capabilities");
+assert.ok(touchedCaps.includes("completion"), "touched edit must send active pills");
+resultEl.querySelectorAll = origQSA;
+
 console.log("external-provider JS tests: all assertions passed");

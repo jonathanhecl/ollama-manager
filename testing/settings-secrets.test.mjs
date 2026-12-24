@@ -92,6 +92,7 @@ function makeSandbox() {
     eyeButtons,
     settingsSecretState: undefined,
     editingExtModel: null,
+    extCapsTouched: false,
     lastTestedExtModel: null,
     lastTestedCapabilities: null,
     currentConfig: null,

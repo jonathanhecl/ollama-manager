@@ -1058,6 +1058,17 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 				ContextLength: ext.ContextLength,
 				ModifiedAt:    ext.CreatedAt,
 			}
+			if len(ext.ReasoningEfforts) > 0 {
+				values := make([]any, 0, len(ext.ReasoningEfforts))
+				for _, v := range ext.ReasoningEfforts {
+					values = append(values, v)
+				}
+				spec := &ollama.ThinkingSpec{Values: values}
+				if ext.ReasoningDefault != "" {
+					spec.Default = ext.ReasoningDefault
+				}
+				ev.Thinking = spec
+			}
 			if s.usage != nil {
 				if rec, ok := s.usage.Get(extID); ok {
 					ev.LastUsedAt = rec.LastUsedAt
@@ -4351,12 +4362,11 @@ func (s *Server) handleCreateExternalModel(w http.ResponseWriter, r *http.Reques
 	info := fetchExternalListingInfo(r.Context(), normalizeOpenAIEndpoint(targetURL), apiKey, name)
 	caps := body.Capabilities
 	if len(caps) == 0 {
-		if hasExisting && !info.hasCapabilityMetadata() && len(existingRec.Capabilities) > 0 {
-			caps = existingRec.Capabilities
-		} else {
-			vision, thinking, tools := deriveExternalCapabilities(info, name)
-			caps = externalCapabilitiesList(vision, thinking, tools)
+		var existingCaps []string
+		if hasExisting {
+			existingCaps = existingRec.Capabilities
 		}
+		caps = externalCapabilitiesForSave(info, existingCaps)
 	}
 
 	rec, err := s.externalModels.Upsert(id, name, targetURL, apiKey, caps, body.Disabled, info.Provider)

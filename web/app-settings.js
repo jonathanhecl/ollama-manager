@@ -1526,6 +1526,10 @@ async function loadArchivedModelsInSettings(lang = null) {
 let lastTestedExtModel = null;
 let lastTestedCapabilities = null;
 let editingExtModel = null;
+// True once the user toggles a capability pill in the current edit/test form.
+// When false, saving sends no capabilities so the server re-derives them from
+// the provider's /models metadata instead of freezing stale stored values.
+let extCapsTouched = false;
 
 function sortCapabilityList(list) {
   return (list || []).slice().sort((a, b) => {
@@ -1539,6 +1543,7 @@ function sortCapabilityList(list) {
 function editExternalModel(m) {
   if (!m) return;
   editingExtModel = m;
+  extCapsTouched = false;
   const nameInput = $("ext-model-name");
   const urlInput = $("ext-model-url");
   const keyInput = $("ext-model-apikey");
@@ -1582,6 +1587,7 @@ function editExternalModel(m) {
 
     resultEl.querySelectorAll(".ext-cap-pill").forEach((pill) => {
       pill.addEventListener("click", () => {
+        extCapsTouched = true;
         pill.classList.toggle("active");
         pill.classList.toggle("inactive");
       });
@@ -1594,6 +1600,7 @@ function editExternalModel(m) {
 
 function cancelEditExternalModel() {
   editingExtModel = null;
+  extCapsTouched = false;
   const nameInput = $("ext-model-name");
   const urlInput = $("ext-model-url");
   const keyInput = $("ext-model-apikey");
@@ -1676,6 +1683,7 @@ function cloneExternalModel(m) {
 
     resultEl.querySelectorAll(".ext-cap-pill").forEach((pill) => {
       pill.addEventListener("click", () => {
+        extCapsTouched = true;
         pill.classList.toggle("active");
         pill.classList.toggle("inactive");
       });
@@ -1882,6 +1890,7 @@ async function testExternalModel() {
 
     lastTestedExtModel = name;
     lastTestedCapabilities = sortCapabilityList(res.capabilities || []);
+    extCapsTouched = false;
 
     if (resultEl) {
       resultEl.className = "ext-test-result ext-test-success";
@@ -1903,6 +1912,7 @@ async function testExternalModel() {
 
       resultEl.querySelectorAll(".ext-cap-pill").forEach((pill) => {
         pill.addEventListener("click", () => {
+          extCapsTouched = true;
           pill.classList.toggle("active");
           pill.classList.toggle("inactive");
         });
@@ -1936,20 +1946,21 @@ async function addExternalModel() {
   }
 
   let caps = [];
-  if (resultEl && !resultEl.hidden) {
+  if (extCapsTouched && resultEl && !resultEl.hidden) {
     resultEl.querySelectorAll(".ext-cap-pill.active").forEach((p) => {
       if (p.dataset.cap && !caps.includes(p.dataset.cap)) {
         caps.push(p.dataset.cap);
       }
     });
   }
-  if (!caps.length) {
+  if (!caps.length && extCapsTouched) {
     if (lastTestedExtModel === name && Array.isArray(lastTestedCapabilities) && lastTestedCapabilities.length > 0) {
       caps = lastTestedCapabilities;
     }
-    // Otherwise send no capabilities and let the server derive them from
-    // the provider's /models metadata without spending tokens.
   }
+  // Untouched pills send an empty list so the server re-derives capabilities
+  // from the provider's /models metadata (keeping stored manual choices for
+  // capabilities the provider does not advertise) without spending tokens.
   caps = sortCapabilityList(caps);
 
   const isEditing = !!editingExtModel;

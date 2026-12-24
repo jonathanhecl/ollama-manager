@@ -653,7 +653,7 @@ func ProbeExternalModel(ctx context.Context, targetURL, apiKey, modelName string
 	}
 	latency := time.Since(start).Milliseconds()
 
-	vision, thinking, tools := deriveExternalCapabilities(info, modelName)
+	vision, thinking, tools := deriveExternalCapabilities(info)
 	caps := externalCapabilitiesList(vision, thinking, tools)
 
 	return &ExternalModelProbeResult{
@@ -697,8 +697,30 @@ type externalListingInfo struct {
 	ReasoningDefault string
 }
 
-func (i externalListingInfo) hasCapabilityMetadata() bool {
-	return i.Vision != nil || i.Thinking != nil || i.Tools != nil
+// Capabilities a provider does not advertise keep their stored/manual value.
+func externalCapabilitiesForSave(info externalListingInfo, existing []string) []string {
+	vision, thinking, tools := deriveExternalCapabilities(info)
+	if len(existing) > 0 {
+		if info.Vision == nil {
+			vision = capabilityListContains(existing, "vision")
+		}
+		if info.Thinking == nil {
+			thinking = capabilityListContains(existing, "thinking")
+		}
+		if info.Tools == nil {
+			tools = capabilityListContains(existing, "tools")
+		}
+	}
+	return externalCapabilitiesList(vision, thinking, tools)
+}
+
+func capabilityListContains(caps []string, want string) bool {
+	for _, c := range caps {
+		if strings.EqualFold(strings.TrimSpace(c), want) {
+			return true
+		}
+	}
+	return false
 }
 
 type externalListingModel struct {
@@ -975,17 +997,14 @@ func listingModelCapabilityFlags(m externalListingModel) (vision, thinking, tool
 	return vision, thinking, tools
 }
 
-func deriveExternalCapabilities(info externalListingInfo, modelName string) (vision, thinking, tools bool) {
-	lowerName := strings.ToLower(modelName)
-	vision = strings.Contains(lowerName, "qwen3") || strings.Contains(lowerName, "qwen") ||
-		strings.Contains(lowerName, "vision") || strings.Contains(lowerName, "vl") ||
-		strings.Contains(lowerName, "omni") || strings.Contains(lowerName, "gpt-4o")
+// deriveExternalCapabilities maps only explicit provider metadata to
+// capabilities. Fields the provider is silent about stay false (except tools,
+// which OpenAI-compatible providers commonly omit while supporting tool
+// calls). Model names are never used: they are arbitrary labels.
+func deriveExternalCapabilities(info externalListingInfo) (vision, thinking, tools bool) {
 	if info.Vision != nil {
 		vision = *info.Vision
 	}
-	thinking = strings.Contains(lowerName, "r1") || strings.Contains(lowerName, "qwen3") ||
-		strings.Contains(lowerName, "qwen") || strings.Contains(lowerName, "thinking") ||
-		strings.Contains(lowerName, "reason")
 	if info.Thinking != nil {
 		thinking = *info.Thinking
 	}
@@ -1271,67 +1290,75 @@ func (s *Server) chatExternal(ctx context.Context, ext ExternalModelRecord, req 
 
 	if req.Think != nil {
 		lvl := strings.ToLower(strings.TrimSpace(string(*req.Think)))
+		if lvl == "none" || lvl == "disabled" || lvl == "false" || lvl == "0" {
+			lvl = "off"
+		}
+		// Prefer an effort the provider itself advertised in /models
+		// (e.g. "off", "xhigh" or "max") so the selected level is sent
+		// verbatim instead of a generic approximation.
+		effortFor := func(candidates ...string) string {
+			for _, cand := range candidates {
+				for _, raw := range ext.ReasoningEfforts {
+					if e := strings.TrimSpace(raw); e != "" && strings.EqualFold(e, cand) {
+						return e
+					}
+				}
+			}
+			return ""
+		}
+		setThink := func(enabled bool, kwargsEffort, effort string, budget int) {
+			on := enabled
+			payload.EnableThinking = &on
+			payload.ReasoningEffort = effort
+			payload.ChatTemplateKwargs = map[string]any{
+				"enable_thinking":  enabled,
+				"reasoning_effort": kwargsEffort,
+			}
+			if enabled {
+				payload.Thinking = map[string]any{
+					"type":          "enabled",
+					"budget_tokens": budget,
+				}
+			} else {
+				payload.Thinking = map[string]any{
+					"type":          "disabled",
+					"budget_tokens": 0,
+				}
+			}
+		}
 		switch lvl {
-		case "off", "none", "disabled", "false", "0":
-			disabled := false
-			payload.EnableThinking = &disabled
-			payload.ReasoningEffort = "none"
-			payload.ChatTemplateKwargs = map[string]any{
-				"enable_thinking":  false,
-				"reasoning_effort": "none",
+		case "off":
+			effort := effortFor("off", "none")
+			if effort == "" {
+				effort = "none"
 			}
-			payload.Thinking = map[string]any{
-				"type":          "disabled",
-				"budget_tokens": 0,
-			}
+			setThink(false, effort, effort, 0)
 		case "minimal", "low":
-			enabled := true
-			payload.EnableThinking = &enabled
-			payload.ReasoningEffort = "low"
-			payload.ChatTemplateKwargs = map[string]any{
-				"enable_thinking":  true,
-				"reasoning_effort": "low",
+			effort := effortFor(lvl, "low")
+			if effort == "" {
+				effort = "low"
 			}
-			payload.Thinking = map[string]any{
-				"type":          "enabled",
-				"budget_tokens": 2048,
-			}
+			setThink(true, effort, effort, 2048)
 		case "medium":
-			enabled := true
-			payload.EnableThinking = &enabled
-			payload.ReasoningEffort = "medium"
-			payload.ChatTemplateKwargs = map[string]any{
-				"enable_thinking":  true,
-				"reasoning_effort": "medium",
+			effort := effortFor("medium")
+			if effort == "" {
+				effort = "medium"
 			}
-			payload.Thinking = map[string]any{
-				"type":          "enabled",
-				"budget_tokens": 8192,
-			}
+			setThink(true, effort, effort, 8192)
 		case "high":
-			enabled := true
-			payload.EnableThinking = &enabled
-			payload.ReasoningEffort = "high"
-			payload.ChatTemplateKwargs = map[string]any{
-				"enable_thinking":  true,
-				"reasoning_effort": "high",
+			effort := effortFor("high")
+			if effort == "" {
+				effort = "high"
 			}
-			payload.Thinking = map[string]any{
-				"type":          "enabled",
-				"budget_tokens": 24576,
-			}
+			setThink(true, effort, effort, 24576)
 		case "xhigh", "max":
-			enabled := true
-			payload.EnableThinking = &enabled
-			payload.ReasoningEffort = "high"
-			payload.ChatTemplateKwargs = map[string]any{
-				"enable_thinking":  true,
-				"reasoning_effort": "xhigh",
+			effort := effortFor(lvl, "xhigh")
+			kwargsEffort := effort
+			if effort == "" {
+				effort = "high"
+				kwargsEffort = "xhigh"
 			}
-			payload.Thinking = map[string]any{
-				"type":          "enabled",
-				"budget_tokens": 65536,
-			}
+			setThink(true, kwargsEffort, effort, 65536)
 		}
 	}
 

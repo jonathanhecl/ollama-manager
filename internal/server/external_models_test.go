@@ -1600,3 +1600,171 @@ func TestChatExternalParallelToolCallsIndexCollisionAndMalformedHistory(t *testi
 		t.Fatalf("expected stray </think> stripped from outbound assistant content, got %q", s)
 	}
 }
+
+func TestExternalEditReDerivesCapabilitiesFromMetadata(t *testing.T) {
+	phase := 0
+	ext := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+			http.Error(w, "unexpected request", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		entry := map[string]any{"id": "m"}
+		if phase == 0 {
+			entry["vision"] = true
+			entry["reasoning_efforts"] = []string{"off", "low", "high"}
+		} else {
+			// Provider explicitly disables thinking and is silent about vision/tools.
+			entry["reasoning_efforts"] = []string{"off"}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{entry}})
+	}))
+	defer ext.Close()
+
+	srv := &Server{externalModels: newExternalModelsStore("")}
+	if err := srv.externalModels.Register("m", ext.URL, "", []string{"completion", "tools", "vision"}, false); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	save := func() ExternalModelRecord {
+		body := fmt.Sprintf(`{"id":"m","name":"m","url":%q}`, ext.URL)
+		req := httptest.NewRequest(http.MethodPost, "/api/external-models", strings.NewReader(body))
+		rr := httptest.NewRecorder()
+		srv.handleCreateExternalModel(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("save status %d: %s", rr.Code, rr.Body.String())
+		}
+		rec, ok := srv.externalModels.Get("m")
+		if !ok {
+			t.Fatalf("record missing after save")
+		}
+		return rec
+	}
+
+	rec := save()
+	for _, want := range []string{"completion", "tools", "vision", "thinking"} {
+		if !capabilityListContains(rec.Capabilities, want) {
+			t.Errorf("first save capabilities %v missing %q", rec.Capabilities, want)
+		}
+	}
+	if !equalStringSlices(rec.ReasoningEfforts, []string{"off", "low", "high"}) {
+		t.Errorf("ReasoningEfforts = %v, want advertised list", rec.ReasoningEfforts)
+	}
+
+	phase = 1
+	rec = save()
+	if capabilityListContains(rec.Capabilities, "thinking") {
+		t.Errorf("provider explicitly disabled thinking, capabilities = %v", rec.Capabilities)
+	}
+	if !capabilityListContains(rec.Capabilities, "vision") || !capabilityListContains(rec.Capabilities, "tools") {
+		t.Errorf("manual capabilities for fields the provider is silent about must be preserved, got %v", rec.Capabilities)
+	}
+}
+
+func TestExternalModelViewExposesAdvertisedReasoningEfforts(t *testing.T) {
+	ollamaSrv := fakeOllamaChat(t, nil, nil)
+	defer ollamaSrv.Close()
+	srv := newTestServer(t, ollamaSrv.URL)
+
+	ext := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.Error(w, "nope", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{
+			"id":                "m",
+			"owned_by":          "refuseless",
+			"vision":            true,
+			"reasoning_efforts": []string{"off", "low", "medium", "high", "xhigh", "max"},
+			"reasoning_default": "low",
+		}}})
+	}))
+	defer ext.Close()
+
+	body := fmt.Sprintf(`{"name":"m","url":%q}`, ext.URL)
+	req := httptest.NewRequest(http.MethodPost, "/api/external-models", strings.NewReader(body))
+	rr := httptest.NewRecorder()
+	srv.handleCreateExternalModel(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create status %d: %s", rr.Code, rr.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/models", nil)
+	rr = httptest.NewRecorder()
+	srv.handleListModels(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list models status %d: %s", rr.Code, rr.Body.String())
+	}
+	var merged struct {
+		Models []modelView `json:"models"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &merged); err != nil {
+		t.Fatalf("decode models: %v", err)
+	}
+	var found *modelView
+	for i := range merged.Models {
+		if merged.Models[i].IsExternal && merged.Models[i].Name == "m" {
+			found = &merged.Models[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("external model m missing from /api/models")
+	}
+	if found.Thinking == nil {
+		t.Fatalf("modelView must expose advertised thinking metadata for external models")
+	}
+	if len(found.Thinking.Values) != 6 {
+		t.Fatalf("thinking.values = %v, want 6 advertised efforts", found.Thinking.Values)
+	}
+	if found.Thinking.Default != "low" {
+		t.Fatalf("thinking.default = %v, want low", found.Thinking.Default)
+	}
+}
+
+func TestChatExternalUsesAdvertisedReasoningEffort(t *testing.T) {
+	var received openAIChatRequest
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&received)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer ts.Close()
+
+	srv := &Server{externalModels: newExternalModelsStore("")}
+	if err := srv.externalModels.Register("ext-adv", ts.URL, "", []string{"completion", "thinking"}, false); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	srv.externalModels.SetReasoningConfig("ext-adv", []string{"off", "low", "medium", "high", "xhigh", "max"}, "low")
+
+	cases := []struct {
+		level       ollama.ThinkLevel
+		wantEffort  string
+		wantEnabled bool
+	}{
+		{level: "off", wantEffort: "off", wantEnabled: false},
+		{level: "max", wantEffort: "max", wantEnabled: true},
+		{level: "xhigh", wantEffort: "xhigh", wantEnabled: true},
+	}
+	for _, tc := range cases {
+		lvl := tc.level
+		err := srv.chatWithModel(context.Background(), ollama.ChatRequest{
+			Model:    "ext-adv",
+			Think:    &lvl,
+			Messages: []ollama.ChatMessage{{Role: "user", Content: "Hi"}},
+		}, func(ollama.ChatChunk) error { return nil })
+		if err != nil {
+			t.Fatalf("level %s: %v", tc.level, err)
+		}
+		if received.ReasoningEffort != tc.wantEffort {
+			t.Errorf("level %s: reasoning_effort = %q, want advertised %q", tc.level, received.ReasoningEffort, tc.wantEffort)
+		}
+		if got, _ := received.ChatTemplateKwargs["reasoning_effort"].(string); got != tc.wantEffort {
+			t.Errorf("level %s: chat_template_kwargs.reasoning_effort = %q, want %q", tc.level, got, tc.wantEffort)
+		}
+		if received.EnableThinking == nil || *received.EnableThinking != tc.wantEnabled {
+			t.Errorf("level %s: enable_thinking = %v, want %v", tc.level, received.EnableThinking, tc.wantEnabled)
+		}
+	}
+}

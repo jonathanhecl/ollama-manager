@@ -188,6 +188,9 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 			defer mcpTurn.Close()
 		}
 		if mcpErr != nil && !mcpTurn.HasTools() && !webOn && !comfyOn && !ragOn && !skillsOn {
+			if ctx.Err() != nil {
+				return
+			}
 			send("error", map[string]any{"error": mcpErr.Error()})
 			return
 		}
@@ -302,6 +305,9 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 			return nil
 		})
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			send("error", map[string]any{"error": err.Error()})
 			return
 		}
@@ -348,6 +354,9 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 		}
 
 		for _, tc := range assistant.ToolCalls {
+			if ctx.Err() != nil {
+				return
+			}
 			n := tc.Function.Name
 			if n == "" {
 				continue
@@ -400,6 +409,9 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 				out, err = s.runWebTool(ctx, n, tc.Function.Arguments)
 			}
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				out = "Error: " + err.Error()
 			}
 			if err != nil || strings.HasPrefix(out, "Error:") {

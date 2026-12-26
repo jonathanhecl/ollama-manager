@@ -441,6 +441,10 @@ func (s *Server) runSessionTurn(ctx context.Context, id string) {
 		st.releaseRunning(id)
 		return
 	}
+	if ctx.Err() != nil {
+		s.finishSession(id, time.Now())
+		return
+	}
 	if !lastMessageIsUser(sess) {
 		st.PopQueuedIntoMessages(id)
 		sess = st.Get(id)
@@ -462,6 +466,10 @@ func (s *Server) runSessionTurn(ctx context.Context, id string) {
 		sess.Settings.MCP, len(sess.Settings.MCPServers), sess.Settings.RAGEnabled,
 		s.externalModels != nil && s.externalModels.IsExternal(model), sess.Settings.DeepResearch)
 	caps := s.sessionModelCaps(ctx, model)
+	if ctx.Err() != nil {
+		s.finishSession(id, time.Now())
+		return
+	}
 	if sess.Settings.Artifacts || sess.Settings.WebTools || sess.Settings.DeepResearch || sess.Settings.Comfy || sess.Settings.Skills || (sess.Settings.MCP && len(sess.Settings.MCPServers) > 0) {
 		if caps.LookupFailed {
 			log.Printf("[chat-sessions] session=%q model=%q runner=blocked reason=capability_lookup_failed", id, model)
@@ -475,6 +483,10 @@ func (s *Server) runSessionTurn(ctx context.Context, id string) {
 		}
 	}
 	body := s.buildSessionBody(ctx, sess, caps, s.chatSessions.sessionWatcherCheck(sess.ID))
+	if ctx.Err() != nil {
+		s.finishSession(id, time.Now())
+		return
+	}
 	startedAt := time.Now()
 	sink := &sessionSink{srv: s, id: id, started: startedAt}
 
@@ -592,6 +604,10 @@ func (s *Server) finishSession(id string, startedAt time.Time) {
 		sess.Status = chatSessionIdle
 	}
 	wasCancelled := sess.Status == chatSessionCancelled && !sess.ResetPending && sess.Error == "" && pendingErr == ""
+	// Clear the per-turn cancellation marker before releasing the slot so a
+	// promoted or queued turn that starts next cannot inherit it and abort in
+	// bindRunning.
+	sess.Cancelled = false
 	// Every finished reply counts as unread until a browser says otherwise. An
 	// attached stream does not mean the user read it: with the chat view closed
 	// the session keeps its event source open, so "someone is watching" stayed
@@ -661,6 +677,7 @@ func (s *Server) failSession(id, reason string) {
 	st.appendReplayLocked(sess, errSeq, "error", errPayload)
 	sess.Error = reason
 	sess.Status = chatSessionError
+	sess.Cancelled = false
 	// A turn that never got off the ground is unread by definition: there is no
 	// stream anyone could have been watching.
 	sess.Unseen = true
@@ -869,6 +886,13 @@ func (st *chatSessionStore) RemoveQueued(id, queueID string) (SessionMessage, bo
 	}
 	msg := sess.Queue[idx]
 	sess.Queue = append(sess.Queue[:idx], sess.Queue[idx+1:]...)
+	if pending := st.pending[id]; len(pending) > len(sess.Queue) {
+		if len(sess.Queue) == 0 {
+			delete(st.pending, id)
+		} else {
+			st.pending[id] = pending[:len(sess.Queue)]
+		}
+	}
 	st.dropAttachBlobs(msg.Attach)
 	st.touchLocked(sess)
 	st.flushLocked(sess)
@@ -919,11 +943,18 @@ func (st *chatSessionStore) PromoteQueued(id, queueID string) bool {
 	}
 	// Nothing running: start the promoted turn now. Its run is parked in pending
 	// or, after a restart, has to be rebuilt from the default runner.
+	var queuedSum *SessionSummary
 	st.mu.Lock()
 	if _, busy := st.running[id]; !busy {
-		st.startNextLocked(id)
+		if s := st.sessions[id]; s != nil {
+			s.Cancelled = false
+		}
+		queuedSum = st.startNextLocked(id)
 	}
 	st.mu.Unlock()
+	if queuedSum != nil {
+		st.broadcast(ChatSessionEvent{Kind: chatSessionUpdate, Session: queuedSum})
+	}
 	return true
 }
 

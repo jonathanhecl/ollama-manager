@@ -3065,3 +3065,375 @@ doneErrCheck:
 		t.Fatalf("unexpected failure assistant message: %+v", last)
 	}
 }
+
+func TestPromoteQueuedInterruptsCleanlyAndRunsPromotedTurn(t *testing.T) {
+	cases := []struct {
+		name     string
+		settings func(SessionSettings) SessionSettings
+	}{
+		{
+			name: "web_tools",
+			settings: func(s SessionSettings) SessionSettings {
+				s.WebTools = true
+				return s
+			},
+		},
+		{
+			name: "artifacts",
+			settings: func(s SessionSettings) SessionSettings {
+				s.Artifacts = true
+				return s
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			turn1Started := make(chan struct{})
+			var chatCalls atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/api/show":
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"capabilities": []string{"completion", "tools"},
+						"details":      map[string]any{"format": "gguf"},
+						"model_info":   map[string]any{},
+					})
+				case r.Method == http.MethodGet && r.URL.Path == "/api/tags":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"models":[]}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/api/ps":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"models":[]}`))
+				case r.Method == http.MethodPost && r.URL.Path == "/api/chat":
+					call := chatCalls.Add(1)
+					_, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "application/x-ndjson")
+					fl, _ := w.(http.Flusher)
+					if call == 1 {
+						fmt.Fprintln(w, `{"model":"m","created_at":"2026-10-09T00:00:00Z","message":{"role":"assistant","content":"working..."},"done":false}`)
+						if fl != nil {
+							fl.Flush()
+						}
+						close(turn1Started)
+						<-r.Context().Done()
+						return
+					}
+					fmt.Fprintln(w, `{"model":"m","created_at":"2026-10-09T00:00:00Z","message":{"role":"assistant","content":"promoted reply"},"done":false}`)
+					fmt.Fprintln(w, `{"model":"m","created_at":"2026-10-09T00:00:00Z","message":{"role":"assistant"},"done":true,"done_reason":"stop","prompt_eval_count":5,"eval_count":3}`)
+				default:
+					http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+				}
+			}))
+			defer ts.Close()
+
+			enabled := true
+			cfg := &config.Config{
+				OllamaURL:    ts.URL,
+				ChatSessions: config.ChatSessionsConfig{Enabled: &enabled},
+			}
+			st := newTestSessionStore(t)
+			srv := &Server{
+				cfg:          cfg,
+				ollama:       ollama.New(ts.URL),
+				chatSessions: st,
+			}
+			st.defaultRun = srv.sessionTurn
+
+			ch, unsub := st.Subscribe()
+			defer unsub()
+
+			sess := st.Create("model-a", tc.settings(defaultSessionSettings()))
+			if _, ok := st.enqueueUser(sess.ID, "first message", nil, false); !ok {
+				t.Fatal("enqueueUser first failed")
+			}
+			srv.dispatchSessionTurn(sess.ID)
+
+			select {
+			case <-turn1Started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("turn 1 never started streaming")
+			}
+
+			// Queue a second message while turn 1 is running, then promote it with lightning.
+			qid2, ok := st.enqueueUser(sess.ID, "promoted message", nil, true)
+			if !ok {
+				t.Fatal("enqueueUser second failed")
+			}
+			srv.dispatchSessionTurn(sess.ID)
+			if !st.PromoteQueued(sess.ID, qid2) {
+				t.Fatal("PromoteQueued returned false")
+			}
+
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				sum := st.Summary(sess.ID)
+				if sum != nil && sum.Messages >= 4 && !st.IsBusy(sess.ID) && sum.Status == chatSessionIdle {
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+
+			got := st.Get(sess.ID)
+			if got == nil {
+				t.Fatal("session disappeared")
+			}
+			if got.Status != chatSessionIdle {
+				t.Fatalf("status = %q, want idle (err=%q, messages=%d)", got.Status, got.Error, len(got.Messages))
+			}
+			if len(got.Queue) != 0 {
+				t.Fatalf("queue not empty after promote: %+v", got.Queue)
+			}
+			for i, m := range got.Messages {
+				if strings.Contains(m.Error, "context canceled") {
+					t.Fatalf("message[%d] had context canceled error: %+v", i, m)
+				}
+				if strings.Contains(m.Error, "could not determine model capabilities") {
+					t.Fatalf("message[%d] had bogus capability error: %+v", i, m)
+				}
+			}
+			if len(got.Messages) != 4 {
+				t.Fatalf("messages len = %d, want 4: %+v", len(got.Messages), got.Messages)
+			}
+			if got.Messages[2].Role != "user" || got.Messages[2].Content != "promoted message" || got.Messages[2].QueueID != qid2 {
+				t.Fatalf("promoted user message unexpected: %+v", got.Messages[2])
+			}
+			if got.Messages[3].Role != "assistant" || got.Messages[3].Content != "promoted reply" {
+				t.Fatalf("promoted assistant reply unexpected: %+v", got.Messages[3])
+			}
+
+			var sawQueuedUser, sawCancelled, sawErrEvent bool
+			for {
+				select {
+				case ev := <-ch:
+					if ev.Kind != chatSessionEventStream || ev.ID != sess.ID {
+						continue
+					}
+					switch ev.Event {
+					case "queued_user":
+						sawQueuedUser = true
+					case "cancelled":
+						sawCancelled = true
+					case "error":
+						sawErrEvent = true
+					}
+				default:
+					goto doneEvents
+				}
+			}
+		doneEvents:
+			if !sawCancelled {
+				t.Error("expected cancelled event for interrupted turn 1")
+			}
+			if !sawQueuedUser {
+				t.Error("expected queued_user event for promoted turn 2")
+			}
+			if sawErrEvent {
+				t.Error("did not expect any stream error event during promote")
+			}
+		})
+	}
+}
+
+func TestResumeAfterCancelRunsQueuedTurnWithoutAbort(t *testing.T) {
+	runSubtest := func(t *testing.T, usePromote bool) {
+		st := newTestSessionStore(t)
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/api/show":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"capabilities": []string{"completion", "tools"},
+					"details":      map[string]any{"format": "gguf"},
+					"model_info":   map[string]any{},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/tags":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"models":[]}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/ps":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"models":[]}`))
+			case r.Method == http.MethodPost && r.URL.Path == "/api/chat":
+				_, _ = io.ReadAll(r.Body)
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				fmt.Fprintln(w, `{"model":"m","created_at":"2026-10-09T00:00:00Z","message":{"role":"assistant","content":"resumed ok"},"done":false}`)
+				fmt.Fprintln(w, `{"model":"m","created_at":"2026-10-09T00:00:00Z","message":{"role":"assistant"},"done":true,"done_reason":"stop","prompt_eval_count":5,"eval_count":2}`)
+			default:
+				http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+			}
+		}))
+		defer ts.Close()
+
+		enabled := true
+		srv := &Server{
+			cfg:          &config.Config{OllamaURL: ts.URL, ChatSessions: config.ChatSessionsConfig{Enabled: &enabled}},
+			ollama:       ollama.New(ts.URL),
+			chatSessions: st,
+		}
+		st.defaultRun = srv.sessionTurn
+
+		settings := defaultSessionSettings()
+		settings.WebTools = true
+		sess := st.Create("model-a", settings)
+		qid, _ := st.enqueueUser(sess.ID, "queued after cancel", nil, true)
+
+		// Simulate a prior cancelled turn leaving Cancelled=true and paused=true.
+		st.mu.Lock()
+		st.sessions[sess.ID].Cancelled = true
+		st.sessions[sess.ID].Status = chatSessionCancelled
+		st.paused[sess.ID] = true
+		st.mu.Unlock()
+
+		if usePromote {
+			if !st.PromoteQueued(sess.ID, qid) {
+				t.Fatal("PromoteQueued returned false")
+			}
+		} else {
+			st.Resume(sess.ID)
+		}
+
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			sum := st.Summary(sess.ID)
+			if sum != nil && sum.Status == chatSessionIdle && sum.Messages == 2 && !st.IsBusy(sess.ID) {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		got := st.Get(sess.ID)
+		if got.Status != chatSessionIdle || len(got.Messages) != 2 {
+			t.Fatalf("status=%q err=%q messages=%d, want idle with 2 messages", got.Status, got.Error, len(got.Messages))
+		}
+		if got.Messages[1].Content != "resumed ok" {
+			t.Fatalf("reply = %q, want %q", got.Messages[1].Content, "resumed ok")
+		}
+	}
+
+	t.Run("resume", func(t *testing.T) { runSubtest(t, false) })
+	t.Run("promote_while_paused", func(t *testing.T) { runSubtest(t, true) })
+}
+
+func TestRunSessionTurnCancelledDuringCapabilityLookupSettlesAsCancelled(t *testing.T) {
+	inShow := make(chan struct{})
+	releaseShow := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/show" {
+			close(inShow)
+			select {
+			case <-r.Context().Done():
+			case <-releaseShow:
+			}
+			return
+		}
+		http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+	}))
+	defer func() {
+		close(releaseShow)
+		ts.CloseClientConnections()
+		ts.Close()
+	}()
+
+	st := newTestSessionStore(t)
+	enabled := true
+	srv := &Server{
+		cfg:          &config.Config{OllamaURL: ts.URL, ChatSessions: config.ChatSessionsConfig{Enabled: &enabled}},
+		ollama:       ollama.New(ts.URL),
+		chatSessions: st,
+	}
+	settings := defaultSessionSettings()
+	settings.WebTools = true
+	sess := st.Create("model-a", settings)
+	st.AppendUser(sess.ID, "hello", nil)
+
+	done := make(chan struct{})
+	srv.dispatchSessionTurn(sess.ID)
+	go func() {
+		select {
+		case <-inShow:
+			st.Cancel(sess.ID)
+		case <-time.After(3 * time.Second):
+		}
+		close(done)
+	}()
+	<-done
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		sum := st.Summary(sess.ID)
+		if sum != nil && !st.IsBusy(sess.ID) && sum.Status != chatSessionRunning {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	got := st.Get(sess.ID)
+	if got.Status != chatSessionCancelled {
+		t.Fatalf("status = %q, want cancelled (err=%q)", got.Status, got.Error)
+	}
+	if strings.Contains(got.Error, "could not determine model capabilities") {
+		t.Fatalf("unexpected capability error: %q", got.Error)
+	}
+	for i, m := range got.Messages {
+		if strings.Contains(m.Error, "could not determine model capabilities") {
+			t.Fatalf("message[%d] had capability error: %+v", i, m)
+		}
+	}
+}
+
+func TestRemoveQueuedWhilePausedTrimsPendingSoNextSendStarts(t *testing.T) {
+	st := newTestSessionStore(t)
+	block := make(chan struct{})
+	started1 := make(chan struct{})
+	started2 := make(chan struct{})
+
+	sess := st.Create("model-a", defaultSessionSettings())
+	_, _ = st.enqueueUser(sess.ID, "first", nil, false)
+	st.Start(sess.ID, func() {
+		// Real turns pop their own user message from Queue before running.
+		st.PopQueuedIntoMessages(sess.ID)
+		close(started1)
+		<-block
+		st.releaseRunning(sess.ID)
+	})
+	<-started1
+
+	qid2, _ := st.enqueueUser(sess.ID, "queued", nil, true)
+	st.Start(sess.ID, func() {
+		t.Error("removed queued closure must never run")
+		st.releaseRunning(sess.ID)
+	})
+
+	if !st.Cancel(sess.ID) {
+		t.Fatal("Cancel returned false")
+	}
+	close(block)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st.mu.Lock()
+		_, running := st.running[sess.ID]
+		st.mu.Unlock()
+		if !running {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if _, ok := st.RemoveQueued(sess.ID, qid2); !ok {
+		t.Fatal("RemoveQueued returned false")
+	}
+	if st.IsBusy(sess.ID) {
+		t.Fatal("expected IsBusy=false after removing the only queued message")
+	}
+
+	st.Unpause(sess.ID)
+	st.Start(sess.ID, func() {
+		close(started2)
+		st.releaseRunning(sess.ID)
+	})
+	select {
+	case <-started2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("next send stalled instead of starting immediately")
+	}
+}

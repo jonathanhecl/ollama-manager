@@ -889,6 +889,9 @@ func (st *chatSessionStore) Start(id string, run func()) {
 	// Reserve the slot before the goroutine starts, otherwise two back-to-back
 	// Start calls would both see a free slot and blow past the limit. The
 	// placeholder is replaced by the real cancel func in bindRunning.
+	if sess := st.sessions[id]; sess != nil {
+		sess.Cancelled = false
+	}
 	st.running[id] = nil
 	st.mu.Unlock()
 	go run()
@@ -931,6 +934,9 @@ func (st *chatSessionStore) Resume(id string) {
 		st.mu.Unlock()
 		return
 	}
+	if sess := st.sessions[id]; sess != nil {
+		sess.Cancelled = false
+	}
 	queuedSum := st.startNextLocked(id)
 	st.mu.Unlock()
 	if queuedSum != nil {
@@ -961,6 +967,7 @@ func (st *chatSessionStore) startNextLocked(id string) *SessionSummary {
 	if len(st.running) >= maxConcurrentChatSessions {
 		st.queue = append(st.queue, queuedTurn{id: id, start: next})
 		if sess := st.sessions[id]; sess != nil && sess.Status != chatSessionRunning {
+			sess.Cancelled = false
 			sess.Status = chatSessionQueued
 			sess.QueuedAt = time.Now()
 			sess.UpdatedAt = sess.QueuedAt
@@ -969,6 +976,9 @@ func (st *chatSessionStore) startNextLocked(id string) *SessionSummary {
 			return &sum
 		}
 		return nil
+	}
+	if sess := st.sessions[id]; sess != nil {
+		sess.Cancelled = false
 	}
 	st.running[id] = nil
 	go next()
@@ -1030,6 +1040,9 @@ func (st *chatSessionStore) pump() {
 			st.pending[next.id] = append([]func(){next.start}, st.pending[next.id]...)
 			st.mu.Unlock()
 			continue
+		}
+		if sess := st.sessions[next.id]; sess != nil {
+			sess.Cancelled = false
 		}
 		st.running[next.id] = nil
 		st.mu.Unlock()

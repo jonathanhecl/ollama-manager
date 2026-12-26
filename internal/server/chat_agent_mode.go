@@ -1554,6 +1554,9 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 			return nil
 		})
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			send("error", map[string]any{"error": err.Error()})
 			return
 		}
@@ -1601,6 +1604,9 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 		}
 
 		for tcIdx, tc := range assistant.ToolCalls {
+			if ctx.Err() != nil {
+				return
+			}
 			n := tc.Function.Name
 			if n == "" {
 				continue
@@ -1745,6 +1751,9 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 				}
 			}
 			if toolErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				out = "Error: " + toolErr.Error()
 			}
 			if toolErr != nil || strings.HasPrefix(out, "Error:") {

@@ -270,6 +270,7 @@ function settleSessionRun() {
     if (!msg.elapsedMs && chatSessionRun === null) {
       msg.elapsedMs = Math.max(0, Date.now() - (msg.streamStartedAt || Date.now()));
     }
+    msg._rev = (msg._rev || 0) + 1;
   }
   stopThinkTicker();
   stopStreamTicker();
@@ -354,6 +355,7 @@ function sessionMessageToChatMessage(m) {
   if (m.eval_duration_ns) out.evalDurationNs = m.eval_duration_ns;
   if (m.done_reason) out.doneReason = m.done_reason;
   if (m.created_at) out.createdAt = m.created_at;
+  if (m.queue_id) out.queueId = m.queue_id;
   if (m.error) {
     out.isError = true;
     out.error = m.error;
@@ -398,7 +400,14 @@ function sessionQueueMessageToChatMessage(m) {
 // chat keeps its own client-side queue untouched.
 function setSessionQueueFromDetail(queue) {
   if (typeof chatSessionId === "undefined" || !chatSessionId) return;
-  chatPendingQueue = (queue || []).map(sessionQueueMessageToChatMessage);
+  const seen = new Set(
+    chatMessages
+      .filter((m) => m.role === "user" && m.queueId)
+      .map((m) => m.queueId),
+  );
+  chatPendingQueue = (queue || [])
+    .map(sessionQueueMessageToChatMessage)
+    .filter((item) => !seen.has(item.id));
   renderChatQueue();
 }
 
@@ -736,6 +745,7 @@ function handleChatSessionStreamEvent(name, ev) {
       if (live.researchProgress && live.researchProgress.phase !== "completed") {
         live.researchProgress = { ...live.researchProgress, phase: "stopped", activity: "Stopped" };
       }
+      live._rev = (live._rev || 0) + 1;
     }
     chatSessionStopping = false;
     chatSessionRunPending = false;
@@ -780,12 +790,20 @@ function handleChatSessionStreamEvent(name, ev) {
       chatPendingQueue.splice(idx, 1);
       renderChatQueue();
     }
-    const pendingUser = chatMessages.some((x) => x.role === "user" && x._optimistic);
-    if (pendingUser) {
-      for (const x of chatMessages) {
-        if (x.role === "user" && x._optimistic) x._optimistic = false;
+    const alreadyPresent = Boolean(qid && chatMessages.some((x) => x.role === "user" && x.queueId === qid));
+    let matchedOptimistic = false;
+    if (idx < 0 && !alreadyPresent) {
+      const targetContent = m.content || "";
+      const optUser = chatMessages.find(
+        (x) => x.role === "user" && x._optimistic && (x.content || "") === targetContent,
+      );
+      if (optUser) {
+        optUser._optimistic = false;
+        if (qid) optUser.queueId = qid;
+        matchedOptimistic = true;
       }
-    } else {
+    }
+    if (!alreadyPresent && !matchedOptimistic) {
       chatMessages.push(sessionMessageToChatMessage(m));
       renderChatMessages();
       scrollChatToBottom(false);
@@ -796,7 +814,13 @@ function handleChatSessionStreamEvent(name, ev) {
     adoptBarrierAssistant();
     return;
   }
-  const msg = ensureSessionLiveMessage() || adoptBarrierAssistant();
+  let msg = ensureSessionLiveMessage() || adoptBarrierAssistant();
+  if (!msg && name === "error") {
+    msg = newAssistantMessage();
+    msg.model = (chatSessionId && chatSessions.get(chatSessionId)?.model) || ($("chat-model")?.value || "");
+    msg.streamStartedAt = Date.now();
+    chatMessages.push(msg);
+  }
   if (!msg) return;
   if (!chatSessionRun) {
     chatSessionRun = { raw: msg.raw || "", turnStartedAt: msg.streamStartedAt || Date.now(), modelName: msg.model || "" };
@@ -885,18 +909,20 @@ async function sendChatSessionMessage(text, attachments, opts = {}) {
   // and answer the same user turn again: no new user message is appended.
   const isRegenerate = !!opts.replaceLast && !opts.editLast;
   let optimisticQueueId = "";
+  let optimisticUserMsg = null;
   if (opts.editLast) {
     // The caller already rewrote the user turn in place.
   } else if (isRegenerate) {
     // The caller already trimmed the reply; keep the user turn as it is.
   } else if (!busy) {
-    chatMessages.push({
+    optimisticUserMsg = {
       id: nanoid(),
       role: "user",
       content: text,
       attachments: (attachments || []).map((a) => ({ ...a })),
       _optimistic: true,
-    });
+    };
+    chatMessages.push(optimisticUserMsg);
   } else {
     // Draw it in the queue panel. The temp entry carries the text so it can be
     // reconciled with the server's real queue id when the POST answers.
@@ -978,6 +1004,27 @@ async function sendChatSessionMessage(text, attachments, opts = {}) {
       if (typeof toast === "function") void toast(t("chat.session_status_queued"), "info");
       saveActiveChatSession();
       return;
+    }
+    if (startsNow && !opts.replaceLast && !opts.editLast && res && res.queued) {
+      const alreadyDeq = Boolean(res.queue_id && chatMessages.some((m) => m.role === "user" && m.queueId === res.queue_id));
+      if (!alreadyDeq) {
+        chatMessages = chatMessages.filter((m) => m !== optimisticUserMsg && m !== assistantMsg && !m._awaitingServerTurn);
+        chatSessionRunPending = false;
+        chatSessionRun = null;
+        const latestSum = chatSessions.get(id);
+        if (latestSum && (latestSum.status === "running" || latestSum.status === "queued")) {
+          syncSessionRunWithStatus(latestSum);
+        } else {
+          settleSessionRun();
+        }
+        renderChatMessages();
+      }
+      updateChatSendEnabled();
+      return;
+    }
+    if (optimisticUserMsg) {
+      optimisticUserMsg._optimistic = false;
+      if (res && res.queue_id) optimisticUserMsg.queueId = res.queue_id;
     }
     if (startsNow) {
       // The server accepted the turn. If no chunk has arrived yet the barrier is

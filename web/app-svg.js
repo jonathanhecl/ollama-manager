@@ -4437,6 +4437,12 @@ function renderChatQueue() {
       // Inside a session the queue lives on the server, so promoting means an
       // API call: the server reorders it and interrupts the running turn.
       if (typeof chatSessionId !== "undefined" && chatSessionId) {
+        const idx = chatPendingQueue.findIndex((q) => q.id === id);
+        if (idx > 0) {
+          const [item] = chatPendingQueue.splice(idx, 1);
+          chatPendingQueue.unshift(item);
+          renderChatQueue();
+        }
         void api(`/api/chat/sessions/${encodeURIComponent(chatSessionId)}/queue/promote`, {
           method: "POST",
           body: { queue_id: id },

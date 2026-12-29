@@ -220,9 +220,22 @@ func TestHandleArtifactFilesNestedDigestLayout(t *testing.T) {
 
 func TestDeleteModelRemovesArtifacts(t *testing.T) {
 	digest := "dd3be4e31ad39f4762067b6ca2139b0977250d1413d2dcb65e4e21e52086bca7"
+	var events []string
 	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/generate":
+			var body struct {
+				Model     string `json:"model"`
+				KeepAlive any    `json:"keep_alive"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Model != "qwen3:latest" || body.KeepAlive != float64(0) {
+				t.Errorf("unload body = %+v, want qwen3:latest with keep_alive 0", body)
+			}
+			events = append(events, "unload")
+			writeJSON(w, http.StatusOK, map[string]any{"done": true})
 		case "/api/delete":
+			events = append(events, "delete")
 			writeJSON(w, http.StatusOK, map[string]any{"status": "success"})
 		case "/api/tags":
 			writeJSON(w, http.StatusOK, map[string]any{"models": []map[string]any{
@@ -261,6 +274,9 @@ func TestDeleteModelRemovesArtifacts(t *testing.T) {
 	}
 	if _, err := os.Stat(artifactDir); !os.IsNotExist(err) {
 		t.Fatalf("artifact folder should have been removed, stat err = %v", err)
+	}
+	if len(events) != 2 || events[0] != "unload" || events[1] != "delete" {
+		t.Fatalf("ollama call order = %v, want [unload delete]", events)
 	}
 }
 

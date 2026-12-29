@@ -797,6 +797,7 @@ func (m *Manager) Remove(id string) error {
 	// Ignore cleanup errors so removing from history always succeeds.
 	if (status == StatusError || status == StatusCancelled) && name != "" && m.ollama != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_ = m.ollama.Unload(ctx, name)
 		err := m.ollama.Delete(ctx, name)
 		cancel()
 		if err != nil {

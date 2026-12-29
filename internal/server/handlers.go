@@ -1922,6 +1922,10 @@ func (s *Server) handleDeleteModel(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Ollama can keep a loaded runner alive after its manifest is deleted,
+	// leaving a ghost in /api/ps that unload no longer resolves by name.
+	// Evict it before deleting so the model leaves memory too.
+	_ = s.ollama.Unload(r.Context(), name)
 	if err := s.ollama.Delete(r.Context(), name); err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
@@ -1947,6 +1951,7 @@ func (s *Server) handleDeleteModel(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if isLinkedFixed && s.modelExists(r.Context(), fixed) {
+			_ = s.ollama.Unload(r.Context(), fixed)
 			if err := s.ollama.Delete(r.Context(), fixed); err != nil {
 				resp["warning"] = "base model deleted, but fixed model could not be deleted: " + err.Error()
 			} else {

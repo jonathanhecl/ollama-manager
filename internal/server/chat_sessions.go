@@ -546,6 +546,8 @@ func (st *chatSessionStore) Delete(id string) bool {
 	delete(st.pending, id)
 	delete(st.paused, id)
 	sess := st.sessions[id]
+	artifactRefs := sessionArtifactRefs(sess)
+	remainingArtifactRefs := st.remainingArtifactRefsLocked(id)
 	delete(st.sessions, id)
 	st.dropFromQueueLocked(id)
 	if t := st.saves[id]; t != nil {
@@ -568,6 +570,11 @@ func (st *chatSessionStore) Delete(id string) bool {
 	st.dropSessionBlobs(id)
 	// Same for anything ComfyUI generated for this session.
 	removeComfyMediaForSession(id)
+	// Artifact projects created by this session go with it, unless another
+	// session still references them.
+	if sess != nil {
+		cleanupArtifactsForDeletedSession(id, artifactRefs, remainingArtifactRefs)
+	}
 	if sess != nil {
 		st.broadcast(ChatSessionEvent{Kind: chatSessionRemove, ID: id})
 	}

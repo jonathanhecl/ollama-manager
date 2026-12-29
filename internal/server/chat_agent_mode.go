@@ -453,14 +453,12 @@ func hasArtifactPreview(artifactDir string) bool {
 // ensureArtifactPreviewMetadata returns the artifact display name for an
 // active preview, reading .artifact.json if present or creating it from the
 // HTML <title> (falling back to "Artifact") when index.html was written directly.
-func ensureArtifactPreviewMetadata(artifactDir string) string {
-	metaFile := filepath.Join(artifactDir, ".artifact.json")
-	if b, err := os.ReadFile(metaFile); err == nil {
-		var meta struct {
-			Name string `json:"name"`
-		}
-		if json.Unmarshal(b, &meta) == nil && strings.TrimSpace(meta.Name) != "" {
-			return strings.TrimSpace(meta.Name)
+func ensureArtifactPreviewMetadata(artifactDir, sessionID string) string {
+	meta, metaPath := readArtifactMeta(artifactDir)
+	if meta != nil {
+		if existingName, _ := meta["name"].(string); strings.TrimSpace(existingName) != "" {
+			setArtifactSessionOwner(artifactDir, sessionID)
+			return strings.TrimSpace(existingName)
 		}
 	}
 	name := ""
@@ -476,12 +474,27 @@ func ensureArtifactPreviewMetadata(artifactDir string) string {
 	if name == "" {
 		name = "Artifact"
 	}
-	metaBytes, _ := json.MarshalIndent(map[string]any{
+	out := map[string]any{
 		"name":        name,
 		"description": "",
 		"created_at":  time.Now().UTC().Format(time.RFC3339),
-	}, "", "  ")
-	_ = os.WriteFile(metaFile, metaBytes, 0o644)
+	}
+	if meta != nil {
+		for k, v := range meta {
+			if _, ok := out[k]; !ok {
+				out[k] = v
+			}
+		}
+	}
+	if owner := artifactOwnerForDir(artifactDir); owner != "" {
+		out["session_id"] = owner
+	} else if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
+		out["session_id"] = sessionID
+	}
+	if metaPath == "" {
+		metaPath = filepath.Join(artifactDir, ".artifact.json")
+	}
+	writeArtifactMeta(metaPath, out)
 	return name
 }
 
@@ -1799,11 +1812,19 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 					}
 					previewURL := fmt.Sprintf("/api/artifacts/%s/", ts)
 					metaFile := filepath.Join(artifactDir, ".artifact.json")
-					metaBytes, _ := json.MarshalIndent(map[string]any{
+					owner := artifactOwnerForDir(artifactDir)
+					if owner == "" {
+						owner = strings.TrimSpace(body.SessionID)
+					}
+					meta := map[string]any{
 						"name":        artName,
 						"description": artDesc,
 						"created_at":  time.Now().UTC().Format(time.RFC3339),
-					}, "", "  ")
+					}
+					if owner != "" {
+						meta["session_id"] = owner
+					}
+					metaBytes, _ := json.MarshalIndent(meta, "", "  ")
 					_ = os.WriteFile(metaFile, metaBytes, 0o644)
 
 					indexPath := filepath.Join(artifactDir, "index.html")
@@ -1839,7 +1860,7 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 					artifactLoaded = true
 					artifactPreviewActive = true
 					workspaceEventSent = true
-					artName := ensureArtifactPreviewMetadata(artifactDir)
+					artName := ensureArtifactPreviewMetadata(artifactDir, body.SessionID)
 					send("artifact", map[string]any{
 						"url":       previewURL,
 						"name":      artName,

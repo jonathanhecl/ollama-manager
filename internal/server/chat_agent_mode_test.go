@@ -870,6 +870,9 @@ func TestDetachedSessionWebResearchThenArtifact(t *testing.T) {
 	if asst.ArtifactTS == "" || asst.ArtifactNm != "weather" {
 		t.Fatalf("artifact fields not stored: ts=%q name=%q", asst.ArtifactTS, asst.ArtifactNm)
 	}
+	if owner := artifactOwnerForDir(filepath.Join(artifactRootDir, asst.ArtifactTS)); owner != sess.ID {
+		t.Fatalf("artifact owner = %q, want session %q", owner, sess.ID)
+	}
 
 	reqs := fake.chatRequests()
 	if len(reqs) != 5 {

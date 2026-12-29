@@ -183,24 +183,48 @@ type ResearchProgress struct {
 	PortalTitle      string                 `json:"portal_title,omitempty"`
 }
 
+// decodeResearchProgress decodes a research_progress event payload for
+// sessions restored from older Deep Research runs.
+func decodeResearchProgress(payload any) *ResearchProgress {
+	if payload == nil {
+		return nil
+	}
+	if rp, ok := payload.(*ResearchProgress); ok {
+		return rp
+	}
+	if rp, ok := payload.(ResearchProgress); ok {
+		cp := rp
+		return &cp
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	var out ResearchProgress
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return &out
+}
+
 // SessionSettings is the snapshot of the chat options panel taken at the moment
 // the last message was sent. Restoring a session puts every control back where
 // the user left it, so a continued session behaves exactly like the original.
 type SessionSettings struct {
-	System            string  `json:"system,omitempty"`
-	Temperature       float64 `json:"temperature"`
-	TopK              int     `json:"top_k"`
-	TopP              float64 `json:"top_p"`
-	NumCtxPct         int     `json:"num_ctx"`
-	ThinkLevel        string  `json:"think_level,omitempty"`
-	WebTools          bool    `json:"web_tools"`
-	Artifacts         bool    `json:"artifacts"`
-	DeepResearch      bool    `json:"deep_research,omitempty"`
-	DeepResearchDepth string  `json:"deep_research_depth,omitempty"`
-	Skills            bool    `json:"skills"`
-	SelectedSkills *[]string `json:"selected_skills"`
-	MCP            bool      `json:"mcp"`
-	MCPServers  []string `json:"mcp_servers,omitempty"`
+	System            string    `json:"system,omitempty"`
+	Temperature       float64   `json:"temperature"`
+	TopK              int       `json:"top_k"`
+	TopP              float64   `json:"top_p"`
+	NumCtxPct         int       `json:"num_ctx"`
+	ThinkLevel        string    `json:"think_level,omitempty"`
+	WebTools          bool      `json:"web_tools"`
+	Artifacts         bool      `json:"artifacts"`
+	DeepResearch      bool      `json:"deep_research,omitempty"`
+	DeepResearchDepth string    `json:"deep_research_depth,omitempty"`
+	Skills            bool      `json:"skills"`
+	SelectedSkills    *[]string `json:"selected_skills"`
+	MCP               bool      `json:"mcp"`
+	MCPServers        []string  `json:"mcp_servers,omitempty"`
 	// RAGEnabled is the chat-side switch. RAGPaths stores only the safe .db
 	// filenames inside the configured RAG directory, so reopening a session can
 	// validate and reload the same bases without embedding database contents in

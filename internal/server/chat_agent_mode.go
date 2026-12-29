@@ -1986,69 +1986,6 @@ func toolUsageGuide(name string) string {
 			"- Description: Fetch main text content of a URL.\n" +
 			"- Required Arguments:\n" +
 			"  * 'url': string (http/https URL)"
-	case "research_plan":
-		return "\n\nCorrect usage of 'research_plan':\n" +
-			"- Required Arguments:\n" +
-			"  * 'steps': array of {id, title, kind ('research'|'experiment'|'verify'|'write'), status ('pending'|'in_progress'|'done'|'blocked'), notes}"
-	case "research_publish_article":
-		return "\n\nCorrect usage of 'research_publish_article':\n" +
-			"- Required Arguments:\n" +
-			"  * 'slug': string (URL-safe id)\n" +
-			"  * 'title': string\n" +
-			"  * 'markdown': string (use [N] citations only for recorded Source Ledger IDs)"
-	case "research_append_section":
-		return "\n\nCorrect usage of 'research_append_section':\n" +
-			"- Required Arguments:\n" +
-			"  * 'slug': string (existing article slug)\n" +
-			"  * 'heading': string (subsection heading)\n" +
-			"  * 'markdown': string (detailed prose, examples, and [N] citations)"
-	case "research_edit_section":
-		return "\n\nCorrect usage of 'research_edit_section':\n" +
-			"- Description: Replace one specific section of an existing article cleanly.\n" +
-			"- Required Arguments:\n" +
-			"  * 'slug': string (existing article slug)\n" +
-			"  * 'heading': string (heading title of the section to replace)\n" +
-			"  * 'markdown': string (updated body content for that section)"
-	case "research_delete_article":
-		return "\n\nCorrect usage of 'research_delete_article':\n" +
-			"- Description: Remove a duplicate or redundant article by slug after consolidating unique material (refuses to delete the last remaining article).\n" +
-			"- Required Arguments:\n" +
-			"  * 'slug': string (slug of redundant article)\n" +
-			"  * 'reason': string (short explanation)"
-	case "research_get_article":
-		return "\n\nCorrect usage of 'research_get_article':\n" +
-			"- Required Arguments:\n" +
-			"  * 'slug': string (existing article slug)"
-	case "research_read_source":
-		return "\n\nCorrect usage of 'research_read_source':\n" +
-			"- Description: Read or search the full saved text of a previously fetched Source Ledger entry.\n" +
-			"- Required Arguments:\n" +
-			"  * 'id': integer (Source Ledger ID)\n" +
-			"- Optional Arguments:\n" +
-			"  * 'query': string (keywords to search inside the saved source)\n" +
-			"  * 'offset': integer (rune offset, ignored when query is set)\n" +
-			"  * 'limit': integer (max runes to return, default 10000)"
-	case "research_save_concept":
-		return "\n\nCorrect usage of 'research_save_concept':\n" +
-			"- Description: Save or update a verified Concept Card in the in-research RAG after fetching primary sources.\n" +
-			"- Required Arguments:\n" +
-			"  * 'term': string (canonical term or concept name)\n" +
-			"  * 'definition': string (concise verified definition grounded in fetched sources)\n" +
-			"  * 'source_ids': integer[] (at least one FETCHED Source Ledger ID; snippet-only sources are rejected)\n" +
-			"- Optional Arguments:\n" +
-			"  * 'aliases': string[], 'category': string, 'facts': string[], 'distinctions': string[], 'corrected_prior': string, 'verified_by': string ('web_fetch' or 'exec' for code-only runs)"
-	case "research_lookup":
-		return "\n\nCorrect usage of 'research_lookup':\n" +
-			"- Description: Fast lookup across all verified Concept Cards and all fetched .research/sources/<id>.md texts.\n" +
-			"- Required Arguments:\n" +
-			"  * 'query': string (concept name, alias, technical identifier, or topic keywords)\n" +
-			"- Optional Arguments:\n" +
-			"  * 'scope': string ('all', 'concepts', or 'sources')\n" +
-			"  * 'limit': integer (1..12, default 6)"
-	case "finish_research":
-		return "\n\nCorrect usage of 'finish_research':\n" +
-			"- Required Arguments:\n" +
-			"  * 'summary': string (executive summary of verified findings)"
 	case comfyToolName:
 		return "\n\nCorrect usage of '" + comfyToolName + "':\n" +
 			"- Description: run a registered ComfyUI workflow and show the result in the chat.\n" +
@@ -2072,6 +2009,71 @@ type toolSentState struct {
 	command      string
 	code         string
 	artifactName string
+}
+
+// mergeStreamedToolCalls folds partial tool-call deltas from streamed model
+// chunks into one stable list indexed by tool slot.
+func mergeStreamedToolCalls(existing, incoming []ollama.ToolCall) []ollama.ToolCall {
+	if len(incoming) == 0 {
+		return existing
+	}
+	byIdx := make(map[int]ollama.ToolCall, len(existing)+len(incoming))
+	allZeroExisting := len(existing) > 1
+	if allZeroExisting {
+		for _, tc := range existing {
+			if tc.Function.Index != 0 {
+				allZeroExisting = false
+				break
+			}
+		}
+	}
+	for i, tc := range existing {
+		slot := tc.Function.Index
+		if allZeroExisting {
+			slot = i
+		}
+		cp := tc
+		cp.Function.Index = slot
+		cp.Function.Arguments = append(json.RawMessage(nil), tc.Function.Arguments...)
+		byIdx[slot] = cp
+	}
+	allZeroIncoming := len(incoming) > 1
+	if allZeroIncoming {
+		for _, tc := range incoming {
+			if tc.Function.Index != 0 {
+				allZeroIncoming = false
+				break
+			}
+		}
+	}
+	for i, tc := range incoming {
+		slot := tc.Function.Index
+		if allZeroIncoming {
+			slot = i
+		}
+		cp := tc
+		cp.Function.Index = slot
+		cp.Function.Arguments = append(json.RawMessage(nil), tc.Function.Arguments...)
+		if prev, ok := byIdx[slot]; ok {
+			if cp.Function.Name == "" {
+				cp.Function.Name = prev.Function.Name
+			}
+			if len(cp.Function.Arguments) == 0 && len(prev.Function.Arguments) > 0 {
+				cp.Function.Arguments = append(json.RawMessage(nil), prev.Function.Arguments...)
+			}
+		}
+		byIdx[slot] = cp
+	}
+	keys := make([]int, 0, len(byIdx))
+	for k := range byIdx {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	out := make([]ollama.ToolCall, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, byIdx[k])
+	}
+	return out
 }
 
 // artifactRelID returns the artifact folder's identifier relative to the

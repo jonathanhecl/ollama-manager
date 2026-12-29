@@ -1,5 +1,18 @@
 package server
 
+import "strings"
+
+func normalizeDeepResearchDepth(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "deep":
+		return "deep"
+	case "exhaustive":
+		return "exhaustive"
+	default:
+		return "standard"
+	}
+}
+
 // researchPresetSystemPrompt returns the additive system prompt used when Deep
 // Research is enabled. Deep Research is a preset of the regular agent loop
 // (web tools + workspace + artifacts), not a separate engine: it adds research

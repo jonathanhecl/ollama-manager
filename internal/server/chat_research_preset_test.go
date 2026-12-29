@@ -10,7 +10,9 @@ func TestResearchPresetSystemPrompt(t *testing.T) {
 	standard := researchPresetSystemPrompt("")
 	for _, want := range []string{
 		"DEEP RESEARCH PRESET",
-		"Quick factual questions",
+		"ALWAYS presents its findings in a live workspace artifact",
+		"call create_artifact",
+		"Never finish with a chat-only answer",
 		"Do NOT force a portal",
 		"Cite sources inline",
 		"EFFORT: Quick orientation",
@@ -19,6 +21,9 @@ func TestResearchPresetSystemPrompt(t *testing.T) {
 		if !strings.Contains(standard, want) {
 			t.Errorf("standard preset missing %q", want)
 		}
+	}
+	if strings.Contains(standard, "without creating files") {
+		t.Errorf("standard preset must not allow chat-only research answers")
 	}
 	deep := researchPresetSystemPrompt("deep")
 	if !strings.Contains(deep, "EFFORT: Thorough coverage") {

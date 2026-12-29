@@ -399,6 +399,13 @@ test("HTML & CSS configure mobile full-screen report view and star toggle button
   assert.ok(!styleSrc.includes("max-height: 48vh;"));
 });
 
+test("chat markdown links use the theme accent color", () => {
+  assert.ok(styleSrc.includes(".chat-md a,"));
+  assert.ok(styleSrc.includes(".chat-md a:visited"));
+  assert.match(styleSrc, /\.chat-md a,[^{}]*\{[^}]*color:\s*var\(--accent\)/);
+  assert.ok(styleSrc.includes(".chat-md a:hover"));
+});
+
 test("mobile artifact star toggles full-screen report vs chat+plan cleanly and respects auto-open guard", () => {
   function makeClassList() {
     const set = new Set();

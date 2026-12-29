@@ -1358,6 +1358,10 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 	if webOn {
 		sysPrompt += "\n\n" + webToolSystemInstruction
 	}
+	deepResearchOn := body.DeepResearch != nil && *body.DeepResearch
+	if deepResearchOn {
+		sysPrompt += "\n\n" + researchPresetSystemPrompt(body.DeepResearchDepth)
+	}
 	if customSystem != "" {
 		sysPrompt += "\n\nAdditional User System Instructions:\n" + customSystem
 	}
@@ -1383,7 +1387,17 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 	artifactPreviewActive := hasArtifactPreview(artifactDir)
 	workspaceEventSent := false
 
-	for round := 0; round < maxArtifactRounds; round++ {
+	maxRounds := maxArtifactRounds
+	if deepResearchOn {
+		switch normalizeDeepResearchDepth(body.DeepResearchDepth) {
+		case "exhaustive":
+			maxRounds = 60
+		case "deep":
+			maxRounds = 45
+		}
+	}
+
+	for round := 0; round < maxRounds; round++ {
 		if ctx.Err() != nil {
 			log.Printf("[artifact] context cancelled at round %d", round)
 			return
@@ -1895,7 +1909,7 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 			send("tool", done)
 		}
 	}
-	log.Printf("[artifact] reached max rounds (%d), stopping", maxArtifactRounds)
+	log.Printf("[artifact] reached max rounds (%d), stopping", maxRounds)
 	send("done", map[string]any{
 		"elapsed_ms":        time.Since(startedAt).Milliseconds(),
 		"completion_tokens": accComp,

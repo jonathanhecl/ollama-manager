@@ -508,11 +508,14 @@ func (s *Server) runSessionTurn(ctx context.Context, id string) {
 		body.Comfy != nil && *body.Comfy, body.Skills != nil && *body.Skills, s.mcpEnabled(body), body.RAGEnabled, body.browserToolsAllowed(), body.DeepResearch != nil && *body.DeepResearch)
 
 	switch {
-	case body.DeepResearch != nil && *body.DeepResearch && body.Artifacts != nil && *body.Artifacts && body.WebTools != nil && *body.WebTools && body.SessionID != "":
-		log.Printf("[chat-sessions] session=%q model=%q runner=deep_research", id, model)
-		s.runDeepResearchLoop(ctx, sink, body)
+	// Deep Research is a preset of the artifact agent loop (web + workspace +
+	// artifacts). It adds a research prompt, not a separate engine.
 	case body.Artifacts != nil && *body.Artifacts:
-		log.Printf("[chat-sessions] session=%q model=%q runner=artifact", id, model)
+		if body.DeepResearch != nil && *body.DeepResearch {
+			log.Printf("[chat-sessions] session=%q model=%q runner=artifact_research", id, model)
+		} else {
+			log.Printf("[chat-sessions] session=%q model=%q runner=artifact", id, model)
+		}
 		s.runArtifactAgentLoop(ctx, sink, body)
 	case (body.WebTools != nil && *body.WebTools) || (body.Comfy != nil && *body.Comfy) || s.ragAgentEnabled(ctx, body) || s.skillsEnabled(body) || s.mcpEnabled(body):
 		// ComfyUI alone still needs the tool-call loop, and the web loop is the

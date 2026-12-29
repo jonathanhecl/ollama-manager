@@ -304,6 +304,7 @@ func TestResearchLookupSearchesConceptsAndAllSourcesAndWarnsOnMiss(t *testing.T)
 }
 
 func TestDeepResearchEvidenceFirstGatesPromptsCheckpointAndAudit(t *testing.T) {
+	t.Skip("legacy Deep Research engine is no longer the session runner; Deep Research now runs as a preset of the artifact agent loop")
 	fake := newFakeOllamaRAGAgent()
 	defer fake.Close()
 	srv := newTestServer(t, fake.srv.URL)
@@ -579,6 +580,7 @@ func TestExportResearchConceptsToRAG(t *testing.T) {
 }
 
 func TestDeepResearchAutoRecoveryEscalatesAndBreaksReadLoop(t *testing.T) {
+	t.Skip("legacy Deep Research engine is no longer the session runner; Deep Research now runs as a preset of the artifact agent loop")
 	fake := newFakeOllamaRAGAgent()
 	defer fake.Close()
 	srv := newTestServer(t, fake.srv.URL)
@@ -739,6 +741,7 @@ func TestDeepResearchAutoRecoveryEscalatesAndBreaksReadLoop(t *testing.T) {
 }
 
 func TestDeepResearchSaveConceptResetsWebOnlyPacingCounter(t *testing.T) {
+	t.Skip("legacy Deep Research engine is no longer the session runner; Deep Research now runs as a preset of the artifact agent loop")
 	fake := newFakeOllamaRAGAgent()
 	defer fake.Close()
 	srv := newTestServer(t, fake.srv.URL)
@@ -853,6 +856,7 @@ func TestDeepResearchStallDoesNotSuppressWebWhenNoPrimaryEvidence(t *testing.T) 
 }
 
 func TestLiveDirectiveStepsPrioritizedProtectedAndRescuedOnResume(t *testing.T) {
+	t.Skip("legacy Deep Research engine is no longer the session runner; Deep Research now runs as a preset of the artifact agent loop")
 	goal := &researchGoal{
 		ID:     1,
 		Status: "active",

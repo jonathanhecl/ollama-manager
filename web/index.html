@@ -420,23 +420,23 @@
             <span class="switch-slider"></span>
           </label>
         </div>
-        <div id="chat-deep-research-wrap" class="field switch-field chat-deep-research-field" hidden data-i18n-attr="title" data-i18n="chat.deep_research_hint" title="Autonomous Investigator Mode: turns your prompt into a verified research &amp; experimentation goal and compiles a multi-article web portal with references. Requires Persistent Session + Agent Mode + Internet.">
+        <div id="chat-deep-research-wrap" class="field switch-field chat-deep-research-field" hidden data-i18n-attr="title" data-i18n="chat.deep_research_hint" title="Research preset for the agent loop: searches and cross-checks sources with inline citations, then answers in chat or builds the artifact that best fits the task. Requires Persistent Session + Agent Mode + Internet.">
           <div class="switch-label">
             <div class="switch-title-row">
               <span data-i18n="chat.deep_research">Deep Research</span>
             </div>
           </div>
           <label class="switch">
-            <input id="chat-deep-research" type="checkbox" autocomplete="off" data-i18n-attr="title" data-i18n="chat.deep_research_hint" title="Autonomous Investigator Mode: turns your prompt into a verified research &amp; experimentation goal and compiles a multi-article web portal with references. Requires Persistent Session + Agent Mode + Internet.">
+            <input id="chat-deep-research" type="checkbox" autocomplete="off" data-i18n-attr="title" data-i18n="chat.deep_research_hint" title="Research preset for the agent loop: searches and cross-checks sources with inline citations, then answers in chat or builds the artifact that best fits the task. Requires Persistent Session + Agent Mode + Internet.">
             <span class="switch-slider"></span>
           </label>
         </div>
-        <div id="chat-deep-research-depth-wrap" class="field chat-deep-research-depth-wrap" hidden data-i18n-attr="title" data-i18n="chat.deep_research_depth_hint" title="Controls how thorough the researcher and internal auditor must be before finishing.">
+        <div id="chat-deep-research-depth-wrap" class="field chat-deep-research-depth-wrap" hidden data-i18n-attr="title" data-i18n="chat.deep_research_depth_hint" title="Controls how thoroughly the researcher explores and cross-checks sources before answering.">
           <label class="field-label" for="chat-deep-research-depth" data-i18n="chat.deep_research_depth">Research Depth</label>
           <select id="chat-deep-research-depth" autocomplete="off">
-            <option value="standard" data-i18n="chat.deep_research_depth.standard">Standard (balanced · no round cap)</option>
-            <option value="deep" data-i18n="chat.deep_research_depth.deep">Deep (3+ articles &amp; sources · no round cap)</option>
-            <option value="exhaustive" data-i18n="chat.deep_research_depth.exhaustive">Exhaustive (5+ deep articles · 6+ proofs · no round cap)</option>
+            <option value="standard" data-i18n="chat.deep_research_depth.standard">Standard (quick orientation)</option>
+            <option value="deep" data-i18n="chat.deep_research_depth.deep">Deep (multiple cross-checked sources)</option>
+            <option value="exhaustive" data-i18n="chat.deep_research_depth.exhaustive">Exhaustive (broad, rigorous, edge cases)</option>
           </select>
         </div>
         <div id="chat-skills-wrap" class="field switch-field" hidden data-i18n-attr="title" data-i18n="chat.skills_hint" title="Give the model access to selected Agent Skills (read-only unless Agent Mode is enabled).">

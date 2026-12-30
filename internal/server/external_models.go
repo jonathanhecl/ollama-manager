@@ -740,14 +740,23 @@ func capabilityListContains(caps []string, want string) bool {
 }
 
 type externalListingModel struct {
-	ID               string         `json:"id"`
-	OwnedBy          string         `json:"owned_by"`
-	ModelType        string         `json:"model_type"`
-	MaxModelLen      int64          `json:"max_model_len"`
-	MaxContextLength int64          `json:"max_context_length"`
-	ContextLength    int64          `json:"context_length"`
-	Nctx             int64          `json:"n_ctx"`
-	Meta             map[string]any `json:"meta"`
+	ID                     string         `json:"id"`
+	OwnedBy                string         `json:"owned_by"`
+	ModelType              string         `json:"model_type"`
+	EngineType             string         `json:"engine_type"`
+	MaxContextWindow       int64          `json:"max_context_window"`
+	ModelContextLength     int64          `json:"model_context_length"`
+	ThinkingDefault        any            `json:"thinking_default"`
+	ReasoningLevels        any            `json:"reasoning_levels"`
+	ThinkingModes          any            `json:"thinking_modes"`
+	ReasoningEffortOptions []any          `json:"reasoning_effort_options"`
+	ReasoningEffortDefault any            `json:"reasoning_effort_default"`
+	IsHelper               any            `json:"is_helper"`
+	MaxModelLen            int64          `json:"max_model_len"`
+	MaxContextLength       int64          `json:"max_context_length"`
+	ContextLength          int64          `json:"context_length"`
+	Nctx                   int64          `json:"n_ctx"`
+	Meta                   map[string]any `json:"meta"`
 
 	// Capability metadata shapes used by OpenAI-compatible providers.
 	Vision                  any            `json:"vision"`
@@ -872,13 +881,13 @@ func int64FromAny(v any) int64 {
 }
 
 func listingContextLength(m externalListingModel) int64 {
-	for _, n := range []int64{m.MaxModelLen, m.MaxContextLength, m.ContextLength, m.Nctx} {
+	for _, n := range []int64{m.MaxModelLen, m.MaxContextLength, m.ContextLength, m.Nctx, m.MaxContextWindow, m.ModelContextLength} {
 		if n > 0 {
 			return n
 		}
 	}
 	if m.Meta != nil {
-		for _, key := range []string{"n_ctx", "context_length", "max_model_len", "max_context_length", "n_ctx_train"} {
+		for _, key := range []string{"n_ctx", "context_length", "max_model_len", "max_context_length", "n_ctx_train", "max_context_window", "model_context_length"} {
 			if n := int64FromAny(m.Meta[key]); n > 0 {
 				return n
 			}
@@ -929,6 +938,22 @@ func listingReasoningConfig(m externalListingModel) (efforts []string, def strin
 	} else if m.Meta != nil {
 		if s, ok := m.Meta["reasoning_default"].(string); ok {
 			def = strings.TrimSpace(s)
+		}
+	}
+	if len(efforts) == 0 {
+		efforts = anyStringList(m.ReasoningEffortOptions)
+		if len(efforts) == 0 && m.Meta != nil {
+			efforts = anyStringList(m.Meta["reasoning_effort_options"])
+		}
+	}
+	if strings.TrimSpace(def) == "" {
+		if s, ok := m.ReasoningEffortDefault.(string); ok {
+			def = strings.TrimSpace(s)
+		}
+		if strings.TrimSpace(def) == "" && m.Meta != nil {
+			if s, ok := m.Meta["reasoning_effort_default"].(string); ok {
+				def = strings.TrimSpace(s)
+			}
 		}
 	}
 	return efforts, def
@@ -1038,6 +1063,35 @@ func listingModelCapabilityFlags(m externalListingModel) (vision, thinking, tool
 		v := true
 		tools = &v
 	}
+	if vision == nil {
+		engineTypes := anyStringList(m.EngineType)
+		if m.Meta != nil {
+			engineTypes = append(engineTypes, anyStringList(m.Meta["engine_type"])...)
+		}
+		if hasVisionModelType(engineTypes) {
+			v := true
+			vision = &v
+		}
+	}
+	if thinking == nil {
+		levels := anyStringList(m.ReasoningLevels)
+		if len(levels) == 0 && m.Meta != nil {
+			levels = anyStringList(m.Meta["reasoning_levels"])
+		}
+		if len(levels) > 0 {
+			v := true
+			thinking = &v
+		}
+	}
+	if thinking == nil {
+		if v, ok := looseBool(m.ThinkingDefault); ok && v {
+			thinking = &v
+		} else if m.Meta != nil {
+			if v, ok := looseBool(m.Meta["thinking_default"]); ok && v {
+				thinking = &v
+			}
+		}
+	}
 	return vision, thinking, tools
 }
 
@@ -1076,17 +1130,30 @@ func externalCapabilitiesList(vision, thinking, tools bool) []string {
 // fetchExternalListingModels queries the OpenAI-compatible /models endpoint and
 // returns the advertised models.
 func fetchExternalListingModels(ctx context.Context, normalizedEndpoint, apiKey string, timeout time.Duration) ([]externalListingModel, error) {
-	modelsURL := externalModelsEndpoint(normalizedEndpoint)
+	models, err := fetchExternalListingURL(ctx, externalModelsEndpoint(normalizedEndpoint), apiKey, timeout)
+	if err != nil {
+		return nil, err
+	}
+	detailTimeout := timeout
+	if detailTimeout > 3*time.Second {
+		detailTimeout = 3 * time.Second
+	}
+	if extra, derr := fetchExternalModelDetails(ctx, normalizedEndpoint, apiKey, detailTimeout); derr == nil && len(extra) > 0 {
+		models = mergeExternalListingModels(models, extra)
+	}
+	return models, nil
+}
+
+func fetchExternalListingURL(ctx context.Context, url, apiKey string, timeout time.Duration) ([]externalListingModel, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
 	client := &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1112,6 +1179,10 @@ func fetchExternalListingModels(ctx context.Context, normalizedEndpoint, apiKey 
 		}
 		return nil, fmt.Errorf("error del servidor (código HTTP %d): %s", resp.StatusCode, msg)
 	}
+	var arr []externalListingModel
+	if err := json.Unmarshal(body, &arr); err == nil && arr != nil {
+		return arr, nil
+	}
 	var listing struct {
 		Data []externalListingModel `json:"data"`
 	}
@@ -1119,6 +1190,162 @@ func fetchExternalListingModels(ctx context.Context, normalizedEndpoint, apiKey 
 		return nil, fmt.Errorf("listado de modelos inválido: %w", err)
 	}
 	return listing.Data, nil
+}
+
+func externalModelsStatusEndpoint(normalizedEndpoint string) string {
+	return strings.TrimSuffix(normalizedEndpoint, "/chat/completions") + "/models/status"
+}
+
+func externalAdminModelsEndpoint(normalizedEndpoint string) string {
+	root := strings.TrimSuffix(normalizedEndpoint, "/chat/completions")
+	root = strings.TrimSuffix(root, "/v1")
+	return root + "/admin/api/models"
+}
+
+func fetchExternalModelDetails(ctx context.Context, normalizedEndpoint, apiKey string, timeout time.Duration) ([]externalListingModel, error) {
+	urls := []string{
+		externalModelsStatusEndpoint(normalizedEndpoint),
+		externalAdminModelsEndpoint(normalizedEndpoint),
+	}
+	var out []externalListingModel
+	var lastErr error
+	for _, url := range urls {
+		models, err := fetchExternalListingURL(ctx, url, apiKey, timeout)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		out = append(out, models...)
+	}
+	return out, lastErr
+}
+
+func mergeExternalListingModels(base, extra []externalListingModel) []externalListingModel {
+	index := map[string]int{}
+	for i, m := range base {
+		id := strings.TrimSpace(m.ID)
+		if id != "" {
+			index[id] = i
+		}
+	}
+	for _, ex := range extra {
+		id := strings.TrimSpace(ex.ID)
+		if id == "" {
+			continue
+		}
+		if i, ok := index[id]; ok {
+			mergeExternalListingModel(&base[i], ex)
+			continue
+		}
+		index[id] = len(base)
+		base = append(base, ex)
+	}
+	return base
+}
+
+func mergeExternalListingModel(dst *externalListingModel, src externalListingModel) {
+	if dst.OwnedBy == "" {
+		dst.OwnedBy = src.OwnedBy
+	}
+	if dst.ModelType == "" {
+		dst.ModelType = src.ModelType
+	}
+	if dst.EngineType == "" {
+		dst.EngineType = src.EngineType
+	}
+	if dst.MaxModelLen == 0 {
+		dst.MaxModelLen = src.MaxModelLen
+	}
+	if dst.MaxContextLength == 0 {
+		dst.MaxContextLength = src.MaxContextLength
+	}
+	if dst.ContextLength == 0 {
+		dst.ContextLength = src.ContextLength
+	}
+	if dst.Nctx == 0 {
+		dst.Nctx = src.Nctx
+	}
+	if dst.MaxContextWindow == 0 {
+		dst.MaxContextWindow = src.MaxContextWindow
+	}
+	if dst.ModelContextLength == 0 {
+		dst.ModelContextLength = src.ModelContextLength
+	}
+	if dst.ThinkingDefault == nil {
+		dst.ThinkingDefault = src.ThinkingDefault
+	}
+	if dst.ReasoningLevels == nil {
+		dst.ReasoningLevels = src.ReasoningLevels
+	}
+	if dst.ThinkingModes == nil {
+		dst.ThinkingModes = src.ThinkingModes
+	}
+	if len(dst.ReasoningEffortOptions) == 0 {
+		dst.ReasoningEffortOptions = src.ReasoningEffortOptions
+	}
+	if dst.ReasoningEffortDefault == nil {
+		dst.ReasoningEffortDefault = src.ReasoningEffortDefault
+	}
+	if dst.IsHelper == nil {
+		dst.IsHelper = src.IsHelper
+	}
+	if dst.Vision == nil {
+		dst.Vision = src.Vision
+	}
+	if dst.Reasoning == nil {
+		dst.Reasoning = src.Reasoning
+	}
+	if dst.Thinking == nil {
+		dst.Thinking = src.Thinking
+	}
+	if dst.SupportsReasoning == nil {
+		dst.SupportsReasoning = src.SupportsReasoning
+	}
+	if dst.SupportsThinking == nil {
+		dst.SupportsThinking = src.SupportsThinking
+	}
+	if len(dst.ReasoningEfforts) == 0 {
+		dst.ReasoningEfforts = src.ReasoningEfforts
+	}
+	if dst.ReasoningDefault == nil {
+		dst.ReasoningDefault = src.ReasoningDefault
+	}
+	if dst.Capabilities == nil {
+		dst.Capabilities = src.Capabilities
+	}
+	if dst.Modalities == nil {
+		dst.Modalities = src.Modalities
+	}
+	if dst.InputModalities == nil {
+		dst.InputModalities = src.InputModalities
+	}
+	if dst.Architecture == nil {
+		dst.Architecture = src.Architecture
+	}
+	if dst.Tools == nil {
+		dst.Tools = src.Tools
+	}
+	if dst.ToolCalls == nil {
+		dst.ToolCalls = src.ToolCalls
+	}
+	if dst.FunctionCalling == nil {
+		dst.FunctionCalling = src.FunctionCalling
+	}
+	if dst.SupportsTools == nil {
+		dst.SupportsTools = src.SupportsTools
+	}
+	if dst.SupportsFunctionCalling == nil {
+		dst.SupportsFunctionCalling = src.SupportsFunctionCalling
+	}
+	if dst.Meta == nil {
+		dst.Meta = src.Meta
+	} else if src.Meta != nil {
+		for k, v := range src.Meta {
+			if _, ok := dst.Meta[k]; !ok {
+				dst.Meta[k] = v
+			}
+		}
+	}
 }
 
 func externalListingInfoFromModel(m externalListingModel) externalListingInfo {
@@ -1157,10 +1384,10 @@ func fetchExternalListing(ctx context.Context, normalizedEndpoint, apiKey, model
 // infers anything from model names: only explicit provider metadata is used.
 func ListExternalModels(ctx context.Context, targetURL, apiKey string) ([]ExternalModelDiscovery, error) {
 	targetURL = strings.TrimSpace(targetURL)
-	apiKey = strings.TrimSpace(apiKey)
 	if targetURL == "" {
 		return nil, errors.New("URL de endpoint requerida")
 	}
+	apiKey = strings.TrimSpace(apiKey)
 	endpoint := normalizeOpenAIEndpoint(targetURL)
 	models, err := fetchExternalListingModels(ctx, endpoint, apiKey, 10*time.Second)
 	if err != nil {
@@ -1174,6 +1401,9 @@ func ListExternalModels(ctx context.Context, targetURL, apiKey string) ([]Extern
 			continue
 		}
 		seen[id] = true
+		if helper, ok := looseBool(m.IsHelper); ok && helper {
+			continue
+		}
 		info := externalListingInfoFromModel(m)
 		vision, thinking, tools := deriveExternalCapabilities(info)
 		out = append(out, ExternalModelDiscovery{
@@ -1181,7 +1411,7 @@ func ListExternalModels(ctx context.Context, targetURL, apiKey string) ([]Extern
 			Provider:         info.Provider,
 			MaxContext:       info.MaxContext,
 			Capabilities:     externalCapabilitiesList(vision, thinking, tools),
-			ReasoningEfforts: append([]string(nil), info.ReasoningEfforts...),
+			ReasoningEfforts: info.ReasoningEfforts,
 			ReasoningDefault: info.ReasoningDefault,
 		})
 	}

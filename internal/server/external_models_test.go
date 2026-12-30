@@ -81,12 +81,16 @@ func TestExternalModelsStore(t *testing.T) {
 func TestProbeExternalModel(t *testing.T) {
 	var gotMethod, gotPath string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotMethod, gotPath = r.Method, r.URL.Path
 		if r.Header.Get("Authorization") != "Bearer test-key" {
 			http.Error(w, `{"error":{"message":"unauthorized"}}`, http.StatusUnauthorized)
 			return
 		}
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		gotMethod, gotPath = r.Method, r.URL.Path
+		if r.Method != http.MethodGet {
 			http.Error(w, "unexpected request", http.StatusMethodNotAllowed)
 			return
 		}
@@ -1868,6 +1872,10 @@ func TestHandleDiscoverExternalModels(t *testing.T) {
 func TestProbeExternalModelDetectsVisionFromModelType(t *testing.T) {
 	gotPath := ""
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
 		gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":[
@@ -1912,5 +1920,63 @@ func TestProbeExternalModelDetectsVisionFromModelType(t *testing.T) {
 	}
 	if ures.ModelFound {
 		t.Error("missing model should report model_found=false")
+	}
+}
+
+func TestListExternalModelsEnrichesFromOMLXStatus(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[
+				{"id":"gemma4-26b-a4b","owned_by":"omlx","model_type":"vlm","max_model_len":262144}
+			]}`))
+		case "/v1/models/status":
+			_, _ = w.Write([]byte(`[
+				{"id":"gemma4-26b-a4b","engine_type":"vlm","model_type":"vlm","max_context_window":262144,"model_context_length":262144,"thinking_default":false,"reasoning_levels":["off","on"],"is_helper":false},
+				{"id":"helper-draft","engine_type":"llm","model_type":"llm","max_context_window":8192,"reasoning_levels":[],"is_helper":true}
+			]`))
+		case "/admin/api/models":
+			_, _ = w.Write([]byte(`[
+				{"id":"gemma4-26b-a4b","owned_by":"omlx","engine_type":"vlm","model_type":"vlm","reasoning_levels":["off","on"],"reasoning_effort_options":["low","medium","high"],"reasoning_effort_default":"low","is_helper":false}
+			]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	ctx := context.Background()
+	res, err := ProbeExternalModel(ctx, ts.URL, "test-key", "gemma4-26b-a4b")
+	if err != nil {
+		t.Fatalf("probe failed: %v", err)
+	}
+	if !res.ModelFound || !res.Vision || !res.Thinking || !res.Tools {
+		t.Fatalf("probe caps = %+v, want found/vision/thinking/tools", res)
+	}
+	if res.MaxContext != 262144 {
+		t.Fatalf("max_context = %d, want 262144", res.MaxContext)
+	}
+
+	list, err := ListExternalModels(ctx, ts.URL, "test-key")
+	if err != nil {
+		t.Fatalf("ListExternalModels failed: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("models = %+v, want only the non-helper model", list)
+	}
+	m := list[0]
+	if m.ID != "gemma4-26b-a4b" || !capabilityListContains(m.Capabilities, "vision") || !capabilityListContains(m.Capabilities, "thinking") {
+		t.Fatalf("discovery = %+v, want vision+thinking for vlm with reasoning levels", m)
+	}
+	if m.MaxContext != 262144 {
+		t.Fatalf("discovery context = %d, want 262144", m.MaxContext)
+	}
+	if !containsAnyFold(m.ReasoningEfforts, "low") || m.ReasoningDefault != "low" {
+		t.Fatalf("reasoning config = %v default %q, want efforts from admin listing", m.ReasoningEfforts, m.ReasoningDefault)
 	}
 }

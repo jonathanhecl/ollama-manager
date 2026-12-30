@@ -1,0 +1,5 @@
+id: multiturn
+name: Multi-turn
+description: User corrections, state updates and follow-up recall across turns
+required: true
+order: 10

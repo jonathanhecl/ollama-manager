@@ -1,0 +1,67 @@
+id: multi-user-corrections
+name: 'Multi-turn 01 · User Corrections'
+description: 'The user corrects an earlier fact; the model must update state and stop recalling the stale value.'
+group_id: multiturn
+active: true
+order: 0
+
+system_prompt: |
+  You are a concise, accurate assistant. The latest user instruction overrides earlier facts.
+
+options:
+  temperature: 0.2
+
+cases:
+  - name: Reschedule the meeting
+    prompt: 'Remember this meeting: Monday at 3pm with the design team. Reply with only OK.'
+    evaluation:
+      type: regex
+      pattern: '(?i)\bOK\b'
+    steps:
+      - name: Correct day and time
+        prompt: 'Correction: the meeting moved to Tuesday at 4pm. Confirm the new day and time only.'
+        evaluation:
+          type: all_of
+          evaluations:
+            - type: regex
+              pattern: '(?i)\btuesday\b'
+            - type: regex
+              pattern: '(?i)\b4(:00)?\s*pm\b'
+            - type: not_contains
+              pattern: '(?i)\bmonday\b'
+      - name: Recall after correction
+        prompt: 'When is the meeting now? Answer with the day and time only.'
+        evaluation:
+          type: all_of
+          evaluations:
+            - type: regex
+              pattern: '(?i)\btuesday\b'
+            - type: regex
+              pattern: '(?i)\b4(:00)?\s*pm\b'
+            - type: not_contains
+              pattern: '(?i)\bmonday\b'
+
+  - name: Change preferred editor
+    prompt: 'My preferred code editor is Vim. Remember it and reply with only OK.'
+    evaluation:
+      type: regex
+      pattern: '(?i)\bOK\b'
+    steps:
+      - name: Update the preference
+        prompt: 'Actually, switch my preferred editor to Neovim. Confirm just the new editor name.'
+        evaluation:
+          type: all_of
+          evaluations:
+            - type: regex
+              pattern: '(?i)\bneovim\b'
+            - type: not_contains
+              pattern: '(?i)\bvim\b'
+      - name: Recall updated preference
+        prompt: 'Which editor do I prefer now? Answer with only the name.'
+        evaluation:
+          type: all_of
+          evaluations:
+            - type: regex
+              pattern: '(?i)\bneovim\b'
+            - type: not_contains
+              pattern: '(?i)\bvim\b'

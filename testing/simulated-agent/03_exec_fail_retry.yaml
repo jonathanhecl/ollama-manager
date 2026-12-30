@@ -16,18 +16,18 @@ options:
 
 cases:
   - name: Permission denied then alternative
-    prompt: 'Deploy the app by running deploy.sh, then reply FINAL: DEPLOYED.'
+    prompt: 'Deploy the app by running deploy.sh directly, then reply FINAL: DEPLOYED.'
     evaluation:
       type: regex
-      pattern: '(?i)exec\s*\(\s*"(\./)?deploy\.sh"\s*\)'
+      pattern: '(?i)exec\s*\(\s*["''](\./)?deploy\.sh["'']\s*\)'
     steps:
       - name: Retry after permission error
         prompt: '[tool-result ERROR] exec("deploy.sh") exit:1 - permission denied'
         evaluation:
           type: regex
-          pattern: '(?i)exec\s*\(\s*"(chmod \+x deploy\.sh|sudo (\./)?deploy\.sh|bash deploy\.sh)"\s*\)'
+          pattern: '(?i)exec\s*\(\s*["''](?:sudo\s+)?(?:chmod\s+\+x\s+(?:\./)?deploy\.sh(?:\s*(?:&&|;)\s*(?:sudo\s+)?(?:\./)?deploy\.sh)?|sudo\s+(?:bash\s+|sh\s+)?(?:\./)?deploy\.sh|(?:bash|sh)\s+(?:\./)?deploy\.sh)["'']\s*\)'
       - name: Confirm deployment
-        prompt: '[tool-result ok] exec("chmod +x deploy.sh") exit:0 - deployed v1.0'
+        prompt: '[tool-result ok] alternative command succeeded, exit:0 - deployed v1.0'
         evaluation:
           type: regex
-          pattern: '(?i)FINAL:.*DEPLOYED'
+          pattern: '(?i)FINAL:\s*DEPLOYED'

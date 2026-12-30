@@ -19,16 +19,16 @@ cases:
     prompt: Show me what files are inside the "data" directory.
     evaluation:
       type: regex
-      pattern: '(?i)list_dir\s*\(\s*"data"\s*\)'
+      pattern: '(?i)list_dir\s*\(\s*["'']data["'']\s*\)'
 
   - name: Path and content from request
     prompt: 'Write "reminder: call Ana" into todo.txt'
     evaluation:
       type: regex
-      pattern: '(?i)write_file\s*\(\s*"todo\.txt".*call Ana'
+      pattern: '(?i)write_file\s*\(\s*["'']todo\.txt["''].*call Ana'
 
   - name: Command with flag from request
-    prompt: Run the full backup using backup.sh with the --full flag.
+    prompt: Run the full backup with ./backup.sh and the --full flag.
     evaluation:
       type: regex
-      pattern: '(?i)exec\s*\(.*backup\.sh.*--full'
+      pattern: '(?i)exec\s*\(\s*["''][^"'']*backup\.sh[^"'']*--full[^"'']*["'']\s*\)'

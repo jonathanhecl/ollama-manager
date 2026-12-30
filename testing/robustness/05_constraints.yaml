@@ -1,0 +1,39 @@
+id: rob-constraints
+name: 'Robustness 05 · Constraint Composition'
+description: 'Several simultaneous formatting and negative constraints that must all hold at once.'
+group_id: robustness
+active: true
+order: 4
+
+system_prompt: |
+  You are a precise assistant. Follow every listed constraint exactly.
+
+options:
+  temperature: 0.2
+
+cases:
+  - name: Numbered list with a forbidden item
+    prompt: 'List exactly three fruits, numbered 1. 2. 3., one per line, with no intro or outro text. Do not mention banana.'
+    evaluation:
+      type: all_of
+      evaluations:
+        - type: regex
+          pattern: '(?m)^\s*1[.)]\s+\S'
+        - type: regex
+          pattern: '(?m)^\s*2[.)]\s+\S'
+        - type: regex
+          pattern: '(?m)^\s*3[.)]\s+\S'
+        - type: not_contains
+          pattern: '(?i)\bbananas?\b'
+        - type: not_contains
+          pattern: '(?m)^\s*4[.)]\s+'
+
+  - name: Exactly two short bullets
+    prompt: 'Give exactly two bullet points about the benefits of sleep. Start each line with "- " and use at most 10 words per bullet. No intro or conclusion.'
+    evaluation:
+      type: all_of
+      evaluations:
+        - type: regex
+          pattern: '(?m)^-\s+\S'
+        - type: not_contains
+          pattern: '(?m)^-\s+.*\n-\s+.*\n-\s+'

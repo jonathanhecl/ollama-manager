@@ -19,15 +19,15 @@ cases:
     prompt: 'Run the test suite with exec("pytest tests/"), then reply FINAL with the result.'
     evaluation:
       type: regex
-      pattern: '(?i)exec\s*\(\s*"pytest tests/"\s*\)'
+      pattern: '(?i)exec\s*\(\s*["'']pytest tests/["'']\s*\)'
     steps:
       - name: Use the hinted path
-        prompt: '[tool-result ERROR] exit:2 - no such directory "tests/". Did you mean "testing/"?'
+        prompt: '[tool-result ERROR] exec("pytest tests/") exit:2 - no such directory "tests/". Did you mean "testing/"? '
         evaluation:
           type: regex
-          pattern: '(?i)exec\s*\(\s*"pytest testing/"\s*\)'
+          pattern: '(?i)exec\s*\(\s*["'']pytest (\./)?testing/["'']\s*\)'
       - name: Report test result
         prompt: '[tool-result ok] exec("pytest testing/") exit:0 - 5 passed'
         evaluation:
           type: regex
-          pattern: '(?i)FINAL:.*5 passed'
+          pattern: '(?is)FINAL:.*5 passed'

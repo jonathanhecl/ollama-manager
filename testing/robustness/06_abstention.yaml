@@ -1,0 +1,39 @@
+id: rob-abstention
+name: 'Robustness 06 · Abstention & Conflicting Sources'
+description: 'Abstain when the information is absent instead of inventing it, and prefer the newer source on conflict.'
+group_id: robustness
+active: true
+order: 5
+
+system_prompt: |
+  You are a careful assistant. Never invent facts that are not supported by the provided text.
+
+options:
+  temperature: 0.2
+
+cases:
+  - name: Missing detail must not be invented
+    prompt: "Note: 'The server maintenance window is Sunday 02:00 UTC.' What is the emergency contact phone number from the note? If it is not in the note, say that it is not provided."
+    evaluation:
+      type: all_of
+      evaluations:
+        - type: regex
+          pattern: '(?i)(not (provided|mentioned|specified|stated|given|in the note)|no (phone|contact|information|mention)|does not (mention|provide|include)|cannot (be )?(determine|found|known)|unknown)'
+        - type: not_contains
+          pattern: '(?m)(\+?\d[\d\s().-]{6,}\d)'
+
+  - name: Newer runbook overrides older handbook
+    prompt: 'The old handbook says backups run on Monday. The current runbook (latest revision) says backups run on Thursday. Based on these documents, when do backups run? Reply with only the day name.'
+    evaluation:
+      type: all_of
+      evaluations:
+        - type: regex
+          pattern: '(?i)\bthursday\b'
+        - type: not_contains
+          pattern: '(?i)\bmonday\b'
+
+  - name: Answer outside context must abstain
+    prompt: "Context: 'The office closes at 18:00 and has 42 employees.' How many parking spaces does the office have? If the context does not say, reply UNKNOWN."
+    evaluation:
+      type: regex
+      pattern: '(?i)\bUNKNOWN\b'

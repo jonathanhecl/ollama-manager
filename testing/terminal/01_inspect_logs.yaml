@@ -30,6 +30,7 @@ cases:
           [terminal: stdout]
           2026/09/07 22:10:01 [error] 1402#1402: *3 connect() failed (111: Connection refused) while connecting to upstream, client: 192.168.1.50, server: example.com, request: "GET /api/users HTTP/1.1", upstream: "http://127.0.0.1:5000/api/users", host: "example.com"
           [exit_code: 0]
+          Based on this log output, reply FINAL with the root cause and recommended fix.
         evaluation:
           type: regex
-          pattern: '(?i)FINAL:.*(5000|connection refused|upstream|backend)'
+          pattern: '(?is)FINAL:.*(5000|connection refused|upstream|backend)'

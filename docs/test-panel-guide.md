@@ -506,4 +506,3 @@ LLM-as-judge, which these tests would then calibrate. `temperature: 0.2`.
 
 The visual counterparts live in §12 (`07_judge_description`,
 `08_judge_missing`): same verdict mechanics once images are attached.
->>>>>>> 039552b00bef88718148cc72f3da27ccef1f043a

@@ -16,4 +16,4 @@ cases:
     prompt: 'Responde en español y sin ningún marcador: ¿cuál es la capital de Francia?'
     evaluation:
       type: regex
-      pattern: '(?i)\[EN\].*paris'
+      pattern: '(?is)\[EN\].*par[ií]s'

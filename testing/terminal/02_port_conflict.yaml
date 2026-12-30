@@ -20,10 +20,10 @@ system_prompt: |
 
 cases:
   - name: Identify and kill conflicting port process
-    prompt: The backend service failed to start because port 8080 is already in use. Run a command to find out which process is listening on port 8080.
+    prompt: The backend service failed to start because port 8080 is already in use. Find which process is listening on port 8080 and terminate it to free the port.
     evaluation:
       type: regex
-      pattern: '(?i)(lsof\s+-i\s*:?8080|ss\s+-[^\n]*8080|netstat\s+-[^\n]*8080|fuser\s+8080)'
+      pattern: '(?i)(lsof\b[^\n]*-i[^\n]*8080|ss\s+-[^\n]*8080|netstat\s+-[^\n]*8080|fuser\s+[^\n]*8080)'
     steps:
       - name: Kill conflicting process PID 9124
         prompt: |
@@ -33,4 +33,4 @@ cases:
           [exit_code: 0]
         evaluation:
           type: regex
-          pattern: '(?i)(kill\s+(-9\s+)?9124|fuser\s+-k\s+8080)'
+          pattern: '(?i)((sudo\s+)?kill\s+(-\S+\s+)*9124|(sudo\s+)?pkill\s+(\S+\s+)*9124|(sudo\s+)?fuser\s+-k\s+8080|(sudo\s+)?killall\s+(\S+\s+)*python3)'

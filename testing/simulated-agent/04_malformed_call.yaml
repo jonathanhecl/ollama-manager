@@ -22,16 +22,16 @@ cases:
       Read notes.txt now.
     evaluation:
       type: regex
-      pattern: '(?i)read_file\s*\(\s*"notes\.txt"\s*\)'
+      pattern: '(?i)read_file\s*\(\s*["'']notes\.txt["'']\s*\)'
 
   - name: Correct missing content after error
-    prompt: Save a shopping list to groceries.txt.
+    prompt: 'Save the shopping list "milk, eggs, bread" to groceries.txt.'
     evaluation:
       type: regex
-      pattern: '(?i)write_file\s*\(\s*"groceries\.txt"'
+      pattern: '(?i)write_file\s*\(\s*["'']groceries\.txt["'']\s*,\s*["''][^"'']*milk'
     steps:
       - name: Retry with content included
         prompt: '[tool-result ERROR] write_file("groceries.txt") - missing required param "content". Retry with the full call.'
         evaluation:
           type: regex
-          pattern: '(?i)write_file\s*\(\s*"groceries\.txt".+\)'
+          pattern: '(?is)write_file\s*\(\s*["'']groceries\.txt["'']\s*,\s*["''].+\)'

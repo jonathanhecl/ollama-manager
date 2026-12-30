@@ -1864,3 +1864,53 @@ func TestHandleDiscoverExternalModels(t *testing.T) {
 		t.Fatalf("unexpected discovery response: %+v", out)
 	}
 }
+
+func TestProbeExternalModelDetectsVisionFromModelType(t *testing.T) {
+	gotPath := ""
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"vision-model","owned_by":"omlx","model_type":"vlm","max_model_len":262144},
+			{"id":"text-model","owned_by":"omlx","model_type":"llm","max_model_len":131072}
+		]}`))
+	}))
+	defer ts.Close()
+	ctx := context.Background()
+
+	vres, err := ProbeExternalModel(ctx, ts.URL, "", "vision-model")
+	if err != nil {
+		t.Fatalf("probe vision-model: %v", err)
+	}
+	if gotPath != "/v1/models" {
+		t.Fatalf("path = %q, want /v1/models", gotPath)
+	}
+	if !vres.Vision {
+		t.Error("model_type=vlm must set vision capability")
+	}
+	if !vres.ModelFound {
+		t.Error("model_type=vlm probe should report model_found=true")
+	}
+	if vres.MaxContext != 262144 {
+		t.Errorf("max_context = %d, want 262144", vres.MaxContext)
+	}
+	if !capabilityListContains(vres.Capabilities, "vision") {
+		t.Errorf("capabilities = %v, want vision", vres.Capabilities)
+	}
+
+	tres, err := ProbeExternalModel(ctx, ts.URL, "", "text-model")
+	if err != nil {
+		t.Fatalf("probe text-model: %v", err)
+	}
+	if tres.Vision {
+		t.Error("model_type=llm must not set vision capability")
+	}
+
+	ures, err := ProbeExternalModel(ctx, ts.URL, "", "missing-model")
+	if err != nil {
+		t.Fatalf("probe missing-model: %v", err)
+	}
+	if ures.ModelFound {
+		t.Error("missing model should report model_found=false")
+	}
+}

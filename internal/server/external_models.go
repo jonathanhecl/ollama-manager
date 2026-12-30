@@ -742,6 +742,7 @@ func capabilityListContains(caps []string, want string) bool {
 type externalListingModel struct {
 	ID               string         `json:"id"`
 	OwnedBy          string         `json:"owned_by"`
+	ModelType        string         `json:"model_type"`
 	MaxModelLen      int64          `json:"max_model_len"`
 	MaxContextLength int64          `json:"max_context_length"`
 	ContextLength    int64          `json:"context_length"`
@@ -825,6 +826,23 @@ func hasVisionModality(values []string) bool {
 	for _, v := range values {
 		lv := strings.ToLower(v)
 		if strings.Contains(lv, "image") || strings.Contains(lv, "vision") || strings.Contains(lv, "multimodal") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasVisionModelType recognizes provider model_type labels that advertise a
+// vision-language model (VLM, image, vision, multimodal) without matching any
+// concrete model name.
+func hasVisionModelType(values []string) bool {
+	for _, v := range values {
+		lv := strings.ToLower(strings.TrimSpace(v))
+		if lv == "" {
+			continue
+		}
+		if strings.Contains(lv, "vlm") || strings.Contains(lv, "vision") ||
+			strings.Contains(lv, "image") || strings.Contains(lv, "multimodal") {
 			return true
 		}
 	}
@@ -934,6 +952,16 @@ func listingModelCapabilityFlags(m externalListingModel) (vision, thinking, tool
 	}
 	if vision == nil && m.Meta != nil {
 		if v, ok := looseBool(m.Meta["vision"]); ok {
+			vision = &v
+		}
+	}
+	if vision == nil {
+		modelTypes := anyStringList(m.ModelType)
+		if len(modelTypes) == 0 && m.Meta != nil {
+			modelTypes = anyStringList(m.Meta["model_type"])
+		}
+		if hasVisionModelType(modelTypes) {
+			v := true
 			vision = &v
 		}
 	}

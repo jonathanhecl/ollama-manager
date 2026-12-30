@@ -4133,6 +4133,18 @@ function renderSingleChatMessageHTML(m, i, lastUserMsgIdx) {
 </svg></button>`
     : "";
   const isLast = i === chatMessages.length - 1;
+  const canContinueTools = m.role === "assistant" && isLast && !m.streaming && !m._awaitingServerTurn && m.toolLimit;
+  const continueBlock = canContinueTools
+    ? (() => {
+      const used = Number(m.toolLimit.roundsUsed) || 0;
+      const next = Number(m.toolLimit.nextRounds) || Number(m.toolLimit.baseRounds) || 0;
+      const total = used + next;
+      return `<div class="chat-continue-hint">
+        <p class="chat-continue-hint-text">${escapeHtml(t("chat.tool_limit_hint", { used, next, total }))}</p>
+        <button type="button" class="chat-continue-btn" data-msg-id="${escapeHtml(m.id)}"${isStreamingAny ? " disabled" : ""}>${escapeHtml(t("chat.tool_limit_continue", { next }))}</button>
+      </div>`;
+    })()
+    : "";
   // A speech-only reply has no text to regenerate, but its audio can be
   // generated again with another voice, so the button stays available.
   const canRegen = m.role === "assistant" && isLast && !m.streaming && !m._awaitingServerTurn;
@@ -4187,6 +4199,7 @@ function renderSingleChatMessageHTML(m, i, lastUserMsgIdx) {
       ${contentBlock}
       ${errorBannerBlock}
       ${stopFixBlock}
+      ${continueBlock}
       ${files ? `<div class="chat-file-list">${files}</div>` : ""}
       ${speechBlock}
       ${artifactBadge}
@@ -6283,6 +6296,21 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
     assistantMsg.tokens = Number(data.total_tokens) || (assistantMsg.promptTokens + assistantMsg.completionTokens);
     assistantMsg.evalDurationNs = Number(data.eval_duration_ns) || 0;
     assistantMsg.doneReason = data?.done_reason || assistantMsg.doneReason || "stop";
+    if (ctx && typeof ctx.raw === "string") {
+      assistantMsg.raw = ctx.raw;
+    }
+    if (doneReason === "tool_limit" && data?.tool_limit) {
+      const tl = data.tool_limit;
+      assistantMsg.toolLimit = {
+        roundsUsed: Number(tl.rounds_used) || 0,
+        baseRounds: Number(tl.base_rounds) || 0,
+        nextRounds: Number(tl.next_rounds) || Number(tl.base_rounds) || 0,
+        continueCount: Number(tl.continue_count) || 0,
+        token: tl.token || "",
+      };
+    } else {
+      assistantMsg.toolLimit = null;
+    }
     const mdl = modelByName(assistantMsg.model || ctx.modelName);
     assistantMsg.contextMax = Number(mdl?.context_length) || 0;
     const evNs = assistantMsg.evalDurationNs;
@@ -6303,7 +6331,7 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
     flushChatRender();
     // The answer is final now, so this is the moment to voice it: the Speech
     // switch reads the reply, never the prompt, and never the thinking.
-    if (typeof attachSpeechToAssistantReply === "function") {
+    if (!assistantMsg.toolLimit && typeof attachSpeechToAssistantReply === "function") {
       attachSpeechToAssistantReply(assistantMsg);
     }
     refreshModels().catch(() => {});
@@ -6547,7 +6575,7 @@ async function runChatRequest(assistantMsg) {
     updateStreamBar();
     flushChatRender();
     void refreshModelArtifactCount();
-    if (chatPendingQueue.length > 0) {
+    if (!assistantMsg.toolLimit && chatPendingQueue.length > 0) {
       const next = chatPendingQueue.shift();
       renderChatQueue();
       setTimeout(() => { runOneChatTurn(next.text, next.attachments); }, 0);
@@ -6557,6 +6585,131 @@ async function runChatRequest(assistantMsg) {
   }
 }
 
+function prepareAssistantMessageForContinue(msg) {
+  if (!msg.timeline || msg.timeline.length === 0) {
+    const tl = [];
+    if (msg.thinkContent && String(msg.thinkContent).trim()) {
+      tl.push({ type: "think", think: msg.thinkContent, segId: nanoid() });
+    }
+    if (Array.isArray(msg.toolLog)) {
+      for (const entry of msg.toolLog) {
+        tl.push({ type: "tool", entry });
+      }
+    }
+    if (msg.content && String(msg.content).trim()) {
+      tl.push({ type: "md", content: msg.content });
+    }
+    msg.timeline = tl;
+  }
+  const raw = msg.raw || "";
+  msg.streaming = true;
+  msg.toolLimit = null;
+  msg.doneReason = "";
+  msg.hasDebug = false;
+  msg.isError = false;
+  msg.error = "";
+  msg.stopped = false;
+  msg.segmentFlushIndex = raw.length;
+  msg._accRaw = raw;
+  msg.thinkBlockStarted = /<\s*(?:think|thinking)\b/i.test(raw);
+  msg.thinkBlockClosed = true;
+  msg._lastSegInThink = false;
+  msg.streamStartedAt = Date.now() - (Number(msg.elapsedMs) || 0);
+  return {
+    raw,
+    turnStartedAt: msg.streamStartedAt,
+    modelName: msg.model || ($("chat-model")?.value || ""),
+  };
+}
+
+async function continueQuickChatTurn(assistantMsg) {
+  const prevToolLimit = assistantMsg.toolLimit;
+  const token = prevToolLimit?.token || "";
+  if (!token) {
+    toast(t("toast.error", { msg: "missing continuation token" }), "error");
+    return;
+  }
+  const streamCtx = prepareAssistantMessageForContinue(assistantMsg);
+  chatAbortController = new AbortController();
+  chatStreamLock = true;
+  activeStreamMessage = assistantMsg;
+  updateStreamBar();
+  updateChatSendEnabled();
+  startStreamTicker(assistantMsg, streamCtx.turnStartedAt);
+  renderChatMessages();
+  scrollChatToBottom(true);
+
+  try {
+    const res = await fetch("/api/chat/continue", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+      signal: chatAbortController.signal,
+    });
+    if (!res.ok) {
+      let msg = res.statusText;
+      try {
+        const j = await res.json();
+        if (j.error) msg = j.error;
+      } catch { }
+      throw new Error(msg || "continue failed");
+    }
+    await readSSEStream(res, async (event, data) => {
+      await applyChatStreamEvent(assistantMsg, event, data, streamCtx);
+    });
+    assistantMsg.streaming = false;
+    if (assistantMsg.thinkStartedAt && assistantMsg.thinkMs === 0) {
+      assistantMsg.thinkMs = Date.now() - assistantMsg.thinkStartedAt;
+    }
+    assistantMsg.elapsedMs = assistantMsg.elapsedMs || (Date.now() - streamCtx.turnStartedAt);
+  } catch (e) {
+    assistantMsg.streaming = false;
+    assistantMsg.inThink = false;
+    if (isAbortError(e)) {
+      assistantMsg.stopped = true;
+      assistantMsg.doneReason = "aborted";
+    } else {
+      const errMsg = e.message || "failed";
+      assistantMsg.isError = true;
+      assistantMsg.error = errMsg;
+      toast(t("toast.error", { msg: errMsg }), "error");
+    }
+  } finally {
+    chatAbortController = null;
+    stopThinkTicker();
+    stopStreamTicker();
+    chatStreamLock = false;
+    activeStreamMessage = null;
+    updateStreamBar();
+    updateChatSendEnabled();
+    flushChatRender();
+    void refreshModelArtifactCount();
+    if (!assistantMsg.toolLimit && chatPendingQueue.length > 0) {
+      const next = chatPendingQueue.shift();
+      renderChatQueue();
+      setTimeout(() => { runOneChatTurn(next.text, next.attachments); }, 0);
+    } else {
+      renderChatQueue();
+    }
+  }
+}
+
+async function continueToolLimitedMessage(msgId) {
+  if (chatStreamLock) {
+    toast(t("chat.regenerate_busy"), "error");
+    return;
+  }
+  if (!chatMessages.length) return;
+  const last = chatMessages[chatMessages.length - 1];
+  if (!last || last.id !== msgId || last.role !== "assistant" || last.streaming || !last.toolLimit) return;
+  if (typeof chatSessionId !== "undefined" && chatSessionId && typeof continueChatSessionTurn === "function") {
+    await continueChatSessionTurn(last);
+    return;
+  }
+  await continueQuickChatTurn(last);
+}
+
 async function runOneChatTurn(text, attachments) {
   // Inside a persistent session the turn belongs to the server, so the browser
   // only posts the message and follows the event feed. Closing the tab then no
@@ -6564,6 +6717,10 @@ async function runOneChatTurn(text, attachments) {
   if (chatSessionId) {
     await sendChatSessionMessage(text, attachments);
     return;
+  }
+  const prevLast = chatMessages.length ? chatMessages[chatMessages.length - 1] : null;
+  if (prevLast && prevLast.role === "assistant" && prevLast.toolLimit) {
+    prevLast.toolLimit = null;
   }
   chatStreamLock = true;
   chatEditingMessageId = "";

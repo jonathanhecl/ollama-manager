@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -174,6 +175,7 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 	send := sink.Send
 
 	startedAt := time.Now()
+	cont := body.Continuation
 	comfyOn := s.comfyToolEnabled(body)
 	ragOn := s.ragAgentEnabled(ctx, body)
 	skills := s.selectedSkillsForChat(body)
@@ -196,66 +198,98 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 		}
 	}
 
-	msgs := make([]ollama.ChatMessage, len(body.Messages))
-	copy(msgs, body.Messages)
+	var msgs []ollama.ChatMessage
+	var priorComp int
+	var priorEvalNS int64
+	var priorElapsedMs int64
+	var baseRounds int
+	var grantRounds int
+	var priorRoundsUsed int
+	var continueCount int
 
-	appendSystemSection := func(section string) {
-		if strings.TrimSpace(section) == "" {
-			return
+	if cont != nil {
+		msgs = append([]ollama.ChatMessage(nil), cont.Messages...)
+		priorComp = cont.AccComp
+		priorEvalNS = cont.AccEvalNS
+		priorElapsedMs = cont.AccElapsedMs
+		baseRounds = cont.BaseRounds
+		if baseRounds <= 0 {
+			baseRounds = webLoopBaseRounds(body)
 		}
-		sysIdx := -1
-		for i, m := range msgs {
-			if m.Role == "system" {
-				sysIdx = i
-				break
+		grantRounds = cont.NextRounds
+		if grantRounds <= 0 {
+			grantRounds = baseRounds
+		}
+		priorRoundsUsed = cont.RoundsUsed
+		continueCount = cont.ContinueCount + 1
+	} else {
+		msgs = make([]ollama.ChatMessage, len(body.Messages))
+		copy(msgs, body.Messages)
+
+		appendSystemSection := func(section string) {
+			if strings.TrimSpace(section) == "" {
+				return
+			}
+			sysIdx := -1
+			for i, m := range msgs {
+				if m.Role == "system" {
+					sysIdx = i
+					break
+				}
+			}
+			if sysIdx >= 0 {
+				msgs[sysIdx].Content = strings.TrimSpace(msgs[sysIdx].Content + "\n\n" + section)
+			} else {
+				msgs = append([]ollama.ChatMessage{{
+					Role:    "system",
+					Content: section,
+				}}, msgs...)
 			}
 		}
-		if sysIdx >= 0 {
-			msgs[sysIdx].Content = strings.TrimSpace(msgs[sysIdx].Content + "\n\n" + section)
-		} else {
-			msgs = append([]ollama.ChatMessage{{
-				Role:    "system",
-				Content: section,
-			}}, msgs...)
+
+		if webOn {
+			appendSystemSection(webToolSystemInstruction)
 		}
-	}
 
-	if webOn {
-		appendSystemSection(webToolSystemInstruction)
-	}
-
-	if ragOn {
-		appendSystemSection(ragAgentSystemInstruction)
-	}
-
-	if skillsOn {
-		appendSystemSection(skillsSystemPromptSection(skills, false, webOn))
-	}
-
-	if mcpTurn != nil {
-		appendSystemSection(mcpTurn.SystemPrompt())
-	}
-
-	// A vision model is what makes image iteration work: without it the run
-	// produces a picture the model cannot see, so it has to be told so up front.
-	if comfyOn {
-		if hasVisionModel(ctx, s, body.Model) {
-			msgs = append([]ollama.ChatMessage{{
-				Role:    "system",
-				Content: comfySystemPromptSection(s.comfyWorkflows.ListEnabled(), true, body.ComfyWorkflow),
-			}}, msgs...)
-		} else {
-			msgs = append([]ollama.ChatMessage{{
-				Role:    "system",
-				Content: comfySystemPromptSection(s.comfyWorkflows.ListEnabled(), false, body.ComfyWorkflow),
-			}}, msgs...)
+		if ragOn {
+			appendSystemSection(ragAgentSystemInstruction)
 		}
+
+		if skillsOn {
+			appendSystemSection(skillsSystemPromptSection(skills, false, webOn))
+		}
+
+		if mcpTurn != nil {
+			appendSystemSection(mcpTurn.SystemPrompt())
+		}
+
+		// A vision model is what makes image iteration work: without it the run
+		// produces a picture the model cannot see, so it has to be told so up front.
+		if comfyOn {
+			if hasVisionModel(ctx, s, body.Model) {
+				msgs = append([]ollama.ChatMessage{{
+					Role:    "system",
+					Content: comfySystemPromptSection(s.comfyWorkflows.ListEnabled(), true, body.ComfyWorkflow),
+				}}, msgs...)
+			} else {
+				msgs = append([]ollama.ChatMessage{{
+					Role:    "system",
+					Content: comfySystemPromptSection(s.comfyWorkflows.ListEnabled(), false, body.ComfyWorkflow),
+				}}, msgs...)
+			}
+		}
+
+		baseRounds = webLoopBaseRounds(body)
+		grantRounds = baseRounds
 	}
 
-	accComp := 0
-	var accEvalNS int64
+	runComp := 0
+	var runEvalNS int64
+	var lastPromptEvalCount int
+	var lastPromptEvalDuration int64
+	var lastTotalDuration int64
 
-	for round := 0; round < maxWebAgentRounds; round++ {
+	for round := 0; round < grantRounds; round++ {
 		if ctx.Err() != nil {
 			return
 		}
@@ -321,32 +355,38 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 			assistant.ToolCalls = last.Message.ToolCalls
 		}
 		msgs = append(msgs, assistant)
-		accComp += last.EvalCount
-		accEvalNS += last.EvalDuration
+		runComp += last.EvalCount
+		runEvalNS += last.EvalDuration
+		lastPromptEvalCount = last.PromptEvalCount
+		lastPromptEvalDuration = last.PromptEvalDuration
+		lastTotalDuration = last.TotalDuration
 
 		if looped || len(assistant.ToolCalls) == 0 {
 			// A final round with no output is not a working run. Its reported
 			// eval tokens (often thousands with a near-zero duration) are not a
 			// real measurement, so neither they nor the call reach the stats.
 			if strings.TrimSpace(assistant.Content) == "" && strings.TrimSpace(assistant.Thinking) == "" {
-				accComp -= last.EvalCount
-				accEvalNS -= last.EvalDuration
-				if accComp < 0 {
-					accComp = 0
+				runComp -= last.EvalCount
+				runEvalNS -= last.EvalDuration
+				if runComp < 0 {
+					runComp = 0
 				}
-				if accEvalNS < 0 {
-					accEvalNS = 0
+				if runEvalNS < 0 {
+					runEvalNS = 0
 				}
 			} else {
-				s.recordModelUsage(body.Model, accComp, accEvalNS, last.PromptEvalCount, time.Now())
+				s.recordModelUsage(body.Model, runComp, runEvalNS, last.PromptEvalCount, time.Now())
 			}
+			totalComp := priorComp + runComp
+			totalEvalNS := priorEvalNS + runEvalNS
+			totalElapsedMs := priorElapsedMs + time.Since(startedAt).Milliseconds()
 			send("done", map[string]any{
-				"elapsed_ms":         time.Since(startedAt).Milliseconds(),
+				"elapsed_ms":         totalElapsedMs,
 				"prompt_tokens":      last.PromptEvalCount,
-				"completion_tokens":  accComp,
-				"total_tokens":       last.PromptEvalCount + accComp,
+				"completion_tokens":  totalComp,
+				"total_tokens":       last.PromptEvalCount + totalComp,
 				"prompt_duration_ns": last.PromptEvalDuration,
-				"eval_duration_ns":   accEvalNS,
+				"eval_duration_ns":   totalEvalNS,
 				"total_duration_ns":  last.TotalDuration,
 				"done_reason":        last.DoneReason,
 			})
@@ -456,5 +496,49 @@ func (s *Server) runWebToolAgentLoop(ctx context.Context, sink chatSink, body ch
 			send("tool", done)
 		}
 	}
-	send("error", map[string]any{"error": "web tools: too many tool rounds, try a narrower question"})
+	if ctx.Err() != nil {
+		return
+	}
+	roundsUsed := priorRoundsUsed + grantRounds
+	totalComp := priorComp + runComp
+	totalEvalNS := priorEvalNS + runEvalNS
+	totalElapsedMs := priorElapsedMs + time.Since(startedAt).Milliseconds()
+	if runComp > 0 {
+		s.recordModelUsage(body.Model, runComp, runEvalNS, lastPromptEvalCount, time.Now())
+	}
+	nextCont := &ToolContinuation{
+		Runner:        "web",
+		BaseRounds:    baseRounds,
+		RoundsUsed:    roundsUsed,
+		NextRounds:    baseRounds,
+		ContinueCount: continueCount,
+		Messages:      msgs,
+		AccComp:       totalComp,
+		AccEvalNS:     totalEvalNS,
+		AccElapsedMs:  totalElapsedMs,
+	}
+	token := ""
+	if body.SessionID != "" && s.chatSessions != nil {
+		s.chatSessions.SetPendingContinuation(body.SessionID, nextCont)
+	} else {
+		token = s.saveQuickToolContinuation(body, nextCont)
+	}
+	log.Printf("[web-tools] reached max rounds (%d, grant=%d, continue=%d), pausing for continuation", roundsUsed, grantRounds, continueCount)
+	send("done", map[string]any{
+		"elapsed_ms":         totalElapsedMs,
+		"prompt_tokens":      lastPromptEvalCount,
+		"completion_tokens":  totalComp,
+		"total_tokens":       lastPromptEvalCount + totalComp,
+		"prompt_duration_ns": lastPromptEvalDuration,
+		"eval_duration_ns":   totalEvalNS,
+		"total_duration_ns":  lastTotalDuration,
+		"done_reason":        toolLimitDoneReason,
+		"tool_limit": map[string]any{
+			"rounds_used":    nextCont.RoundsUsed,
+			"base_rounds":    nextCont.BaseRounds,
+			"next_rounds":    nextCont.NextRounds,
+			"continue_count": nextCont.ContinueCount,
+			"token":          token,
+		},
+	})
 }

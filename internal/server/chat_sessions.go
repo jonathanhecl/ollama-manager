@@ -150,6 +150,9 @@ type SessionMessage struct {
 	// ResearchProgress stores the latest Deep Research phase/checklist snapshot
 	// so reopening a session mid-run or after completion restores the progress card.
 	ResearchProgress *ResearchProgress `json:"research_progress,omitempty"`
+	// ToolLimit is set when the assistant paused at its tool-round budget and
+	// awaits a user click on Continue.
+	ToolLimit *SessionToolLimit `json:"tool_limit,omitempty"`
 }
 
 // ResearchProgressStep mirrors one step of a Deep Research goal checklist.
@@ -280,6 +283,9 @@ type ChatSession struct {
 	// DroppedMessages counts transcript entries removed by the size cap, so the
 	// UI can be honest about a session that no longer shows its whole history.
 	DroppedMessages int `json:"dropped_messages,omitempty"`
+	// PendingContinuation holds the paused tool loop state when a run hits its
+	// tool-round cap and awaits the user clicking Continue.
+	PendingContinuation *ToolContinuation `json:"pending_continuation,omitempty"`
 	// ResetPending marks a session whose reset has cleared the transcript while
 	// a turn was still in flight. When that turn settles, finishSession (or
 	// failSession) finalizes the reset instead of flagging an unread badge for a
@@ -296,7 +302,10 @@ type SessionSummary struct {
 	Model       string `json:"model"`
 	Status      string `json:"status"`
 	Unseen      bool   `json:"unseen,omitempty"`
-	Error       string `json:"error,omitempty"`
+	// AwaitingContinue reports that the session paused cleanly at its tool-round
+	// limit and is waiting for the user to click Continue.
+	AwaitingContinue bool   `json:"awaiting_continue,omitempty"`
+	Error            string `json:"error,omitempty"`
 	Messages    int    `json:"messages"`
 	// Queued is how many user turns are waiting for the running turn to finish.
 	Queued     int       `json:"queued,omitempty"`
@@ -490,18 +499,19 @@ func (st *chatSessionStore) List() []SessionSummary {
 
 func summaryOf(sess *ChatSession) SessionSummary {
 	return SessionSummary{
-		ID:          sess.ID,
-		Title:       sess.Title,
-		CustomTitle: sess.CustomTitle,
-		Model:       sess.Model,
-		Status:      sess.Status,
-		Unseen:      sess.Unseen,
-		Error:       sess.Error,
-		Messages:    len(sess.Messages),
-		Queued:      len(sess.Queue),
-		CreatedAt:   sess.CreatedAt,
-		UpdatedAt:   sess.UpdatedAt,
-		LastActive:  sess.LastActive,
+		ID:               sess.ID,
+		Title:            sess.Title,
+		CustomTitle:      sess.CustomTitle,
+		Model:            sess.Model,
+		Status:           sess.Status,
+		Unseen:           sess.Unseen,
+		AwaitingContinue: sess.PendingContinuation != nil && sess.Status == chatSessionIdle,
+		Error:            sess.Error,
+		Messages:         len(sess.Messages),
+		Queued:           len(sess.Queue),
+		CreatedAt:        sess.CreatedAt,
+		UpdatedAt:        sess.UpdatedAt,
+		LastActive:       sess.LastActive,
 
 		DroppedMessages: sess.DroppedMessages,
 	}
@@ -719,6 +729,7 @@ func (st *chatSessionStore) Cancel(id string) bool {
 	if wasQueued && sess != nil {
 		// Nothing to cancel directly: no turn will settle the session for us.
 		st.mu.Lock()
+		clearPendingContinuationLocked(sess)
 		if msg := pendingMessageLocked(sess); msg != nil {
 			msg.Pending = false
 			if msg.DoneReason == "" {
@@ -739,7 +750,72 @@ func (st *chatSessionStore) Cancel(id string) bool {
 		st.broadcast(ChatSessionEvent{Kind: chatSessionEventStream, ID: id, Event: "cancelled"})
 		return true
 	}
+	if !running && sess != nil {
+		st.mu.Lock()
+		if sess.PendingContinuation != nil {
+			clearPendingContinuationLocked(sess)
+			st.touchLocked(sess)
+			st.flushLocked(sess)
+			sum := summaryOf(sess)
+			st.mu.Unlock()
+			st.broadcast(ChatSessionEvent{Kind: chatSessionUpdate, Session: &sum})
+			return true
+		}
+		st.mu.Unlock()
+	}
 	return running
+}
+
+// clearPendingContinuationLocked removes any paused tool continuation and its
+// UI metadata on the last assistant message. Callers must hold st.mu.
+func clearPendingContinuationLocked(sess *ChatSession) {
+	sess.PendingContinuation = nil
+	if len(sess.Messages) > 0 {
+		last := &sess.Messages[len(sess.Messages)-1]
+		if last.Role == "assistant" {
+			last.ToolLimit = nil
+		}
+	}
+}
+
+// SetPendingContinuation stores the paused tool-loop state for a session.
+func (st *chatSessionStore) SetPendingContinuation(id string, cont *ToolContinuation) {
+	st.mu.Lock()
+	sess := st.sessions[id]
+	if sess == nil {
+		st.mu.Unlock()
+		return
+	}
+	sess.PendingContinuation = cont
+	st.touchLocked(sess)
+	st.flushLocked(sess)
+	st.mu.Unlock()
+}
+
+// HasPendingContinuation reports whether a session has a paused tool loop
+// waiting for Continue.
+func (st *chatSessionStore) HasPendingContinuation(id string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	sess := st.sessions[id]
+	return sess != nil && sess.PendingContinuation != nil
+}
+
+// ClearPendingContinuation drops any paused tool continuation (for example when
+// the user sends a new message instead of continuing).
+func (st *chatSessionStore) ClearPendingContinuation(id string) {
+	st.mu.Lock()
+	sess := st.sessions[id]
+	if sess == nil || (sess.PendingContinuation == nil && (len(sess.Messages) == 0 || sess.Messages[len(sess.Messages)-1].ToolLimit == nil)) {
+		st.mu.Unlock()
+		return
+	}
+	clearPendingContinuationLocked(sess)
+	st.touchLocked(sess)
+	st.flushLocked(sess)
+	sum := summaryOf(sess)
+	st.mu.Unlock()
+	st.broadcast(ChatSessionEvent{Kind: chatSessionUpdate, Session: &sum})
 }
 
 // clearSessionLocked drops a session's transcript, queue and replay log in
@@ -751,6 +827,7 @@ func clearSessionLocked(sess *ChatSession) {
 	sess.Events = nil
 	sess.Seq = 0
 	sess.DroppedMessages = 0
+	sess.PendingContinuation = nil
 	sess.Error = ""
 	sess.Cancelled = false
 	sess.Unseen = false

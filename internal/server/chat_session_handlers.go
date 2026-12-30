@@ -480,9 +480,10 @@ func (s *Server) sessionDetail(sess *ChatSession) map[string]any {
 		"settings":     sess.Settings,
 		// Hydrated on the way out: the stored transcript keeps attachment bytes on
 		// disk, but the browser has to be able to render them again.
-		"messages":       s.chatSessions.hydrateMessages(sess.Messages),
-		"queue":          s.chatSessions.hydrateMessages(sess.Queue),
-		"seq":            sess.Seq,
+		"messages":          s.chatSessions.hydrateMessages(sess.Messages),
+		"queue":             s.chatSessions.hydrateMessages(sess.Queue),
+		"awaiting_continue": sess.PendingContinuation != nil && sess.Status == chatSessionIdle,
+		"seq":               sess.Seq,
 		"created_at":     sess.CreatedAt,
 		"updated_at":     sess.UpdatedAt,
 		"last_active_at": sess.LastActive,
@@ -592,6 +593,7 @@ func (s *Server) handleChatSessionSend(w http.ResponseWriter, r *http.Request) {
 	}
 	// Sending a message counts as wanting the queue to move: clear any Stop pause
 	// before dispatching so only this turn is queued without creating a duplicate closure.
+	s.chatSessions.ClearPendingContinuation(id)
 	s.chatSessions.Unpause(id)
 	s.dispatchSessionTurn(id)
 	sum := s.chatSessions.Summary(id)
@@ -606,6 +608,38 @@ func (s *Server) handleChatSessionSend(w http.ResponseWriter, r *http.Request) {
 		"queued":   wasBusy,
 		"queue_id": queueID,
 		"queue":    queue,
+	})
+}
+
+// handleChatSessionContinue resumes a session paused at its tool-round limit
+// by granting another batch of rounds without adding a user message.
+func (s *Server) handleChatSessionContinue(w http.ResponseWriter, r *http.Request) {
+	if !s.requireChatSessions(w) {
+		return
+	}
+	id := r.PathValue("id")
+	if s.chatSessions.Get(id) == nil {
+		writeError(w, http.StatusNotFound, errors.New("session not found"))
+		return
+	}
+	if s.chatSessions.IsBusy(id) {
+		writeError(w, http.StatusConflict, errors.New("session is already running"))
+		return
+	}
+	if !s.chatSessions.HasPendingContinuation(id) {
+		writeError(w, http.StatusConflict, errors.New("session has no paused tool run to continue"))
+		return
+	}
+	s.chatSessions.Unpause(id)
+	s.dispatchSessionContinueTurn(id)
+	sum := s.chatSessions.Summary(id)
+	if sum == nil {
+		writeError(w, http.StatusNotFound, errors.New("session not found"))
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":     true,
+		"status": sum.Status,
 	})
 }
 

@@ -60,7 +60,7 @@ function sessionBadgeState(modelName) {
   for (const s of chatSessions.values()) {
     if (s.model !== modelName) continue;
     if (s.status === "running" || s.status === "queued") running += 1;
-    else if (s.unseen) unseen += 1;
+    else if (s.unseen || s.awaiting_continue) unseen += 1;
   }
   if (!running && !unseen) return null;
   return { running, unseen };
@@ -110,6 +110,7 @@ function sessionRowStatusText(sum) {
   if (sum.status === "queued") return t("chat.session_status_queued");
   if (sum.status === "error") return t("chat.session_status_error");
   if (sum.status === "cancelled") return t("chat.session_status_cancelled");
+  if (sum.awaiting_continue) return t("chat.session_status_continue");
   return fmtRelativeTime(sum.last_active_at);
 }
 
@@ -120,6 +121,9 @@ function sessionRowBadgeHtml(s) {
   if (!s) return "";
   if (s.status === "running" || s.status === "queued") {
     return `<span class="session-badge session-badge-running" title="${escapeHtml(t("chat.session_badge_running"))}"></span>`;
+  }
+  if (s.awaiting_continue) {
+    return `<span class="session-badge session-badge-unseen" title="${escapeHtml(t("chat.session_badge_continue"))}"></span>`;
   }
   if (s.unseen) {
     return `<span class="session-badge session-badge-unseen" title="${escapeHtml(t("chat.session_badge_unseen"))}"></span>`;
@@ -176,7 +180,9 @@ function renderSessionList() {
     const title = s.title || "";
     const meta = s.status === "error"
       ? `<span class="chat-session-row-error">${escapeHtml(sessionRowStatusText(s))}</span>`
-      : escapeHtml(time);
+      : s.awaiting_continue
+        ? escapeHtml(t("chat.session_status_continue"))
+        : escapeHtml(time);
     const body = title
       ? `<span class="chat-session-row-title" data-session-title="${escapeHtml(s.id)}" title="${escapeHtml(title)} · ${escapeHtml(t("chat.session_rename_hint"))}">${escapeHtml(title)}</span><span class="chat-session-row-meta">${meta}</span>`
       : `<span class="chat-session-row-title chat-session-row-time" data-session-title="${escapeHtml(s.id)}" title="${escapeHtml(t("chat.session_rename_hint"))}">${meta}</span>`;
@@ -354,6 +360,15 @@ function sessionMessageToChatMessage(m) {
   if (m.completion_tokens) out.completionTokens = m.completion_tokens;
   if (m.eval_duration_ns) out.evalDurationNs = m.eval_duration_ns;
   if (m.done_reason) out.doneReason = m.done_reason;
+  if (m.tool_limit) {
+    out.toolLimit = {
+      roundsUsed: Number(m.tool_limit.rounds_used) || 0,
+      baseRounds: Number(m.tool_limit.base_rounds) || 0,
+      nextRounds: Number(m.tool_limit.next_rounds) || Number(m.tool_limit.base_rounds) || 0,
+      continueCount: Number(m.tool_limit.continue_count) || 0,
+      token: m.tool_limit.token || "",
+    };
+  }
   if (m.created_at) out.createdAt = m.created_at;
   if (m.queue_id) out.queueId = m.queue_id;
   if (m.error) {
@@ -697,9 +712,19 @@ function adoptBarrierAssistant() {
 function ensureSessionLiveMessage() {
   let msg = sessionLiveMessage();
   if (msg) return msg;
-  if (chatMessages.length && chatMessages[chatMessages.length - 1]._awaitingServerTurn) return null;
+  const last = chatMessages.length ? chatMessages[chatMessages.length - 1] : null;
+  if (last && last._awaitingServerTurn) return null;
   const sum = chatSessions.get(chatSessionId);
   if (!sum || (sum.status !== "running" && sum.status !== "queued")) return null;
+  if (last && last.role === "assistant" && (last.toolLimit || last.doneReason === "tool_limit")) {
+    if (typeof prepareAssistantMessageForContinue === "function") {
+      prepareAssistantMessageForContinue(last);
+    } else {
+      last.streaming = true;
+      last.toolLimit = null;
+    }
+    return last;
+  }
   msg = newAssistantMessage();
   msg.model = sum.model || ($("chat-model")?.value || "");
   msg.streamStartedAt = sum.last_active_at ? new Date(sum.last_active_at).getTime() : Date.now();
@@ -773,6 +798,30 @@ function handleChatSessionStreamEvent(name, ev) {
       mergeSessionSummary(sum);
       renderSessionList();
       renderSessionBadges();
+    }
+    return;
+  }
+  if (name === "continued") {
+    const last = chatMessages.length ? chatMessages[chatMessages.length - 1] : null;
+    if (last && last.role === "assistant") {
+      let runCtx = chatSessionRun;
+      if (!last.streaming && typeof prepareAssistantMessageForContinue === "function") {
+        runCtx = prepareAssistantMessageForContinue(last);
+      } else if (!last.streaming) {
+        last.streaming = true;
+        last.toolLimit = null;
+      }
+      if (!runCtx) {
+        runCtx = { raw: last.raw || "", turnStartedAt: last.streamStartedAt || Date.now(), modelName: last.model || "" };
+      }
+      chatSessionRun = runCtx;
+      chatSessionRunPending = false;
+      activeStreamMessage = last;
+      chatStreamLock = true;
+      startStreamTicker(last, runCtx.turnStartedAt);
+      updateStreamBar();
+      updateChatSendEnabled();
+      scheduleRenderChatMessages();
     }
     return;
   }
@@ -915,6 +964,10 @@ async function sendChatSessionMessage(text, attachments, opts = {}) {
   } else if (isRegenerate) {
     // The caller already trimmed the reply; keep the user turn as it is.
   } else if (!busy) {
+    const prevLast = chatMessages.length ? chatMessages[chatMessages.length - 1] : null;
+    if (prevLast && prevLast.role === "assistant" && prevLast.toolLimit) {
+      prevLast.toolLimit = null;
+    }
     optimisticUserMsg = {
       id: nanoid(),
       role: "user",
@@ -1106,6 +1159,44 @@ async function editChatSessionUserMessage(userMsg, text, attachments) {
   userMsg.content = text;
   userMsg.attachments = (attachments || []).map((a) => ({ ...a }));
   await sendChatSessionMessage(text, attachments, { replaceLast: true, editLast: true, barrierIndex: keepLen });
+}
+
+// continueChatSessionTurn resumes a paused tool-limit session without adding
+// a user message, appending subsequent tool calls and output into the same
+// assistant message.
+async function continueChatSessionTurn(assistantMsg) {
+  const id = chatSessionId;
+  if (!id || !assistantMsg) return;
+  const prevToolLimit = assistantMsg.toolLimit;
+  const runCtx = typeof prepareAssistantMessageForContinue === "function"
+    ? prepareAssistantMessageForContinue(assistantMsg)
+    : { raw: assistantMsg.raw || "", turnStartedAt: Date.now(), modelName: assistantMsg.model || "" };
+  chatSessionRun = runCtx;
+  chatSessionRunPending = true;
+  chatStreamLock = true;
+  activeStreamMessage = assistantMsg;
+  updateStreamBar();
+  updateChatSendEnabled();
+  startStreamTicker(assistantMsg, runCtx.turnStartedAt);
+  renderChatMessages();
+  scrollChatToBottom(true);
+
+  try {
+    await api(`/api/chat/sessions/${encodeURIComponent(id)}/continue`, { method: "POST" });
+    const sum = chatSessions.get(id);
+    if (sum) {
+      mergeSessionSummary({ ...sum, status: "running", awaiting_continue: false, unseen: false });
+      renderSessionList();
+      renderSessionBadges();
+    }
+  } catch (e) {
+    assistantMsg.toolLimit = prevToolLimit;
+    assistantMsg.streaming = false;
+    chatSessionRunPending = false;
+    settleSessionRun();
+    const errMsg = (e && e.message) || "failed";
+    toast(t("toast.error", { msg: errMsg }), "error");
+  }
 }
 
 // regenerateChatSessionReply asks the server to drop the current reply to

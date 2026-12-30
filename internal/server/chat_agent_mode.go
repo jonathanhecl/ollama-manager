@@ -1263,6 +1263,7 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 	send := sink.Send
 
 	startedAt := time.Now()
+	cont := body.Continuation
 
 	// Use existing artifact directory if provided. For new requests, do NOT create
 	// a directory yet — it will be created on-demand when the agent actually
@@ -1270,7 +1271,10 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 	// that never create anything.
 	var artifactDir string
 	var ts string
-	if body.ArtifactDir != "" {
+	if cont != nil {
+		artifactDir = cont.ArtifactDir
+		ts = cont.ArtifactTS
+	} else if body.ArtifactDir != "" {
 		if dir, dirErr := resolveArtifactDirUnderRoot(body.ArtifactDir); dirErr == nil {
 			artifactDir = dir
 			ts = artifactRelID(artifactDir)
@@ -1337,7 +1341,6 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 
 	hasVision := s.sessionModelCaps(ctx, body.Model).HasVision
 
-	sysPrompt := buildArtifactSystemPrompt(artifactDir, hasVision)
 	comfyOn := s.comfyToolEnabled(body)
 	ragOn := s.ragAgentEnabled(ctx, body)
 	skills := s.selectedSkillsForChat(body)
@@ -1354,72 +1357,101 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 			log.Printf("[artifact] MCP connect warning: %v", mcpErr)
 		}
 	}
-	if ragOn {
-		sysPrompt += "\n\n" + ragAgentSystemInstruction
-	}
-	if skillsOn {
-		sysPrompt += "\n\n" + skillsSystemPromptSection(skills, true, webOn)
-	}
-	if mcpTurn != nil {
-		if sec := mcpTurn.SystemPrompt(); sec != "" {
-			sysPrompt += "\n\n" + sec
-		}
-	}
-	if comfyOn {
-		sysPrompt += "\n\n" + comfySystemPromptSection(s.comfyWorkflows.ListEnabled(), hasVision, body.ComfyWorkflow)
-	}
-	if webOn {
-		sysPrompt += "\n\n" + webToolSystemInstruction
-	}
 	deepResearchOn := body.DeepResearch != nil && *body.DeepResearch
-	if deepResearchOn {
-		sysPrompt += "\n\n" + researchPresetSystemPrompt(body.DeepResearchDepth)
-	}
-	if customSystem != "" {
-		sysPrompt += "\n\nAdditional User System Instructions:\n" + customSystem
-	}
 
-	msgs := make([]ollama.ChatMessage, 0, len(filteredMessages)+1)
-	msgs = append(msgs, ollama.ChatMessage{
-		Role:    "system",
-		Content: sysPrompt,
-	})
-	msgs = append(msgs, filteredMessages...)
+	var msgs []ollama.ChatMessage
+	var artifactLoaded bool
+	var artifactPreviewActive bool
+	var workspaceEventSent bool
+	var priorComp int
+	var priorEvalNS int64
+	var priorElapsedMs int64
+	var baseRounds int
+	var grantRounds int
+	var priorRoundsUsed int
+	var continueCount int
 
-	accComp := 0
-	var accEvalNS int64
-	hasExistingIndex := false
-	if artifactDir != "" {
-		if info, err := os.Stat(filepath.Join(artifactDir, "index.html")); err == nil && !info.IsDir() {
-			hasExistingIndex = true
+	if cont != nil {
+		msgs = append([]ollama.ChatMessage(nil), cont.Messages...)
+		artifactLoaded = cont.ArtifactLoaded
+		artifactPreviewActive = cont.ArtifactPreviewActive
+		workspaceEventSent = cont.WorkspaceEventSent
+		priorComp = cont.AccComp
+		priorEvalNS = cont.AccEvalNS
+		priorElapsedMs = cont.AccElapsedMs
+		baseRounds = cont.BaseRounds
+		if baseRounds <= 0 {
+			baseRounds = artifactLoopBaseRounds(body)
 		}
-	}
-	// For existing HTML artifacts the preview is already live, so subsequent writes
-	// trigger reload events rather than a fresh loaded event.
-	artifactLoaded := hasExistingIndex
-	artifactPreviewActive := hasArtifactPreview(artifactDir)
-	workspaceEventSent := false
-
-	maxRounds := maxArtifactRounds
-	if deepResearchOn {
-		switch normalizeDeepResearchDepth(body.DeepResearchDepth) {
-		case "exhaustive":
-			maxRounds = 60
-		case "deep":
-			maxRounds = 45
+		grantRounds = cont.NextRounds
+		if grantRounds <= 0 {
+			grantRounds = baseRounds
 		}
+		priorRoundsUsed = cont.RoundsUsed
+		continueCount = cont.ContinueCount + 1
+	} else {
+		sysPrompt := buildArtifactSystemPrompt(artifactDir, hasVision)
+		if ragOn {
+			sysPrompt += "\n\n" + ragAgentSystemInstruction
+		}
+		if skillsOn {
+			sysPrompt += "\n\n" + skillsSystemPromptSection(skills, true, webOn)
+		}
+		if mcpTurn != nil {
+			if sec := mcpTurn.SystemPrompt(); sec != "" {
+				sysPrompt += "\n\n" + sec
+			}
+		}
+		if comfyOn {
+			sysPrompt += "\n\n" + comfySystemPromptSection(s.comfyWorkflows.ListEnabled(), hasVision, body.ComfyWorkflow)
+		}
+		if webOn {
+			sysPrompt += "\n\n" + webToolSystemInstruction
+		}
+		if deepResearchOn {
+			sysPrompt += "\n\n" + researchPresetSystemPrompt(body.DeepResearchDepth)
+		}
+		if customSystem != "" {
+			sysPrompt += "\n\nAdditional User System Instructions:\n" + customSystem
+		}
+
+		msgs = make([]ollama.ChatMessage, 0, len(filteredMessages)+1)
+		msgs = append(msgs, ollama.ChatMessage{
+			Role:    "system",
+			Content: sysPrompt,
+		})
+		msgs = append(msgs, filteredMessages...)
+
+		hasExistingIndex := false
+		if artifactDir != "" {
+			if info, err := os.Stat(filepath.Join(artifactDir, "index.html")); err == nil && !info.IsDir() {
+				hasExistingIndex = true
+			}
+		}
+		// For existing HTML artifacts the preview is already live, so subsequent writes
+		// trigger reload events rather than a fresh loaded event.
+		artifactLoaded = hasExistingIndex
+		artifactPreviewActive = hasArtifactPreview(artifactDir)
+		baseRounds = artifactLoopBaseRounds(body)
+		grantRounds = baseRounds
 	}
 
-	for round := 0; round < maxRounds; round++ {
+	runComp := 0
+	var runEvalNS int64
+	var lastPromptEvalCount int
+	var lastPromptEvalDuration int64
+	var lastTotalDuration int64
+
+	for round := 0; round < grantRounds; round++ {
 		if ctx.Err() != nil {
-			log.Printf("[artifact] context cancelled at round %d", round)
+			log.Printf("[artifact] context cancelled at round %d", priorRoundsUsed+round)
 			return
 		}
 		imgCount := 0
 		for _, m := range msgs {
 			imgCount += len(m.Images)
 		}
-		log.Printf("[artifact] round %d start, messages: %d, images: %d", round, len(msgs), imgCount)
+		log.Printf("[artifact] round %d start, messages: %d, images: %d", priorRoundsUsed+round, len(msgs), imgCount)
 
 		tools := artifactWorkspaceToolDefinitions()
 		if !artifactPreviewActive {
@@ -1596,34 +1628,40 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 			assistant.ToolCalls = last.Message.ToolCalls
 		}
 		msgs = append(msgs, assistant)
-		accComp += last.EvalCount
-		accEvalNS += last.EvalDuration
+		runComp += last.EvalCount
+		runEvalNS += last.EvalDuration
+		lastPromptEvalCount = last.PromptEvalCount
+		lastPromptEvalDuration = last.PromptEvalDuration
+		lastTotalDuration = last.TotalDuration
 
 		if looped || len(assistant.ToolCalls) == 0 {
 			emptyFinal := strings.TrimSpace(assistant.Content) == "" && strings.TrimSpace(assistant.Thinking) == ""
 			if emptyFinal {
-				log.Printf("[artifact] round %d: empty response (no content, no tool calls), stopping", round)
+				log.Printf("[artifact] round %d: empty response (no content, no tool calls), stopping", priorRoundsUsed+round)
 				// Nothing was answered: the reported eval tokens and their
 				// near-zero duration are not real throughput, so this run does
 				// not count as usage nor as a tok/s record.
-				accComp -= last.EvalCount
-				accEvalNS -= last.EvalDuration
-				if accComp < 0 {
-					accComp = 0
+				runComp -= last.EvalCount
+				runEvalNS -= last.EvalDuration
+				if runComp < 0 {
+					runComp = 0
 				}
-				if accEvalNS < 0 {
-					accEvalNS = 0
+				if runEvalNS < 0 {
+					runEvalNS = 0
 				}
 			} else {
-				s.recordModelUsage(body.Model, accComp, accEvalNS, last.PromptEvalCount, time.Now())
+				s.recordModelUsage(body.Model, runComp, runEvalNS, last.PromptEvalCount, time.Now())
 			}
+			totalComp := priorComp + runComp
+			totalEvalNS := priorEvalNS + runEvalNS
+			totalElapsedMs := priorElapsedMs + time.Since(startedAt).Milliseconds()
 			send("done", map[string]any{
-				"elapsed_ms":         time.Since(startedAt).Milliseconds(),
+				"elapsed_ms":         totalElapsedMs,
 				"prompt_tokens":      last.PromptEvalCount,
-				"completion_tokens":  accComp,
-				"total_tokens":       last.PromptEvalCount + accComp,
+				"completion_tokens":  totalComp,
+				"total_tokens":       last.PromptEvalCount + totalComp,
 				"prompt_duration_ns": last.PromptEvalDuration,
-				"eval_duration_ns":   accEvalNS,
+				"eval_duration_ns":   totalEvalNS,
 				"total_duration_ns":  last.TotalDuration,
 				"done_reason":        last.DoneReason,
 			})
@@ -1930,13 +1968,56 @@ func (s *Server) runArtifactAgentLoop(ctx context.Context, sink chatSink, body c
 			send("tool", done)
 		}
 	}
-	log.Printf("[artifact] reached max rounds (%d), stopping", maxRounds)
+	if ctx.Err() != nil {
+		return
+	}
+	roundsUsed := priorRoundsUsed + grantRounds
+	totalComp := priorComp + runComp
+	totalEvalNS := priorEvalNS + runEvalNS
+	totalElapsedMs := priorElapsedMs + time.Since(startedAt).Milliseconds()
+	if runComp > 0 {
+		s.recordModelUsage(body.Model, runComp, runEvalNS, lastPromptEvalCount, time.Now())
+	}
+	nextCont := &ToolContinuation{
+		Runner:                "artifact",
+		BaseRounds:            baseRounds,
+		RoundsUsed:            roundsUsed,
+		NextRounds:            baseRounds,
+		ContinueCount:         continueCount,
+		Messages:              msgs,
+		ArtifactDir:           artifactDir,
+		ArtifactTS:            ts,
+		ArtifactLoaded:        artifactLoaded,
+		ArtifactPreviewActive: artifactPreviewActive,
+		WorkspaceEventSent:    workspaceEventSent,
+		AccComp:               totalComp,
+		AccEvalNS:             totalEvalNS,
+		AccElapsedMs:          totalElapsedMs,
+	}
+	token := ""
+	if body.SessionID != "" && s.chatSessions != nil {
+		s.chatSessions.SetPendingContinuation(body.SessionID, nextCont)
+	} else {
+		token = s.saveQuickToolContinuation(body, nextCont)
+	}
+	log.Printf("[artifact] reached max rounds (%d, grant=%d, continue=%d), pausing for continuation", roundsUsed, grantRounds, continueCount)
 	send("done", map[string]any{
-		"elapsed_ms":        time.Since(startedAt).Milliseconds(),
-		"completion_tokens": accComp,
-		"total_tokens":      accComp,
+		"elapsed_ms":         totalElapsedMs,
+		"prompt_tokens":      lastPromptEvalCount,
+		"completion_tokens":  totalComp,
+		"total_tokens":       lastPromptEvalCount + totalComp,
+		"prompt_duration_ns": lastPromptEvalDuration,
+		"eval_duration_ns":   totalEvalNS,
+		"total_duration_ns":  lastTotalDuration,
+		"done_reason":        toolLimitDoneReason,
+		"tool_limit": map[string]any{
+			"rounds_used":    nextCont.RoundsUsed,
+			"base_rounds":    nextCont.BaseRounds,
+			"next_rounds":    nextCont.NextRounds,
+			"continue_count": nextCont.ContinueCount,
+			"token":          token,
+		},
 	})
-	send("error", map[string]any{"error": "artifacts: too many tool rounds"})
 }
 
 // isWebTool returns true for the web tools (web_search, web_fetch).

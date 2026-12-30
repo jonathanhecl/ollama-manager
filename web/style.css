@@ -3509,6 +3509,43 @@ button.chat-edit-attach-thumb-wrap:hover {
   color: #fff;
 }
 
+.chat-continue-hint {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid rgba(96, 165, 250, 0.38);
+  background: rgba(96, 165, 250, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-continue-hint-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.chat-continue-btn {
+  align-self: flex-start;
+  background: rgba(96, 165, 250, 0.2);
+  color: #dbeafe;
+  border: 1px solid rgba(96, 165, 250, 0.55);
+  border-radius: var(--radius);
+  padding: 6px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.chat-continue-btn:hover:not(:disabled) {
+  background: rgba(96, 165, 250, 0.34);
+  color: #fff;
+}
+.chat-continue-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* ---------- Stop-token auto-fix ---------- */
 .stopfix-modal-card {
   width: min(880px, 94vw);

@@ -1080,6 +1080,15 @@ function bindChatEvents() {
       openStopFixModal(model, prompt, id);
       return;
     }
+    const contB = e.target.closest(".chat-continue-btn");
+    if (contB) {
+      e.preventDefault();
+      const id = contB.getAttribute("data-msg-id") || "";
+      if (id && typeof continueToolLimitedMessage === "function") {
+        await continueToolLimitedMessage(id);
+      }
+      return;
+    }
     const ttsB = e.target.closest(".chat-tts-btn");
     if (ttsB) {
       e.preventDefault();

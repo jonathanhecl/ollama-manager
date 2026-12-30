@@ -304,7 +304,7 @@ function regenerateSpeechReply(msg) {
 // in their own fields, so they are never read aloud.
 function attachSpeechToAssistantReply(msg) {
   if (!msg || msg.role !== "assistant" || msg._speech) return false;
-  if (msg.isError || msg.stopped || msg.doneReason === "aborted") return false;
+  if (msg.isError || msg.stopped || msg.doneReason === "aborted" || msg.doneReason === "tool_limit" || msg.toolLimit) return false;
   if (!speechAutoEnabled()) return false;
   // A speech-only model already answered with its own audio.
   if (isSpeechOnlyModel(msg.model)) return false;

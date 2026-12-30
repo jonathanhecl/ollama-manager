@@ -620,6 +620,11 @@ func (s *Server) finishSession(id string, startedAt time.Time) {
 	if sess.Status != chatSessionCancelled {
 		sess.Unseen = true
 	}
+	if sess.PendingContinuation != nil && sess.Status == chatSessionIdle {
+		// Pause queued user messages while awaiting a Continue click so they do
+		// not run over the paused tool continuation.
+		st.paused[id] = true
+	}
 	// The replay log only exists to catch a browser up on a turn that is still
 	// running. Once the turn settles, Messages holds the whole result: the text,
 	// the tool log, the artifact fields and the counters. Keeping every chunk of
@@ -1107,6 +1112,7 @@ func (st *chatSessionStore) TrimAfterLastUser(id string) bool {
 		return false
 	}
 	sess.Messages = append([]SessionMessage(nil), sess.Messages[:last+1]...)
+	clearPendingContinuationLocked(sess)
 	st.touchLocked(sess)
 	st.flushLocked(sess)
 	sum := summaryOf(sess)
@@ -1133,6 +1139,7 @@ func (st *chatSessionStore) ReplaceLastUser(id, content string, attach []ChatAtt
 		// would risk deleting a file the new attachment just claimed.
 		st.dropAttachBlobs(sess.Messages[i].Attach)
 		sess.Messages[i].Attach = st.storeAttachBlobs(sess.ID, attach)
+		clearPendingContinuationLocked(sess)
 		st.touchLocked(sess)
 		st.flushLocked(sess)
 		sum := summaryOf(sess)
@@ -1769,6 +1776,139 @@ func (k *sessionSink) applyArtifactLocked(payload any, msg *SessionMessage) {
 	}
 }
 
+// dispatchSessionContinueTurn resumes a paused tool-limit continuation for a
+// session without adding a user message.
+func (s *Server) dispatchSessionContinueTurn(id string) {
+	s.chatSessions.Start(id, func() { s.sessionContinueTurn(id) })
+}
+
+func (s *Server) sessionContinueTurn(id string) {
+	st := s.chatSessions
+	ctx, cancel := context.WithCancel(context.Background())
+	st.bindRunning(id, cancel)
+	defer cancel()
+	s.runSessionContinueTurn(ctx, id)
+}
+
+func (s *Server) resumeTurn(id string, startedAt time.Time) (*ToolContinuation, *sessionSink, string, bool) {
+	st := s.chatSessions
+	st.mu.Lock()
+	sess := st.sessions[id]
+	if sess == nil || sess.PendingContinuation == nil || len(sess.Messages) == 0 {
+		st.mu.Unlock()
+		return nil, nil, "", false
+	}
+	msg := &sess.Messages[len(sess.Messages)-1]
+	if msg.Role != "assistant" {
+		st.mu.Unlock()
+		return nil, nil, "", false
+	}
+	cont := sess.PendingContinuation
+	sess.PendingContinuation = nil
+	sess.Status = chatSessionRunning
+	sess.Error = ""
+	sess.Cancelled = false
+	sess.Unseen = false
+	sess.LastActive = startedAt
+
+	msg.Pending = true
+	msg.ToolLimit = nil
+	msg.DoneReason = ""
+	msg.Error = ""
+	msg.StreamStartedAt = startedAt.Add(-time.Duration(msg.ElapsedMs) * time.Millisecond).UnixMilli()
+
+	toolsCopy := make([]SessionToolEntry, len(msg.ToolLog))
+	copy(toolsCopy, msg.ToolLog)
+	sink := &sessionSink{
+		srv:        s,
+		id:         id,
+		started:    startedAt,
+		raw:        msg.Raw,
+		think:      msg.Think,
+		answer:     msg.Content,
+		tools:      toolsCopy,
+		thinkOpen:  reSessionThinkOpenTag.MatchString(msg.Raw) || msg.Think != "",
+		thinkShut:  true,
+		thinkSpent: time.Duration(msg.ThinkMs) * time.Millisecond,
+	}
+
+	sess.Seq++
+	seq := sess.Seq
+	payload := map[string]any{"rounds_used": cont.RoundsUsed, "next_rounds": cont.NextRounds}
+	st.appendReplayLocked(sess, seq, "continued", payload)
+	model := sess.Model
+	st.touchLocked(sess)
+	st.flushLocked(sess)
+	sum := summaryOf(sess)
+	st.mu.Unlock()
+
+	st.broadcast(ChatSessionEvent{Kind: chatSessionUpdate, Session: &sum})
+	st.broadcast(ChatSessionEvent{
+		Kind:  chatSessionEventStream,
+		ID:    id,
+		Seq:   seq,
+		Event: "continued",
+		Data:  payload,
+	})
+	return cont, sink, model, true
+}
+
+func (s *Server) runSessionContinueTurn(ctx context.Context, id string) {
+	st := s.chatSessions
+	if ctx.Err() != nil {
+		s.finishSession(id, time.Now())
+		return
+	}
+	startedAt := time.Now()
+	cont, sink, model, ok := s.resumeTurn(id, startedAt)
+	if !ok {
+		st.releaseRunning(id)
+		return
+	}
+	if model == "" {
+		s.failSession(id, "session has no model")
+		return
+	}
+	caps := s.sessionModelCaps(ctx, model)
+	if ctx.Err() != nil {
+		s.finishSession(id, startedAt)
+		return
+	}
+	if caps.LookupFailed {
+		s.failSession(id, "could not determine model capabilities; tools were not run")
+		return
+	}
+	if !caps.CanTools && !caps.IsImage {
+		s.failSession(id, "the selected model does not support tools required by this session")
+		return
+	}
+	sess := st.Get(id)
+	if sess == nil {
+		st.releaseRunning(id)
+		return
+	}
+	body := s.buildSessionBody(ctx, sess, caps, st.sessionWatcherCheck(sess.ID))
+	if ctx.Err() != nil {
+		s.finishSession(id, startedAt)
+		return
+	}
+	body.Continuation = cont
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[chat-sessions] panic in continued session %s: %v", id, r)
+			sink.Send("error", map[string]any{"error": fmt.Sprintf("internal error: %v", r)})
+		}
+	}()
+	log.Printf("[chat-sessions] session=%q model=%q continue_turn runner=%s rounds_used=%d grant=%d",
+		id, model, cont.Runner, cont.RoundsUsed, cont.NextRounds)
+	if cont.Runner == "artifact" {
+		s.runArtifactAgentLoop(ctx, sink, body)
+	} else {
+		s.runWebToolAgentLoop(ctx, sink, body)
+	}
+	s.finishSession(id, startedAt)
+}
+
 func (k *sessionSink) applyDoneLocked(payload any, msg *SessionMessage) {
 	m, ok := payload.(map[string]any)
 	if !ok {
@@ -1793,6 +1933,11 @@ func (k *sessionSink) applyDoneLocked(payload any, msg *SessionMessage) {
 	msg.EvalNs = sessionEventInt(m["eval_duration_ns"])
 	if v, _ := m["done_reason"].(string); v != "" {
 		msg.DoneReason = v
+	}
+	if strings.EqualFold(strings.TrimSpace(msg.DoneReason), toolLimitDoneReason) {
+		msg.ToolLimit = decodeSessionToolLimit(m["tool_limit"])
+	} else {
+		msg.ToolLimit = nil
 	}
 }
 

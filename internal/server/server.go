@@ -94,6 +94,9 @@ type Server struct {
 	artifactEvalMu sync.Mutex
 	artifactEvalCh map[string]chan artifactEvalResponse
 
+	toolContMu        sync.Mutex
+	toolContinuations *quickToolContinuationStore
+
 	leaderboardMu sync.Mutex
 
 	// In-memory parse of _leaderboard.json, keyed by the file's modtime+size
@@ -319,6 +322,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /api/models/create", s.requireAuth(s.handleCreateModel))
 	mux.Handle("DELETE /api/models/{name...}", s.requireAuth(s.handleDeleteModel))
 	mux.Handle("POST /api/chat", s.requireAuth(s.handleChat))
+	mux.Handle("POST /api/chat/continue", s.requireAuth(s.handleChatContinue))
 	mux.Handle("GET /api/chat/sessions", s.requireAuth(s.handleChatSessionsList))
 	mux.Handle("POST /api/chat/sessions", s.requireAuth(s.handleChatSessionCreate))
 	// One global feed keeps the session list and the model badges in sync even
@@ -333,6 +337,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("DELETE /api/chat/sessions/{id}", s.requireAuth(s.handleChatSessionDelete))
 	mux.Handle("GET /api/chat/sessions/{id}/events", s.requireAuth(s.handleChatSessionEvents))
 	mux.Handle("POST /api/chat/sessions/{id}/messages", s.requireAuth(s.handleChatSessionSend))
+	mux.Handle("POST /api/chat/sessions/{id}/continue", s.requireAuth(s.handleChatSessionContinue))
 	mux.Handle("POST /api/chat/sessions/{id}/queue/remove", s.requireAuth(s.handleChatSessionQueueRemove))
 	mux.Handle("POST /api/chat/sessions/{id}/queue/promote", s.requireAuth(s.handleChatSessionQueuePromote))
 	mux.Handle("POST /api/chat/sessions/{id}/cancel", s.requireAuth(s.handleChatSessionCancel))

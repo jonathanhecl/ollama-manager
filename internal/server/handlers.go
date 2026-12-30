@@ -2748,6 +2748,10 @@ type chatRequestBody struct {
 	// as a tab opens it. Nil means "always available", which is the case for the
 	// quick chat: it is streaming into a browser by definition.
 	BrowserToolsAvailable func() bool `json:"-"`
+	// Continuation resumes a paused tool loop directly after its last tool
+	// result without adding a fake user message.
+	Continuation      *ToolContinuation `json:"-"`
+	maxRoundsOverride int
 }
 
 // browserToolsAllowed resolves BrowserToolsAvailable for the artifact loop.

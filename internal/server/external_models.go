@@ -630,6 +630,7 @@ type ExternalModelProbeResult struct {
 	MaxContext   int64    `json:"max_context,omitempty"`
 	LatencyMs    int64    `json:"latency_ms"`
 	Message      string   `json:"message,omitempty"`
+	ModelFound   bool     `json:"model_found"`
 }
 
 // ProbeExternalModel checks connectivity and reads model capabilities from the
@@ -666,6 +667,7 @@ func ProbeExternalModel(ctx context.Context, targetURL, apiKey, modelName string
 		Provider:     info.Provider,
 		MaxContext:   info.MaxContext,
 		LatencyMs:    latency,
+		ModelFound:   info.Found,
 	}, nil
 }
 
@@ -695,6 +697,20 @@ type externalListingInfo struct {
 	Tools            *bool
 	ReasoningEfforts []string
 	ReasoningDefault string
+	// Found reports whether the requested model id appeared in the provider's
+	// /models listing. It stays false for legacy callers that only need metadata.
+	Found bool
+}
+
+// ExternalModelDiscovery is one model advertised by an OpenAI-compatible
+// endpoint's /models listing, with the capabilities derived from its metadata.
+type ExternalModelDiscovery struct {
+	ID               string   `json:"id"`
+	Provider         string   `json:"provider,omitempty"`
+	MaxContext       int64    `json:"max_context,omitempty"`
+	Capabilities     []string `json:"capabilities"`
+	ReasoningEfforts []string `json:"reasoning_efforts,omitempty"`
+	ReasoningDefault string   `json:"reasoning_default,omitempty"`
 }
 
 // Capabilities a provider does not advertise keep their stored/manual value.
@@ -1029,10 +1045,9 @@ func externalCapabilitiesList(vision, thinking, tools bool) []string {
 	return caps
 }
 
-// fetchExternalListing queries the OpenAI-compatible /models endpoint and
-// extracts provider, context and capability metadata for modelName. Only an
-// exact id match is honored; unknown models yield zero values and no error.
-func fetchExternalListing(ctx context.Context, normalizedEndpoint, apiKey, modelName string, timeout time.Duration) (externalListingInfo, error) {
+// fetchExternalListingModels queries the OpenAI-compatible /models endpoint and
+// returns the advertised models.
+func fetchExternalListingModels(ctx context.Context, normalizedEndpoint, apiKey string, timeout time.Duration) ([]externalListingModel, error) {
 	modelsURL := externalModelsEndpoint(normalizedEndpoint)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -1045,19 +1060,19 @@ func fetchExternalListing(ctx context.Context, normalizedEndpoint, apiKey, model
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL, nil)
 	if err != nil {
-		return externalListingInfo{}, err
+		return nil, err
 	}
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return externalListingInfo{}, err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return externalListingInfo{}, err
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		msg := strings.TrimSpace(string(body))
@@ -1067,31 +1082,85 @@ func fetchExternalListing(ctx context.Context, normalizedEndpoint, apiKey, model
 		if msg == "" {
 			msg = resp.Status
 		}
-		return externalListingInfo{}, fmt.Errorf("error del servidor (código HTTP %d): %s", resp.StatusCode, msg)
+		return nil, fmt.Errorf("error del servidor (código HTTP %d): %s", resp.StatusCode, msg)
 	}
 	var listing struct {
 		Data []externalListingModel `json:"data"`
 	}
 	if err := json.Unmarshal(body, &listing); err != nil {
-		return externalListingInfo{}, fmt.Errorf("listado de modelos inválido: %w", err)
+		return nil, fmt.Errorf("listado de modelos inválido: %w", err)
 	}
-	for _, m := range listing.Data {
-		if m.ID != modelName {
-			continue
+	return listing.Data, nil
+}
+
+func externalListingInfoFromModel(m externalListingModel) externalListingInfo {
+	vision, thinking, tools := listingModelCapabilityFlags(m)
+	efforts, reasoningDefault := listingReasoningConfig(m)
+	return externalListingInfo{
+		Provider:         canonicalProviderLabel(m.OwnedBy),
+		MaxContext:       listingContextLength(m),
+		Vision:           vision,
+		Thinking:         thinking,
+		Tools:            tools,
+		ReasoningEfforts: efforts,
+		ReasoningDefault: reasoningDefault,
+		Found:            true,
+	}
+}
+
+// fetchExternalListing queries the OpenAI-compatible /models endpoint and
+// extracts provider, context and capability metadata for modelName. Only an
+// exact id match is honored; unknown models yield zero values and no error.
+func fetchExternalListing(ctx context.Context, normalizedEndpoint, apiKey, modelName string, timeout time.Duration) (externalListingInfo, error) {
+	models, err := fetchExternalListingModels(ctx, normalizedEndpoint, apiKey, timeout)
+	if err != nil {
+		return externalListingInfo{}, err
+	}
+	for _, m := range models {
+		if m.ID == modelName {
+			return externalListingInfoFromModel(m), nil
 		}
-		vision, thinking, tools := listingModelCapabilityFlags(m)
-		efforts, reasoningDefault := listingReasoningConfig(m)
-		return externalListingInfo{
-			Provider:         canonicalProviderLabel(m.OwnedBy),
-			MaxContext:       listingContextLength(m),
-			Vision:           vision,
-			Thinking:         thinking,
-			Tools:            tools,
-			ReasoningEfforts: efforts,
-			ReasoningDefault: reasoningDefault,
-		}, nil
 	}
 	return externalListingInfo{}, nil
+}
+
+// ListExternalModels queries an OpenAI-compatible endpoint's /models listing
+// and returns every advertised model with its derived capabilities. It never
+// infers anything from model names: only explicit provider metadata is used.
+func ListExternalModels(ctx context.Context, targetURL, apiKey string) ([]ExternalModelDiscovery, error) {
+	targetURL = strings.TrimSpace(targetURL)
+	apiKey = strings.TrimSpace(apiKey)
+	if targetURL == "" {
+		return nil, errors.New("URL de endpoint requerida")
+	}
+	endpoint := normalizeOpenAIEndpoint(targetURL)
+	models, err := fetchExternalListingModels(ctx, endpoint, apiKey, 10*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("no se pudo conectar con %s: %w", targetURL, err)
+	}
+	seen := map[string]bool{}
+	out := make([]ExternalModelDiscovery, 0, len(models))
+	for _, m := range models {
+		id := strings.TrimSpace(m.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		info := externalListingInfoFromModel(m)
+		vision, thinking, tools := deriveExternalCapabilities(info)
+		out = append(out, ExternalModelDiscovery{
+			ID:               id,
+			Provider:         info.Provider,
+			MaxContext:       info.MaxContext,
+			Capabilities:     externalCapabilitiesList(vision, thinking, tools),
+			ReasoningEfforts: append([]string(nil), info.ReasoningEfforts...),
+			ReasoningDefault: info.ReasoningDefault,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].ID) < strings.ToLower(out[j].ID)
+	})
+	return out, nil
 }
 
 func fetchExternalListingInfo(ctx context.Context, normalizedEndpoint, apiKey, modelName string) externalListingInfo {

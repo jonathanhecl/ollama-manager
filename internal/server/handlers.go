@@ -4478,6 +4478,56 @@ func (s *Server) handleTestExternalModel(w http.ResponseWriter, r *http.Request)
 		"provider":     res.Provider,
 		"max_context":  res.MaxContext,
 		"latency_ms":   res.LatencyMs,
+		"model_found":  res.ModelFound,
+	})
+}
+
+// handleDiscoverExternalModels lists the model ids advertised by an
+// OpenAI-compatible /models endpoint so the UI can offer them for selection
+// instead of relying on a guessed model name.
+func (s *Server) handleDiscoverExternalModels(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		URL    string `json:"url"`
+		APIKey string `json:"api_key"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid body: %w", err))
+		return
+	}
+	targetURL := strings.TrimSpace(body.URL)
+	if targetURL == "" {
+		writeError(w, http.StatusBadRequest, errors.New("URL requerida"))
+		return
+	}
+	apiKey := strings.TrimSpace(body.APIKey)
+	if apiKey == maskedAPIKey {
+		apiKey = ""
+	}
+	if apiKey == "" && s.externalModels != nil {
+		var existing ExternalModelRecord
+		var ok bool
+		if id := strings.TrimSpace(body.ID); id != "" {
+			existing, ok = s.externalModels.Get(id)
+		} else if name := strings.TrimSpace(body.Name); name != "" {
+			existing, ok = s.externalModels.findPair(name, targetURL)
+		}
+		if ok {
+			apiKey = existing.APIKey
+		}
+	}
+	models, err := ListExternalModels(r.Context(), targetURL, apiKey)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"models": models,
 	})
 }
 

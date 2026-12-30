@@ -1853,12 +1853,87 @@ async function loadExternalModels(lang = null) {
   }
 }
 
+async function discoverExternalModels() {
+  const urlInput = $("ext-model-url");
+  const nameInput = $("ext-model-name");
+  const discoverBtn = $("ext-model-discover-btn");
+  const listEl = $("ext-model-discovery");
+  const url = urlInput ? urlInput.value.trim() : "";
+  const apiKey = getSettingsSecretDraft("ext-model-apikey");
+
+  if (!url) {
+    toast(t("settings.ext_model_url") + " required", "error");
+    return [];
+  }
+
+  if (discoverBtn) discoverBtn.disabled = true;
+  if (listEl) {
+    listEl.hidden = false;
+    listEl.innerHTML = `<div class="muted small">${escapeHtml(t("settings.ext_model_discovering"))}</div>`;
+  }
+
+  try {
+    const res = await api("/api/external-models/discover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: editingExtModel ? (editingExtModel.id || editingExtModel.name) : "",
+        name: nameInput ? nameInput.value.trim() : "",
+        url,
+        api_key: apiKey,
+      }),
+    });
+    if (!res || res.ok === false) {
+      const msg = (res && res.error) ? res.error : t("settings.ext_test_failed", { error: "" });
+      if (listEl) listEl.innerHTML = `<div class="muted small">${escapeHtml(msg)}</div>`;
+      return [];
+    }
+    const models = Array.isArray(res.models) ? res.models : [];
+    if (!models.length) {
+      if (listEl) listEl.innerHTML = `<div class="muted small">${escapeHtml(t("settings.ext_model_none"))}</div>`;
+      return models;
+    }
+    const current = nameInput ? nameInput.value.trim() : "";
+    const listed = models.some((m) => m.id === current);
+    let html = "";
+    if (current && !listed) {
+      html += `<div class="ext-model-discovery-warning">${escapeHtml(t("settings.ext_model_not_found"))}</div>`;
+    }
+    html += `<div class="muted small">${escapeHtml(t("settings.ext_model_discovered"))}</div><div class="ext-model-discovery-list">`;
+    html += models.map((m) => {
+      const selected = m.id === current ? " selected" : "";
+      const bits = [];
+      if (m.provider) bits.push(m.provider);
+      if (m.max_context > 0 && typeof fmtCtx === "function") bits.push(fmtCtx(m.max_context));
+      const meta = bits.join(" · ");
+      return `<button type="button" class="ext-model-option${selected}" data-model="${escapeHtml(m.id)}"><span class="mono">${escapeHtml(m.id)}</span>${meta ? `<span class="muted small">${escapeHtml(meta)}</span>` : ""}</button>`;
+    }).join("");
+    html += "</div>";
+    if (listEl) {
+      listEl.innerHTML = html;
+      listEl.querySelectorAll(".ext-model-option").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (nameInput) nameInput.value = btn.dataset.model || "";
+          void testExternalModel();
+        });
+      });
+    }
+    return models;
+  } catch (e) {
+    if (listEl) listEl.innerHTML = `<div class="muted small">${escapeHtml(e.message || String(e))}</div>`;
+    return [];
+  } finally {
+    if (discoverBtn) discoverBtn.disabled = false;
+  }
+}
+
 async function testExternalModel() {
   const nameInput = $("ext-model-name");
   const urlInput = $("ext-model-url");
   const keyInput = $("ext-model-apikey");
   const testBtn = $("ext-model-test-btn");
   const resultEl = $("ext-test-result");
+  const discoveryEl = $("ext-model-discovery");
 
   const name = nameInput ? nameInput.value.trim() : "";
   const url = urlInput ? urlInput.value.trim() : "";
@@ -1868,6 +1943,12 @@ async function testExternalModel() {
     toast(t("settings.ext_model_url") + " required", "error");
     return;
   }
+  if (!name) {
+    if (resultEl) resultEl.hidden = true;
+    await discoverExternalModels();
+    return;
+  }
+  if (discoveryEl) discoveryEl.hidden = true;
 
   if (testBtn) testBtn.disabled = true;
   if (resultEl) {
@@ -1906,6 +1987,7 @@ async function testExternalModel() {
           <span class="ext-test-badge good">✓</span>
           <span>${escapeHtml(t("settings.ext_test_success", { latency: res.latency_ms || 0 }))}</span>
         </div>
+        ${res.model_found === false ? `<div class="ext-test-caps"><span class="ext-test-badge warn">!</span><span>${escapeHtml(t("settings.ext_model_not_found"))}</span></div>` : ""}
         <div class="ext-test-caps"><span class="muted small">${escapeHtml(t("detail.capabilities"))}:</span> ${capsHtml}</div>
         ${res.max_context > 0 ? `<div class="ext-test-caps"><span class="muted small">${escapeHtml(t("col.context"))}:</span> <span class="mono">${escapeHtml(fmtCtx(res.max_context))}</span></div>` : ""}
       `;
@@ -1917,6 +1999,9 @@ async function testExternalModel() {
           pill.classList.toggle("inactive");
         });
       });
+      if (res.model_found === false) {
+        void discoverExternalModels();
+      }
     }
   } catch (e) {
     lastTestedExtModel = null;
@@ -1991,6 +2076,11 @@ async function addExternalModel() {
 }
 
 function bindExternalModelsEvents() {
+  const discoverBtn = $("ext-model-discover-btn");
+  if (discoverBtn && !discoverBtn._bound) {
+    discoverBtn._bound = true;
+    discoverBtn.addEventListener("click", () => { void discoverExternalModels(); });
+  }
   const testBtn = $("ext-model-test-btn");
   if (testBtn && !testBtn._bound) {
     testBtn._bound = true;

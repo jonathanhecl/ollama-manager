@@ -12409,6 +12409,43 @@ button.chat-send:disabled:hover {
   justify-content: flex-end;
   margin-top: 12px;
 }
+.ext-model-discovery {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ext-model-discovery-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ext-model-option {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.ext-model-option:hover {
+  border-color: var(--accent);
+}
+.ext-model-option.selected {
+  border-color: var(--accent);
+}
+.ext-model-discovery-warning {
+  color: var(--warning, #f0b429);
+  font-size: 12px;
+}
+.ext-test-badge.warn {
+  background: rgba(240, 180, 41, 0.2);
+  color: #f0b429;
+}
 .ext-test-result {
   margin-top: 12px;
   padding: 10px 12px;

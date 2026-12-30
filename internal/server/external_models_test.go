@@ -1768,3 +1768,99 @@ func TestChatExternalUsesAdvertisedReasoningEffort(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeExternalModelReportsUnknownModel(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{
+			"id":                "listed-model",
+			"owned_by":          "vllm",
+			"context_length":    32768,
+			"vision":            true,
+			"reasoning_efforts": []string{"low", "high"},
+		}}})
+	}))
+	defer ts.Close()
+
+	found, err := ProbeExternalModel(context.Background(), ts.URL, "", "listed-model")
+	if err != nil {
+		t.Fatalf("probe exact failed: %v", err)
+	}
+	if !found.ModelFound {
+		t.Fatalf("exact model should be reported as found: %+v", found)
+	}
+
+	missing, err := ProbeExternalModel(context.Background(), ts.URL, "", "gemma4-26b-a4b")
+	if err != nil {
+		t.Fatalf("probe missing failed: %v", err)
+	}
+	if missing.ModelFound {
+		t.Fatalf("unknown model must report model_found=false: %+v", missing)
+	}
+	if !missing.Connected {
+		t.Errorf("connection itself is still alive for unknown models")
+	}
+}
+
+func TestListExternalModelsReturnsServiceIDs(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{
+			map[string]any{"id": "z-model", "owned_by": "vllm", "context_length": 131072, "vision": true},
+			map[string]any{"id": "a-model", "owned_by": "omlx", "context_length": 32768, "reasoning_efforts": []string{"low"}},
+		}})
+	}))
+	defer ts.Close()
+
+	models, err := ListExternalModels(context.Background(), ts.URL, "")
+	if err != nil {
+		t.Fatalf("list failed: %v", err)
+	}
+	if len(models) != 2 {
+		t.Fatalf("models = %d, want 2: %+v", len(models), models)
+	}
+	if models[0].ID != "a-model" || models[1].ID != "z-model" {
+		t.Fatalf("models should be sorted by id: %+v", models)
+	}
+	if models[0].Provider != "oMLX" || len(models[0].ReasoningEfforts) == 0 {
+		t.Errorf("metadata not derived for a-model: %+v", models[0])
+	}
+	if models[1].MaxContext != 131072 || !capabilityListContains(models[1].Capabilities, "vision") {
+		t.Errorf("metadata not derived for z-model: %+v", models[1])
+	}
+}
+
+func TestHandleDiscoverExternalModels(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{
+			"id":             "gemma4-26b-a4b",
+			"owned_by":       "vllm",
+			"context_length": 262144,
+		}}})
+	}))
+	defer ts.Close()
+
+	srv := &Server{}
+	body := strings.NewReader(`{"url":"` + ts.URL + `","api_key":""}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/external-models/discover", body)
+	rec := httptest.NewRecorder()
+	srv.handleDiscoverExternalModels(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		OK     bool                     `json:"ok"`
+		Models []ExternalModelDiscovery `json:"models"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("invalid response: %v (%s)", err, rec.Body.String())
+	}
+	if !out.OK || len(out.Models) != 1 || out.Models[0].ID != "gemma4-26b-a4b" {
+		t.Fatalf("unexpected discovery response: %+v", out)
+	}
+}

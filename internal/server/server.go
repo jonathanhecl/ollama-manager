@@ -347,6 +347,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/external-models", s.requireAuth(s.handleListExternalModels))
 	mux.Handle("POST /api/external-models", s.requireAuth(s.handleCreateExternalModel))
 	mux.Handle("POST /api/external-models/test", s.requireAuth(s.handleTestExternalModel))
+	mux.Handle("POST /api/external-models/discover", s.requireAuth(s.handleDiscoverExternalModels))
 	mux.Handle("POST /api/external-models/toggle", s.requireAuth(s.handleToggleExternalModel))
 	mux.Handle("DELETE /api/external-models/{name...}", s.requireAuth(s.handleDeleteExternalModel))
 	mux.Handle("GET /api/gateway/status", s.requireAuth(s.handleGatewayStatus))

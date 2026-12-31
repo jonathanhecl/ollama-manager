@@ -4139,9 +4139,14 @@ function renderSingleChatMessageHTML(m, i, lastUserMsgIdx) {
       const used = Number(m.toolLimit.roundsUsed) || 0;
       const next = Number(m.toolLimit.nextRounds) || Number(m.toolLimit.baseRounds) || 0;
       const total = used + next;
+      const alwaysOn = Boolean(m.autoContinue);
+      const alwaysLabel = t(alwaysOn ? "chat.tool_limit_continue_always_on" : "chat.tool_limit_continue_always");
       return `<div class="chat-continue-hint">
         <p class="chat-continue-hint-text">${escapeHtml(t("chat.tool_limit_hint", { used, next, total }))}</p>
-        <button type="button" class="chat-continue-btn" data-msg-id="${escapeHtml(m.id)}"${isStreamingAny ? " disabled" : ""}>${escapeHtml(t("chat.tool_limit_continue", { next }))}</button>
+        <div class="chat-continue-actions">
+          <button type="button" class="chat-continue-btn" data-msg-id="${escapeHtml(m.id)}"${isStreamingAny ? " disabled" : ""}>${escapeHtml(t("chat.tool_limit_continue", { next }))}</button>
+          <button type="button" class="chat-continue-always-btn${alwaysOn ? " active" : ""}" data-msg-id="${escapeHtml(m.id)}" aria-pressed="${alwaysOn ? "true" : "false"}"${isStreamingAny ? " disabled" : ""}>${escapeHtml(alwaysLabel)}</button>
+        </div>
       </div>`;
     })()
     : "";
@@ -5705,7 +5710,16 @@ function updateStreamBar() {
   }
 }
 
+function stopAutoContinue(msg) {
+  if (!msg) return;
+  msg.autoContinue = false;
+  clearAutoContinueTimer(msg);
+}
+
 function stopChatGeneration() {
+  const lastMsg = chatMessages.length ? chatMessages[chatMessages.length - 1] : null;
+  if (lastMsg && lastMsg.role === "assistant") stopAutoContinue(lastMsg);
+  if (activeStreamMessage && activeStreamMessage !== lastMsg) stopAutoContinue(activeStreamMessage);
   // In a persistent session the turn lives on the server and never had a fetch
   // to abort: /messages already answered 202 and the reply arrives over the event
   // feed. Stopping means telling the server to drop the turn.
@@ -6310,6 +6324,8 @@ function applyChatStreamEvent(assistantMsg, event, data, ctx) {
       };
     } else {
       assistantMsg.toolLimit = null;
+      assistantMsg.autoContinue = false;
+      if (typeof clearAutoContinueTimer === "function") clearAutoContinueTimer(assistantMsg);
     }
     const mdl = modelByName(assistantMsg.model || ctx.modelName);
     assistantMsg.contextMax = Number(mdl?.context_length) || 0;
@@ -6582,6 +6598,7 @@ async function runChatRequest(assistantMsg) {
     } else {
       renderChatQueue();
     }
+    maybeAutoContinueToolLimitedMessage(assistantMsg);
   }
 }
 
@@ -6666,6 +6683,7 @@ async function continueQuickChatTurn(assistantMsg) {
   } catch (e) {
     assistantMsg.streaming = false;
     assistantMsg.inThink = false;
+    assistantMsg.autoContinue = false;
     if (isAbortError(e)) {
       assistantMsg.stopped = true;
       assistantMsg.doneReason = "aborted";
@@ -6692,6 +6710,7 @@ async function continueQuickChatTurn(assistantMsg) {
     } else {
       renderChatQueue();
     }
+    maybeAutoContinueToolLimitedMessage(assistantMsg);
   }
 }
 
@@ -6710,6 +6729,26 @@ async function continueToolLimitedMessage(msgId) {
   await continueQuickChatTurn(last);
 }
 
+function clearAutoContinueTimer(msg) {
+  if (msg && msg._autoContinueTimer) {
+    clearTimeout(msg._autoContinueTimer);
+    msg._autoContinueTimer = null;
+  }
+}
+
+function maybeAutoContinueToolLimitedMessage(msg) {
+  if (!msg || msg.role !== "assistant" || !msg.autoContinue || !msg.toolLimit) return;
+  if (msg._autoContinueTimer) return;
+  msg._autoContinueTimer = setTimeout(() => {
+    msg._autoContinueTimer = null;
+    if (!msg.autoContinue || !msg.toolLimit || msg.streaming) return;
+    if (chatStreamLock) return;
+    if (!chatMessages.length || chatMessages[chatMessages.length - 1] !== msg) return;
+    if (typeof continueToolLimitedMessage !== "function") return;
+    void continueToolLimitedMessage(msg.id);
+  }, 0);
+}
+
 async function runOneChatTurn(text, attachments) {
   // Inside a persistent session the turn belongs to the server, so the browser
   // only posts the message and follows the event feed. Closing the tab then no
@@ -6721,6 +6760,7 @@ async function runOneChatTurn(text, attachments) {
   const prevLast = chatMessages.length ? chatMessages[chatMessages.length - 1] : null;
   if (prevLast && prevLast.role === "assistant" && prevLast.toolLimit) {
     prevLast.toolLimit = null;
+    stopAutoContinue(prevLast);
   }
   chatStreamLock = true;
   chatEditingMessageId = "";

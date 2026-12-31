@@ -893,6 +893,9 @@ function handleChatSessionStreamEvent(name, ev) {
     msg.streaming = false;
     chatSessionRunPending = false;
     settleSessionRun();
+    if (name === "done" && msg.toolLimit && typeof maybeAutoContinueToolLimitedMessage === "function") {
+      maybeAutoContinueToolLimitedMessage(msg);
+    }
     // The server flags every finished reply as unread, because a stream staying
     // open says nothing about whether anyone read it. Only this browser can say
     // it was on screen, and only while the chat is actually the visible view:
@@ -967,6 +970,8 @@ async function sendChatSessionMessage(text, attachments, opts = {}) {
     const prevLast = chatMessages.length ? chatMessages[chatMessages.length - 1] : null;
     if (prevLast && prevLast.role === "assistant" && prevLast.toolLimit) {
       prevLast.toolLimit = null;
+      prevLast.autoContinue = false;
+      if (typeof clearAutoContinueTimer === "function") clearAutoContinueTimer(prevLast);
     }
     optimisticUserMsg = {
       id: nanoid(),
@@ -1192,6 +1197,8 @@ async function continueChatSessionTurn(assistantMsg) {
   } catch (e) {
     assistantMsg.toolLimit = prevToolLimit;
     assistantMsg.streaming = false;
+    assistantMsg.autoContinue = false;
+    if (typeof clearAutoContinueTimer === "function") clearAutoContinueTimer(assistantMsg);
     chatSessionRunPending = false;
     settleSessionRun();
     const errMsg = (e && e.message) || "failed";

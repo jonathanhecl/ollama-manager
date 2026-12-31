@@ -1080,6 +1080,26 @@ function bindChatEvents() {
       openStopFixModal(model, prompt, id);
       return;
     }
+    const contAlwaysB = e.target.closest(".chat-continue-always-btn");
+    if (contAlwaysB) {
+      e.preventDefault();
+      const id = contAlwaysB.getAttribute("data-msg-id") || "";
+      if (!id) return;
+      const msg = chatMessages.find((x) => x.id === id);
+      if (!msg || msg.role !== "assistant" || !msg.toolLimit || msg.streaming) return;
+      if (msg.autoContinue) {
+        if (typeof stopAutoContinue === "function") stopAutoContinue(msg);
+        else msg.autoContinue = false;
+        if (typeof renderChatMessages === "function") renderChatMessages();
+        return;
+      }
+      msg.autoContinue = true;
+      if (typeof renderChatMessages === "function") renderChatMessages();
+      if (typeof continueToolLimitedMessage === "function") {
+        await continueToolLimitedMessage(id);
+      }
+      return;
+    }
     const contB = e.target.closest(".chat-continue-btn");
     if (contB) {
       e.preventDefault();

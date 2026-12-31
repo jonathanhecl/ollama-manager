@@ -119,6 +119,8 @@ function makeSandbox() {
     Set,
     RegExp,
     Error,
+    setTimeout,
+    clearTimeout,
     chatMessages: [],
     chatStreamLock: false,
     chatEditingMessageId: "",
@@ -176,6 +178,9 @@ function makeSandbox() {
       extractFunction(appSvgSrc, "applyChatStreamEvent"),
       extractFunction(appSvgSrc, "prepareAssistantMessageForContinue"),
       extractFunction(appSvgSrc, "renderSingleChatMessageHTML"),
+      extractFunction(appSvgSrc, "clearAutoContinueTimer"),
+      extractFunction(appSvgSrc, "stopAutoContinue"),
+      extractFunction(appSvgSrc, "maybeAutoContinueToolLimitedMessage"),
       extractFunction(sessionsSrc, "sessionBadgeState"),
       extractFunction(sessionsSrc, "sessionRowBadgeHtml"),
     ].join("\n\n"),
@@ -244,6 +249,61 @@ test("renderSingleChatMessageHTML shows Continue button only on last non-streami
   msg.streaming = true;
   const streamingHtml = ctx.renderSingleChatMessageHTML(msg, 0, -1);
   assert.doesNotMatch(streamingHtml, /class="chat-continue-btn"/);
+});
+
+test("renderSingleChatMessageHTML renders the always-continue toggle with active state", () => {
+  const ctx = makeSandbox();
+  const msg = {
+    id: "m1",
+    role: "assistant",
+    model: "m",
+    content: "Done so far",
+    streaming: false,
+    toolLog: [],
+    toolLimit: { roundsUsed: 45, baseRounds: 45, nextRounds: 45, continueCount: 0, token: "tok" },
+  };
+  ctx.chatMessages = [msg];
+  const offHtml = ctx.renderSingleChatMessageHTML(msg, 0, -1);
+  assert.match(offHtml, /class="chat-continue-always-btn"/);
+  assert.match(offHtml, /aria-pressed="false"/);
+  assert.match(offHtml, /chat\.tool_limit_continue_always/);
+
+  msg.autoContinue = true;
+  const onHtml = ctx.renderSingleChatMessageHTML(msg, 0, -1);
+  assert.match(onHtml, /class="chat-continue-always-btn active"/);
+  assert.match(onHtml, /aria-pressed="true"/);
+  assert.match(onHtml, /chat\.tool_limit_continue_always_on/);
+});
+
+test("maybeAutoContinueToolLimitedMessage resumes paused auto-continue when idle", async () => {
+  const ctx = makeSandbox();
+  const msg = {
+    id: "m1",
+    role: "assistant",
+    streaming: false,
+    autoContinue: true,
+    toolLimit: { roundsUsed: 45, baseRounds: 45, nextRounds: 45, continueCount: 0, token: "tok" },
+  };
+  ctx.chatMessages = [msg];
+  const calls = [];
+  ctx.continueToolLimitedMessage = (id) => {
+    calls.push(id);
+    return Promise.resolve();
+  };
+  ctx.maybeAutoContinueToolLimitedMessage(msg);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(calls, ["m1"]);
+
+  ctx.chatStreamLock = true;
+  ctx.maybeAutoContinueToolLimitedMessage(msg);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(calls, ["m1"]);
+
+  msg.autoContinue = false;
+  ctx.chatStreamLock = false;
+  ctx.maybeAutoContinueToolLimitedMessage(msg);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(calls, ["m1"]);
 });
 
 test("prepareAssistantMessageForContinue preserves restored session history and cursor", () => {

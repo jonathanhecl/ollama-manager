@@ -3525,7 +3525,13 @@ button.chat-edit-attach-thumb-wrap:hover {
   line-height: 1.5;
   color: var(--text);
 }
-.chat-continue-btn {
+.chat-continue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chat-continue-btn,
+.chat-continue-always-btn {
   align-self: flex-start;
   background: rgba(96, 165, 250, 0.2);
   color: #dbeafe;
@@ -3537,11 +3543,18 @@ button.chat-edit-attach-thumb-wrap:hover {
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
-.chat-continue-btn:hover:not(:disabled) {
+.chat-continue-btn:hover:not(:disabled),
+.chat-continue-always-btn:hover:not(:disabled) {
   background: rgba(96, 165, 250, 0.34);
   color: #fff;
 }
-.chat-continue-btn:disabled {
+.chat-continue-always-btn.active {
+  background: rgba(96, 165, 250, 0.42);
+  border-color: rgba(96, 165, 250, 0.85);
+  color: #fff;
+}
+.chat-continue-btn:disabled,
+.chat-continue-always-btn:disabled {
   opacity: 0.5;
   cursor: default;
 }

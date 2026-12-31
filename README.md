@@ -4,6 +4,7 @@ Tiny, fast, and feature-packed Go web server to manage, benchmark, and interact 
 
 Chat with your models through retrieval-augmented **knowledge bases (RAG)**, **Agent Skills (`agentskills.io`)**, **MCP (Model Context Protocol) servers**, autonomous **Web Tools & Agent Mode**, detached **background sessions**, and self-hosted **ComfyUI image generation** — all from a single binary.
 
+![ollama-manager Models List](image-models.png)
 ![ollama-manager Showcase](image.png)
 
 ## Key Features

@@ -555,6 +555,11 @@ function saveActiveChatSession() {
 }
 
 function restoreActiveChatSession() {
+  // Chat lives under /chat (or /chat/<model>). The models list is /, so a
+  // reload there must not be pulled back into the last chat by sessionStorage.
+  const path = window.location && window.location.pathname ? window.location.pathname : "";
+  const isChatRoute = path === "/chat" || path === "/chat/" || path.startsWith("/chat/");
+  if (!isChatRoute) return false;
   try {
     const raw = sessionStorage.getItem(CHAT_SESSION_STORAGE_KEY);
     if (!raw) return false;

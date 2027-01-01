@@ -1777,9 +1777,11 @@ func (k *sessionSink) applyArtifactLocked(payload any, msg *SessionMessage) {
 }
 
 // dispatchSessionContinueTurn resumes a paused tool-limit continuation for a
-// session without adding a user message.
-func (s *Server) dispatchSessionContinueTurn(id string) {
-	s.chatSessions.Start(id, func() { s.sessionContinueTurn(id) })
+// session without adding a user message. The continuation jumps ahead of user
+// messages parked behind the paused run; those wait until the whole tool chain
+// finishes.
+func (s *Server) dispatchSessionContinueTurn(id string) bool {
+	return s.chatSessions.StartContinuation(id, func() { s.sessionContinueTurn(id) })
 }
 
 func (s *Server) sessionContinueTurn(id string) {

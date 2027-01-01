@@ -279,6 +279,17 @@ func TestSessionToolLimitPausesIdleUnseenAndContinues(t *testing.T) {
 	if _, ok := srv.chatSessions.enqueueUser(sess.ID, "follow up later", nil, true); !ok {
 		t.Fatal("enqueueUser failed")
 	}
+	// A message sent while the session was running leaves a parked run closure in
+	// pending, exactly like dispatchSessionTurn would. Continue must run ahead of
+	// it, and the parked user turn must start only once the continuation chain
+	// finishes completely.
+	queuedRan := make(chan struct{}, 1)
+	srv.chatSessions.mu.Lock()
+	srv.chatSessions.pending[sess.ID] = []func(){func() {
+		queuedRan <- struct{}{}
+		srv.chatSessions.releaseRunning(sess.ID)
+	}}
+	srv.chatSessions.mu.Unlock()
 
 	fake.chatSteps = []ragAgentChatStep{
 		{content: "part1 ", toolName: "list_dir", toolArgs: map[string]any{"path": "."}},
@@ -345,6 +356,13 @@ func TestSessionToolLimitPausesIdleUnseenAndContinues(t *testing.T) {
 	srv.handleChatSessionContinue(rec, req)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("handleChatSessionContinue status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// Wait for detached continue goroutine and the queued user turn it unblocks.
+	select {
+	case <-queuedRan:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("queued user turn did not start after the continuation finished")
 	}
 
 	// Wait for detached continue goroutine to settle.

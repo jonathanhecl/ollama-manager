@@ -910,6 +910,49 @@ func (st *chatSessionStore) IsBusy(id string) bool {
 	return false
 }
 
+// StartContinuation starts a paused tool-loop continuation ahead of any user
+// turns parked behind the paused session. Those parked turns stay in pending
+// (or the persisted Queue) and run only after the continuation chain settles
+// without another PendingContinuation. It returns false when the session is
+// already running or waiting for a global slot.
+func (st *chatSessionStore) StartContinuation(id string, run func()) bool {
+	st.mu.Lock()
+	if _, busy := st.running[id]; busy {
+		st.mu.Unlock()
+		return false
+	}
+	for _, q := range st.queue {
+		if q.id == id {
+			st.mu.Unlock()
+			return false
+		}
+	}
+	st.paused[id] = false
+	if sess := st.sessions[id]; sess != nil {
+		sess.Cancelled = false
+	}
+	if len(st.running) >= maxConcurrentChatSessions {
+		st.queue = append(st.queue, queuedTurn{id: id, start: run})
+		var sum SessionSummary
+		if sess := st.sessions[id]; sess != nil && sess.Status != chatSessionRunning {
+			sess.Status = chatSessionQueued
+			sess.QueuedAt = time.Now()
+			sess.UpdatedAt = sess.QueuedAt
+			st.saveLocked(sess)
+			sum = summaryOf(sess)
+		}
+		st.mu.Unlock()
+		if sum.ID != "" {
+			st.broadcast(ChatSessionEvent{Kind: chatSessionUpdate, Session: &sum})
+		}
+		return true
+	}
+	st.running[id] = nil
+	st.mu.Unlock()
+	go run()
+	return true
+}
+
 // Subscribe registers a listener for session state changes and live stream
 // events. Callers filter by session id when they care about one transcript.
 func (st *chatSessionStore) Subscribe() (<-chan ChatSessionEvent, func()) {

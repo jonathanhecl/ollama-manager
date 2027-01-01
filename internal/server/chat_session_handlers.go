@@ -622,16 +622,17 @@ func (s *Server) handleChatSessionContinue(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, errors.New("session not found"))
 		return
 	}
-	if s.chatSessions.IsBusy(id) {
-		writeError(w, http.StatusConflict, errors.New("session is already running"))
-		return
-	}
 	if !s.chatSessions.HasPendingContinuation(id) {
 		writeError(w, http.StatusConflict, errors.New("session has no paused tool run to continue"))
 		return
 	}
-	s.chatSessions.Unpause(id)
-	s.dispatchSessionContinueTurn(id)
+	// Queued user messages parked behind the paused run do not count as the
+	// session running: Continue must be able to resume the tool chain, and the
+	// queue drains only once that chain finishes completely.
+	if !s.dispatchSessionContinueTurn(id) {
+		writeError(w, http.StatusConflict, errors.New("session is already running"))
+		return
+	}
 	sum := s.chatSessions.Summary(id)
 	if sum == nil {
 		writeError(w, http.StatusNotFound, errors.New("session not found"))

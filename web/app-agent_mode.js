@@ -1771,12 +1771,35 @@ function bindChatEvents() {
     });
   }
 
-  // Artifact panel controls
+  async function downloadActiveArtifactZip() {
+  if (!activeArtifactTimestamp) return;
+  const url = "/api/artifacts/" + activeArtifactTimestamp + "/?download=zip";
+  const baseName = String(activeArtifactName || "artifact").trim().replace(/\.zip$/i, "") || "artifact";
+  try {
+    const blob = await api(url, {}, "blob");
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = baseName + ".zip";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 0);
+    toast(t("chat.artifact.downloaded", { name: baseName }), "success");
+  } catch (err) {
+    toast(t("toast.error", { msg: err.message }), "error");
+  }
+}
+
+// Artifact panel controls
   $("chat-artifact-close")?.addEventListener("click", () => hideArtifactPanel({ keepFrame: true }));
   $("chat-artifact-options")?.addEventListener("click", () => {
     const cv = $("chat-view");
     if (!cv) return;
     swapToOptions(cv);
+  });
+  $("chat-artifact-download")?.addEventListener("click", () => {
+    void downloadActiveArtifactZip();
   });
   $("chat-artifact-open")?.addEventListener("click", () => {
     const frame = $("chat-artifact-frame");

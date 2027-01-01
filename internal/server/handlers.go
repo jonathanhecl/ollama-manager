@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -22,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gense/ollama-manager/internal/config"
@@ -3847,6 +3849,116 @@ func (s *Server) handleDeleteAllArtifacts(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
 }
 
+// artifactZipFilename derives a safe download name for an artifact folder:
+// the display name from metadata, the index.html <title>, or the folder name.
+func artifactZipFilename(baseDir string) string {
+	name := ""
+	for _, metaFilename := range []string{".artifact.json", "artifact.json"} {
+		if metaBytes, err := os.ReadFile(filepath.Join(baseDir, metaFilename)); err == nil {
+			var meta struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(metaBytes, &meta) == nil {
+				name = strings.TrimSpace(meta.Name)
+				if name != "" {
+					break
+				}
+			}
+		}
+	}
+	if name == "" {
+		if indexBytes, err := os.ReadFile(filepath.Join(baseDir, "index.html")); err == nil {
+			if match := artifactTitleTagRe.FindSubmatch(indexBytes); len(match) > 1 {
+				name = strings.TrimSpace(string(match[1]))
+			}
+		}
+	}
+	if name == "" {
+		name = filepath.Base(baseDir)
+	}
+
+	// Collapse anything that is not a letter, digit or safe punctuation into "-"
+	// so the result is a single, portable path component.
+	var b strings.Builder
+	lastDash := false
+	for _, r := range name {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-':
+			b.WriteRune(r)
+			lastDash = false
+		case r == '.':
+			b.WriteRune(r)
+			lastDash = false
+		default:
+			if !lastDash && b.Len() > 0 {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	clean := strings.Trim(b.String(), "-.")
+	runes := []rune(clean)
+	if len(runes) > 80 {
+		clean = strings.Trim(string(runes[:80]), "-.")
+	}
+	if clean == "" {
+		clean = "artifact"
+	}
+	return clean + ".zip"
+}
+
+// serveArtifactZip streams every file of an artifact project as a ZIP archive.
+// Private agent files (prompt/context and metadata) are excluded, matching
+// what handleArtifactFiles serves.
+func serveArtifactZip(w http.ResponseWriter, r *http.Request, baseDir string) {
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
+		"filename": artifactZipFilename(baseDir),
+	}))
+	w.Header().Set("Cache-Control", "no-store")
+
+	zw := zip.NewWriter(w)
+	defer zw.Close()
+
+	_ = filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() {
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		switch strings.ToLower(d.Name()) {
+		case "prompt.txt", ".artifact.json", "artifact.json":
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		rel, err := filepath.Rel(baseDir, path)
+		if err != nil {
+			return nil
+		}
+		header, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return nil
+		}
+		header.Name = filepath.ToSlash(rel)
+		header.Method = zip.Deflate
+		entry, err := zw.CreateHeader(header)
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil
+		}
+		_, copyErr := io.Copy(entry, f)
+		_ = f.Close()
+		return copyErr
+	})
+}
+
 func (s *Server) handleArtifactFiles(w http.ResponseWriter, r *http.Request) {
 	// Path: /api/artifacts/{rest...}
 	// Current layout: artifacts/<model-digest>/<timestamp>/<files...>
@@ -3880,6 +3992,28 @@ func (s *Server) handleArtifactFiles(w http.ResponseWriter, r *http.Request) {
 	indexPath := filepath.Join(baseDir, "index.html")
 
 	subpath := strings.Join(parts[subpathStart:], "/")
+
+	// Download the whole artifact project as a ZIP archive. Only the artifact
+	// root is accepted so a subpath cannot silently widen the archive scope.
+	if strings.EqualFold(r.URL.Query().Get("download"), "zip") {
+		if subpath != "" {
+			http.NotFound(w, r)
+			return
+		}
+		absBase, err := filepath.Abs(baseDir)
+		absRoot, rootErr := filepath.Abs("artifacts")
+		if err != nil || rootErr != nil || !strings.HasPrefix(absBase, absRoot+string(filepath.Separator)) {
+			http.NotFound(w, r)
+			return
+		}
+		info, err := os.Stat(baseDir)
+		if err != nil || !info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		serveArtifactZip(w, r, baseDir)
+		return
+	}
 	var cleanPath string
 	if subpath == "" {
 		cleanPath = indexPath

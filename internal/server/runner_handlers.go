@@ -259,6 +259,20 @@ func (s *Server) handleBatteryRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = s.runnerStore.SaveRun(run)
+		// Rebuild the leaderboard before recording per-result token speeds:
+		// that loop saves model_usage.json once per result/sub-result, which
+		// can delay the cache refresh enough for the models list to keep
+		// showing every just-benched model as untested (⚡).
+		hasPendingReviews := false
+		for _, r := range run.Results {
+			if r.Passed == nil && r.Error == "" && runner.HasReviewableOutput(r) {
+				hasPendingReviews = true
+				break
+			}
+		}
+		if !hasPendingReviews {
+			_, _ = s.RegenerateLeaderboardCache()
+		}
 		for _, testRes := range run.Results {
 			if testRes.Model == "" || !runner.HasReviewableOutput(testRes) {
 				// A model that answered nothing (broken output, crash or skip)
@@ -276,16 +290,6 @@ func (s *Server) handleBatteryRun(w http.ResponseWriter, r *http.Request) {
 					s.recordModelTPS(testRes.Model, sub.TokensPerSec, run.Timestamp)
 				}
 			}
-		}
-		hasPendingReviews := false
-		for _, r := range run.Results {
-			if r.Passed == nil && r.Error == "" && runner.HasReviewableOutput(r) {
-				hasPendingReviews = true
-				break
-			}
-		}
-		if !hasPendingReviews {
-			go s.RegenerateLeaderboardCache()
 		}
 	})
 	writeJSON(w, http.StatusOK, map[string]string{"run_id": runID})

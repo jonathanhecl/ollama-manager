@@ -1128,3 +1128,27 @@ func TestEmbeddingThroughput(t *testing.T) {
 		}
 	}
 }
+
+func TestModelUsageSetVRAMPersistsPeak(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "model_usage.json")
+	store := newModelUsageStore(path)
+	if err := store.SetVRAM("model-a", 9_000_000_000); err != nil {
+		t.Fatalf("SetVRAM: %v", err)
+	}
+	// Smaller later readings must not lower the saved peak.
+	if err := store.SetVRAM("model-a", 4_000_000_000); err != nil {
+		t.Fatalf("SetVRAM lower: %v", err)
+	}
+	rec, ok := store.Get("model-a")
+	if !ok || rec.VRAMBytes != 9_000_000_000 {
+		t.Fatalf("VRAM = %d (ok=%v), want 9000000000", rec.VRAMBytes, ok)
+	}
+	reloaded := newModelUsageStore(path)
+	if err := reloaded.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	rec2, ok := reloaded.Get("model-a")
+	if !ok || rec2.VRAMBytes != 9_000_000_000 {
+		t.Fatalf("persisted VRAM = %d (ok=%v), want 9000000000", rec2.VRAMBytes, ok)
+	}
+}

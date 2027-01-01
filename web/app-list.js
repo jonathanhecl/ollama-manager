@@ -191,6 +191,7 @@ function sortKey(m, col) {
     case "family": return (m.family || "").toLowerCase();
     case "record_tokens_per_sec": return Number(m.record_tokens_per_sec) || 0;
     case "bench_overall": return (typeof m.bench_overall === "number") ? m.bench_overall : -1;
+    case "vram_bytes": return Number(m.vram_bytes) || Number(m.size_vram) || 0;
     case "parameter_size": return parseParamSize(m.parameter_size) || Number(m.parameter_count) || 0;
     case "quantization": return ((m.family || "") + " " + (m.quantization || "")).toLowerCase();
     case "context_length": return Number(m.context_length) || 0;
@@ -682,13 +683,19 @@ function renderTable() {
     const nameSlash = displayName.indexOf("/");
     const nsPart = nameSlash > 0 ? displayName.slice(0, nameSlash) : "";
     const basePart = nameSlash > 0 ? displayName.slice(nameSlash + 1) : displayName;
+    const paramsLabel = m.isExternal ? "" : modelParameterLabel(m);
+    const paramsInlineHtml = paramsLabel && paramsLabel !== "—"
+      ? `<span class="model-name-params">${escapeHtml(paramsLabel)}</span>`
+      : "";
+    const vramBytes = m.isPending ? 0 : (Number(m.vram_bytes) || Number(m.size_vram) || 0);
+    const vramCellHtml = (m.isPending || m.is_external) ? "—" : (vramBytes > 0 ? fmtBytes(vramBytes) : "—");
 
     return `
       <td class="col-state">${stateDotHtml}</td>
       <td class="cell-name">
         <div class="model-name-wrap">
           <div class="model-name-block">
-            <div class="model-name model-name-track"><span class="model-name-text">${nsPart ? `<span class="model-name-author">${escapeHtml(nsPart)}/</span>` : ""}<span class="model-name-base">${escapeHtml(basePart)}</span></span>${extTag}${customTag}${ghostTag}<span class="session-badges">${typeof sessionBadgeHtml === "function" ? sessionBadgeHtml(m.name) : ""}</span></div>
+            <div class="model-name model-name-track"><span class="model-name-text">${nsPart ? `<span class="model-name-author">${escapeHtml(nsPart)}/</span>` : ""}<span class="model-name-base">${escapeHtml(basePart)}</span>${paramsInlineHtml}</span>${extTag}${customTag}${ghostTag}<span class="session-badges">${typeof sessionBadgeHtml === "function" ? sessionBadgeHtml(m.name) : ""}</span></div>
             ${parentHtml}
             ${progressHtml}
             ${capsHtml ? `<div class="cap-list model-cap-list">${capsHtml}</div>` : ""}
@@ -704,7 +711,7 @@ function renderTable() {
         </div>
       </td>
       <td class="cell-bench-col">${getBenchCellHtml(m)}</td>
-      <td class="cell-params">${escapeHtml(m.is_external ? "—" : modelParameterLabel(m))}</td>
+      <td class="cell-vram">${escapeHtml(vramCellHtml)}</td>
       <td class="cell-ctx">${m.isPending ? "—" : (m.context_length > 0 ? fmtCtx(m.context_length) : "—")}</td>
       <td class="cell-size">${m.isPending || m.is_external ? "—" : (m.size > 0 ? fmtBytes(m.size) : "—")}</td>
       <td class="cell-modified">
@@ -770,6 +777,7 @@ function renderTable() {
         tr._m_family !== m.family ||
         tr._m_param !== m.parameter_size ||
         tr._m_param_count !== m.parameter_count ||
+        tr._m_vram !== (Number(m.vram_bytes) || Number(m.size_vram) || 0) ||
         tr._m_archived !== !!m.archived
       ) {
         needUpdate = true;
@@ -871,6 +879,7 @@ function renderTable() {
       newTr._m_family = m.family;
       newTr._m_param = m.parameter_size;
       newTr._m_param_count = m.parameter_count;
+      newTr._m_vram = Number(m.vram_bytes) || Number(m.size_vram) || 0;
 
       if (tr) {
         tr.replaceWith(newTr);
@@ -975,7 +984,7 @@ document.querySelectorAll("#models-table th.sortable").forEach((th) => {
     } else {
       sort.col = col;
       // Numeric defaults: largest first; text defaults: A→Z.
-      sort.dir = ["size", "context_length", "modified_at", "parameter_size", "record_tokens_per_sec", "bench_overall"].includes(col) ? "desc" : "asc";
+      sort.dir = ["size", "context_length", "modified_at", "parameter_size", "vram_bytes", "record_tokens_per_sec", "bench_overall"].includes(col) ? "desc" : "asc";
     }
     localStorage.setItem(SORT_KEY, JSON.stringify(sort));
     renderTable();

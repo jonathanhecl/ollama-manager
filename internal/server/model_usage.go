@@ -37,8 +37,12 @@ type ModelUsageRecord struct {
 	RecordTokensPerSecAt *time.Time `json:"record_tokens_per_sec_at,omitempty"`
 	MinColdLoadMs        int64      `json:"min_cold_load_ms,omitempty"`
 	MinColdLoadAt        *time.Time `json:"min_cold_load_at,omitempty"`
-	TotalTokens          int64      `json:"total_tokens,omitempty"`
-	TotalCalls           int64      `json:"total_calls,omitempty"`
+	// VRAMBytes is the peak VRAM reported by Ollama /api/ps while the model was
+	// loaded. Captured once a model runs so the list and analytics can compare
+	// memory footprint even after the model is unloaded.
+	VRAMBytes   int64 `json:"vram_bytes,omitempty"`
+	TotalTokens int64 `json:"total_tokens,omitempty"`
+	TotalCalls  int64 `json:"total_calls,omitempty"`
 	// Metadata captured the last time the model was seen installed or used.
 	// Kept so deleted ("ghost") models retain enough context for analytics.
 	ParameterSize string `json:"parameter_size,omitempty"`
@@ -413,6 +417,9 @@ func mergeBaseUsage(target, base ModelUsageRecord) ModelUsageRecord {
 		out.MinColdLoadMs = target.MinColdLoadMs
 		out.MinColdLoadAt = target.MinColdLoadAt
 	}
+	if target.VRAMBytes > out.VRAMBytes {
+		out.VRAMBytes = target.VRAMBytes
+	}
 	if target.LastUsedAt != nil {
 		if out.LastUsedAt == nil || target.LastUsedAt.After(*out.LastUsedAt) {
 			out.LastUsedAt = target.LastUsedAt
@@ -646,6 +653,26 @@ func (s *modelUsageStore) RecordColdLoad(name string, durationMs int64, at time.
 		rec.MinColdLoadMs = durationMs
 		rec.MinColdLoadAt = &at
 	}
+	models[name] = rec
+	s.mu.Unlock()
+
+	return s.save()
+}
+
+// SetVRAM persists the peak VRAM observed for a model while it is loaded.
+// Zero/negative values are ignored, and unchanged values do not write disk.
+func (s *modelUsageStore) SetVRAM(name string, vramBytes int64) error {
+	if name == "" || vramBytes <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	models := s.currentModelsLocked()
+	rec := models[name]
+	if vramBytes <= rec.VRAMBytes {
+		s.mu.Unlock()
+		return nil
+	}
+	rec.VRAMBytes = vramBytes
 	models[name] = rec
 	s.mu.Unlock()
 

@@ -193,6 +193,7 @@ function analyticsPoint(m) {
   const sizeBytes = Number(m.size) || 0;
   const tps = Number(m.record_tokens_per_sec) || 0;
   const coldLoadMs = Number(m.min_cold_load_ms) || 0;
+  const vramBytes = Number(m.vram_bytes) || Number(m.size_vram) || 0;
   const totalTokens = Number(m.total_tokens) || 0;
   const totalCalls = Number(m.total_calls) || 0;
   const caps = new Set((m.capabilities || []).map((c) => String(c).toLowerCase()));
@@ -238,6 +239,7 @@ function analyticsPoint(m) {
     paramsLabel: paramsRaw || "—",
     sizeBytes,
     sizeGB,
+    vramBytes,
     quant: m.quantization || "",
     family: m.family || "other",
     tps,

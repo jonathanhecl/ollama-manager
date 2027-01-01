@@ -490,6 +490,12 @@ tbody tr.empty td { text-align: center; color: var(--muted); padding: 30px; }
   font-size: 14.5px;
   font-weight: 400;
 }
+.model-name-params {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  margin-left: 7px;
+}
 .model-family-tag {
   font-size: 11px;
   font-weight: 400;
@@ -542,7 +548,7 @@ tbody tr.empty td { text-align: center; color: var(--muted); padding: 30px; }
   box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 60%, transparent);
   transition: width .3s ease;
 }
-.cell-size, .cell-quant, .cell-params, .cell-ctx { font-family: var(--mono); color: var(--text-dim); }
+.cell-size, .cell-quant, .cell-params, .cell-vram, .cell-ctx { font-family: var(--mono); color: var(--text-dim); }
 .cell-record-tok-col { font-family: var(--mono); color: var(--text); }
 .cell-bench-col { font-family: var(--mono); color: var(--text); white-space: nowrap; }
 #models-table.hide-bench th[data-sort="bench_overall"],

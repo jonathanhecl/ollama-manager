@@ -136,6 +136,7 @@ function showAnalyticsTooltip(e, p) {
       <div class="analytics-tip-item"><span class="analytics-tip-lbl">⚡ ${escapeHtml(t("analytics.tps"))}:</span> <strong class="analytics-tip-val highlight-cyan">${tpsStr}</strong></div>
       <div class="analytics-tip-item"><span class="analytics-tip-lbl">🧠 ${escapeHtml(t("analytics.params"))}:</span> <strong class="analytics-tip-val">${escapeHtml(p.paramsLabel)}</strong></div>
       <div class="analytics-tip-item"><span class="analytics-tip-lbl">💾 ${escapeHtml(t("analytics.size"))}:</span> <strong class="analytics-tip-val">${sizeStr}</strong></div>
+      <div class="analytics-tip-item"><span class="analytics-tip-lbl">🧠 ${escapeHtml(t("col.vram"))}:</span> <strong class="analytics-tip-val">${p.vramBytes > 0 ? fmtBytes(p.vramBytes) : "—"}</strong></div>
       <div class="analytics-tip-item"><span class="analytics-tip-lbl">🚀 ${escapeHtml(t("analytics.efficiency"))}:</span> <strong class="analytics-tip-val highlight-emerald">${effStr}</strong></div>
       <div class="analytics-tip-item"><span class="analytics-tip-lbl">⏱️ ${escapeHtml(t("analytics.coldload"))}:</span> <strong class="analytics-tip-val">${loadStr}</strong></div>
       <div class="analytics-tip-item"><span class="analytics-tip-lbl">📖 ${escapeHtml(t("analytics.context"))}:</span> <strong class="analytics-tip-val highlight-purple">${ctxStr}</strong></div>
@@ -723,7 +724,7 @@ function renderMetaTable(all) {
 function renderMetaTableBody(tbody, rows, uninstalled, query) {
   if (!tbody) return;
   if (!rows.length) {
-    tbody.innerHTML = `<tr class="empty"><td colspan="${uninstalled ? 9 : 8}" class="muted">${escapeHtml(query ? t("analytics.no_data") : t("analytics.no_models"))}</td></tr>`;
+    tbody.innerHTML = `<tr class="empty"><td colspan="${uninstalled ? 10 : 9}" class="muted">${escapeHtml(query ? t("analytics.no_data") : t("analytics.no_models"))}</td></tr>`;
     return;
   }
   tbody.innerHTML = rows.map((m) => {
@@ -740,6 +741,7 @@ function renderMetaTableBody(tbody, rows, uninstalled, query) {
       <td class="mono">${p.fileType ? p.fileType : "—"}</td>
       <td>${escapeHtml(p.quant || "—")}</td>
       <td>${escapeHtml(p.family || "—")}</td>
+      <td class="mono">${p.vramBytes ? fmtBytes(p.vramBytes) : "—"}</td>
       <td class="mono">${p.sizeBytes ? fmtBytes(p.sizeBytes) : "—"}</td>
       ${uninstalled ? `<td>${remove}</td>` : ""}
     </tr>`;
@@ -958,6 +960,7 @@ function renderModelUsageModalContent(m, u, uninst, installedModel, detail) {
     [t("detail.context"), (p.contextLength || detail?.context_length) ? `${fmtCtx(p.contextLength || detail?.context_length)} (${(p.contextLength || detail?.context_length).toLocaleString()} tokens)` : "—"],
     [t("analytics.usage_is_moe"), p.isMOE ? "Yes (Mixture of Experts)" : "No"],
     [t("detail.size"), p.sizeBytes > 0 ? `${fmtBytes(p.sizeBytes)} (${p.sizeBytes.toLocaleString()} bytes)` : "—"],
+    [t("col.vram"), p.vramBytes > 0 ? fmtBytes(p.vramBytes) : "—"],
     [t("analytics.usage_status"), `${isGhost ? t("analytics.usage_status_ghost") : t("analytics.usage_status_installed")}${installedModel?.loaded ? ` (${t("analytics.usage_status_loaded")})` : ""}${installedModel?.archived ? ` (${t("analytics.usage_status_archived")})` : ""}`],
   ];
 

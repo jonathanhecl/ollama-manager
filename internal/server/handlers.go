@@ -243,6 +243,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		totalBytes += uint64(total)
 		ramBytes += uint64(ram)
 		vramBytes += uint64(vram)
+		if vram > 0 {
+			s.recordModelVRAM(rm.Name, vram)
+		}
 
 		rv := runningView{
 			Name:     rm.Name,
@@ -807,6 +810,7 @@ type modelView struct {
 	RecordCharsPerSecAt  *time.Time `json:"record_chars_per_sec_at,omitempty"`
 	MinColdLoadMs        int64      `json:"min_cold_load_ms,omitempty"`
 	MinColdLoadAt        *time.Time `json:"min_cold_load_at,omitempty"`
+	VRAMBytes            int64      `json:"vram_bytes,omitempty"`
 	TotalTokens          int64      `json:"total_tokens,omitempty"`
 	TotalCalls           int64      `json:"total_calls,omitempty"`
 	// Decision (System One) metrics.
@@ -876,6 +880,7 @@ func applyUsageRecord(v *modelView, rec ModelUsageRecord) {
 	v.RecordCharsPerSecAt = rec.RecordCharsPerSecAt
 	v.MinColdLoadMs = rec.MinColdLoadMs
 	v.MinColdLoadAt = rec.MinColdLoadAt
+	v.VRAMBytes = rec.VRAMBytes
 	v.TotalTokens = rec.TotalTokens
 	v.TotalCalls = rec.TotalCalls
 	v.DecisionCalls = rec.DecisionCalls
@@ -919,6 +924,10 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 	loaded := make(map[string]ollama.RunningModel, len(running))
 	for _, rm := range running {
 		loaded[rm.Name] = rm
+		_, vram := normalizeRunningModelSizes(rm.Size, rm.SizeVRAM)
+		if vram > 0 {
+			s.recordModelVRAM(rm.Name, vram)
+		}
 	}
 
 	requestedDevice := strings.TrimSpace(r.URL.Query().Get("device"))
@@ -1221,6 +1230,9 @@ func (s *Server) handleListRunning(w http.ResponseWriter, r *http.Request) {
 	out := make([]runningView, 0, len(running))
 	for _, rm := range running {
 		_, vram := normalizeRunningModelSizes(rm.Size, rm.SizeVRAM)
+		if vram > 0 {
+			s.recordModelVRAM(rm.Name, vram)
+		}
 		v := runningView{
 			Name:     rm.Name,
 			SizeVRAM: vram,
@@ -2898,6 +2910,17 @@ func (s *Server) recordModelTPS(name string, tps float64, usedAt time.Time) {
 	}
 	for _, member := range s.modelFamily(name) {
 		_ = s.usage.RecordTPS(member, tps, usedAt)
+	}
+}
+
+// recordModelVRAM stores the peak VRAM reading for a model and its family
+// (including custom-model base relationships) so analytics keeps it after unload.
+func (s *Server) recordModelVRAM(name string, vramBytes int64) {
+	if s.usage == nil || name == "" || vramBytes <= 0 {
+		return
+	}
+	for _, member := range s.modelFamily(name) {
+		_ = s.usage.SetVRAM(member, vramBytes)
 	}
 }
 

@@ -43,10 +43,14 @@ func (s *Server) handleTestsList(w http.ResponseWriter, r *http.Request) {
 	if cachedJSON == nil {
 		s.testsCacheMu.Lock()
 		if s.testsCacheJSON == nil {
-			groups, tests := s.testsStore.List()
+			groups, cachedTests := s.testsStore.List()
+			slimTests := make([]tests.Test, len(cachedTests))
+			for i := range cachedTests {
+				slimTests[i] = slimTestForList(cachedTests[i])
+			}
 			raw, err := json.Marshal(map[string]any{
 				"groups": groups,
-				"tests":  tests,
+				"tests":  slimTests,
 			})
 			if err != nil {
 				s.testsCacheMu.Unlock()
@@ -73,6 +77,66 @@ func (s *Server) handleTestsList(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(cachedJSON)
+}
+
+// slimTestForList strips base64 sidecar payloads from the tests list. The list
+// is polled on every boot and large attachments (images, audio) were making
+// the first paint wait; the editor fetches the full test on demand via
+// GET /api/tests/{id} instead.
+func slimTestForList(t tests.Test) tests.Test {
+	strip := func(atts []tests.Attachment) []tests.Attachment {
+		if len(atts) == 0 {
+			return atts
+		}
+		out := make([]tests.Attachment, len(atts))
+		for i := range atts {
+			out[i] = atts[i]
+			out[i].Data = ""
+		}
+		return out
+	}
+	t.Sidecars = strip(t.Sidecars)
+	if len(t.Cases) > 0 {
+		cases := make([]tests.TestCase, len(t.Cases))
+		copy(cases, t.Cases)
+		for i := range cases {
+			cases[i].Attachments = strip(cases[i].Attachments)
+			if len(cases[i].Steps) > 0 {
+				steps := make([]tests.CaseStep, len(cases[i].Steps))
+				copy(steps, cases[i].Steps)
+				for j := range steps {
+					steps[j].Attachments = strip(steps[j].Attachments)
+				}
+				cases[i].Steps = steps
+			}
+		}
+		t.Cases = cases
+	}
+	if len(t.Steps) > 0 {
+		steps := make([]tests.Step, len(t.Steps))
+		copy(steps, t.Steps)
+		for i := range steps {
+			steps[i].Attachments = strip(steps[i].Attachments)
+		}
+		t.Steps = steps
+	}
+	return t
+}
+
+// handleTestGet returns one test with its hydrated attachment payloads for the
+// editor. The list endpoint omits the base64 data to stay small.
+func (s *Server) handleTestGet(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		writeError(w, http.StatusBadRequest, errMissingParam)
+		return
+	}
+	test, ok := s.testsStore.GetTest(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("test not found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, test)
 }
 
 func (s *Server) handleTestsCreate(w http.ResponseWriter, r *http.Request) {

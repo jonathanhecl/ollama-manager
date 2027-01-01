@@ -1722,6 +1722,12 @@ async function showTestEditorView(id) {
     }
     populateTestEditorGroupSelect();
     if (test) {
+      // The tests list omits base64 sidecar payloads to stay light on boot;
+      // fetch the full test so the editor can preview and preserve them.
+      try {
+        const full = await api("/api/tests/" + encodeURIComponent(id));
+        if (full && full.id) test = full;
+      } catch (_) {}
       $("test-editor-title").textContent = t("tests.edit_test");
       $("te-name").value = test.name || "";
       $("te-description").value = test.description || "";

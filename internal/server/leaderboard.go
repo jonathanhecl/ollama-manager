@@ -463,15 +463,14 @@ func (s *Server) cachedLeaderboardData() (*LeaderboardData, error) {
 	return s.BuildLeaderboardData()
 }
 
-// WarmLeaderboardCache builds the on-disk leaderboard cache when it is missing
-// so the first /api/models request does not pay the full rebuild cost.
+// WarmLeaderboardCache rebuilds the on-disk leaderboard cache on startup.
+// An existing _leaderboard.json can lag behind saved runs (for example a
+// process killed right after a battery finished, or a run persisted without
+// the cache reaching disk), and trusting it would hide those models from the
+// leaderboard and the models list until the next mutation. Rebuilding in the
+// background keeps the first read fast without serving stale rankings.
 func (s *Server) WarmLeaderboardCache() {
 	if s.LeaderboardPath() == "" {
-		return
-	}
-	if _, err := os.Stat(s.LeaderboardPath()); err == nil {
-		// Already present: just prime the in-memory copy.
-		_, _ = s.cachedLeaderboardData()
 		return
 	}
 	if _, err := s.RegenerateLeaderboardCache(); err != nil {

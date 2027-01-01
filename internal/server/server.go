@@ -415,6 +415,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /api/opencode/models", s.requireAuth(s.handleOpenCodeSetModels))
 
 	mux.Handle("GET /api/tests", s.requireAuth(s.handleTestsList))
+	mux.Handle("GET /api/tests/{id}", s.requireAuth(s.handleTestGet))
 	mux.Handle("POST /api/tests", s.requireAuth(s.handleTestsCreate))
 	mux.Handle("PUT /api/tests/{id}", s.requireAuth(s.handleTestsUpdate))
 	mux.Handle("DELETE /api/tests/{id}", s.requireAuth(s.handleTestsDelete))

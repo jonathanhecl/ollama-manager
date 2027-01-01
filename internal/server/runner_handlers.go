@@ -259,20 +259,14 @@ func (s *Server) handleBatteryRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = s.runnerStore.SaveRun(run)
-		// Rebuild the leaderboard before recording per-result token speeds:
-		// that loop saves model_usage.json once per result/sub-result, which
-		// can delay the cache refresh enough for the models list to keep
-		// showing every just-benched model as untested (⚡).
-		hasPendingReviews := false
-		for _, r := range run.Results {
-			if r.Passed == nil && r.Error == "" && runner.HasReviewableOutput(r) {
-				hasPendingReviews = true
-				break
-			}
-		}
-		if !hasPendingReviews {
-			_, _ = s.RegenerateLeaderboardCache()
-		}
+		// Rebuild the leaderboard before recording per-result token speeds,
+		// and even while some results await human review: the saved run must
+		// show up in the models list/leaderboard right away. Review updates
+		// regenerate the cache again once verdicts arrive. Recording TPS
+		// rewrites model_usage.json per result/sub-result, so doing it first
+		// delayed the cache refresh enough to keep freshly benched models
+		// rendered as untested (⚡).
+		_, _ = s.RegenerateLeaderboardCache()
 		for _, testRes := range run.Results {
 			if testRes.Model == "" || !runner.HasReviewableOutput(testRes) {
 				// A model that answered nothing (broken output, crash or skip)

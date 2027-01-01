@@ -353,3 +353,66 @@ func TestTestsListCacheAndETag(t *testing.T) {
 		t.Errorf("expected new ETag after mutation, but got same: %s", newETag)
 	}
 }
+
+func TestWarmLeaderboardCacheRebuildsStaleFile(t *testing.T) {
+	ollamaSrv := fakeOllamaForBattery()
+	defer ollamaSrv.Close()
+	srv := newTestServer(t, ollamaSrv.URL)
+
+	t1, err := srv.testsStore.CreateTest(tests.Test{Name: "T1", Prompt: "hi", GroupID: "examples", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	passed := true
+	run := &runner.BatteryRun{
+		ID:        "run-after-cache",
+		GroupID:   "all",
+		Timestamp: time.Now().UTC(),
+		Models:    []string{"new-model"},
+		Results:   []runner.TestResult{{TestID: t1.ID, TestName: t1.Name, Model: "new-model", Passed: &passed, Points: 1, MaxPoints: 1}},
+	}
+	if err := srv.runnerStore.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a stale cache file left by a process that died before rebuilding.
+	if err := os.WriteFile(srv.LeaderboardPath(), []byte(`{"updated_at":"old","groups":[],"models":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv.WarmLeaderboardCache()
+	raw, err := os.ReadFile(srv.LeaderboardPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data LeaderboardData
+	if err := json.Unmarshal(raw, &data); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range data.Models {
+		if m.Model == "new-model" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("WarmLeaderboardCache kept stale cache: %+v", data.Models)
+	}
+}
+
+func TestSlimTestForListStripsSidecarData(t *testing.T) {
+	orig := tests.Test{
+		ID:       "t1",
+		Sidecars: []tests.Attachment{{Name: "a.png", Data: "AAA"}},
+		Cases: []tests.TestCase{{
+			Attachments: []tests.Attachment{{Name: "b.png", Data: "BBB"}},
+			Steps:       []tests.CaseStep{{Attachments: []tests.Attachment{{Name: "c.png", Data: "CCC"}}}},
+		}},
+		Steps: []tests.Step{{Attachments: []tests.Attachment{{Name: "d.png", Data: "DDD"}}}},
+	}
+	slim := slimTestForList(orig)
+	if slim.Sidecars[0].Data != "" || slim.Cases[0].Attachments[0].Data != "" || slim.Cases[0].Steps[0].Attachments[0].Data != "" || slim.Steps[0].Attachments[0].Data != "" {
+		t.Fatalf("slim test still carries attachment data: %+v", slim)
+	}
+	if orig.Sidecars[0].Data != "AAA" || orig.Cases[0].Attachments[0].Data != "BBB" || orig.Cases[0].Steps[0].Attachments[0].Data != "CCC" || orig.Steps[0].Attachments[0].Data != "DDD" {
+		t.Fatalf("slimTestForList mutated the store copy: %+v", orig)
+	}
+}

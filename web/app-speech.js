@@ -224,6 +224,7 @@ function startSpeechSynthesis(msg, input, model, voice, opts = {}) {
   msg._speech = prior
     ? { status: "pending", model, voice, url: prior.url }
     : { status: "pending", model, voice };
+  msg._rev = (msg._rev || 0) + 1;
   renderChatMessages();
   generateSpeechURL(input, model, voice)
     .then((url) => {
@@ -236,6 +237,7 @@ function startSpeechSynthesis(msg, input, model, voice, opts = {}) {
       if (msg.role === "assistant" && !String(msg.content || "").trim()) {
         msg.elapsedMs = Date.now() - startedAt;
       }
+      msg._rev = (msg._rev || 0) + 1;
       renderChatMessages();
       if (opts.autoplay) playMessageAudio(msg.id);
       // The server records the call against the model, so refresh the stats
@@ -247,6 +249,7 @@ function startSpeechSynthesis(msg, input, model, voice, opts = {}) {
       // working player because a second voice failed would be worse than the
       // error message.
       msg._speech = prior || { status: "error", model, voice };
+      msg._rev = (msg._rev || 0) + 1;
       renderChatMessages();
       toast(`${t("chat.speech_failed")}: ${err.message}`, "error");
     });
